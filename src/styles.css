@@ -163,3 +163,55 @@
  .journal-stats-foot span:last-child{display:none}
 }
 @media(max-width:900px){.journal-stat:last-child{grid-column:1/-1}}
+
+/* Pine strategy simulation */
+.pine-strategy-summary{display:flex;flex-direction:column;gap:10px;margin:12px 0}
+.pine-strategy-card,.pine-alert-card{border:1px solid #3b4352;border-radius:10px;background:#0d1520;padding:12px 14px}
+.pine-strategy-card>header,.pine-alert-card>header{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.pine-strategy-card h4,.pine-alert-card h4{margin:2px 0 0;font-size:14px;font-weight:550;color:#e8d3a2}
+.pine-strategy-profit{font-size:18px;font-weight:650;font-variant-numeric:tabular-nums;white-space:nowrap}
+.pine-strategy-stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(105px,1fr));gap:1px;margin:10px 0;background:#293240;border:1px solid #293240;border-radius:7px;overflow:hidden}
+.pine-strategy-stats>div{background:#101a25;padding:8px 9px;min-width:0}
+.pine-strategy-stats span{display:block;font-size:10px;color:#8296b0;margin-bottom:3px}
+.pine-strategy-stats strong{display:block;font-size:13px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+.pine-strategy-stats small{display:block;font-size:10px;color:#71869f;margin-top:2px}
+.pine-strategy-trades{overflow-x:auto;margin:8px 0}
+.pine-strategy-trades table{min-width:430px}
+.pine-strategy-trades th,.pine-strategy-trades td{padding:6px 8px;font-size:11px}
+.pine-strategy-trades td small{display:block;font-size:10px;color:#71869f;margin-top:2px}
+.pine-alert-card ul{list-style:none;margin:8px 0 0;padding:0;display:flex;flex-direction:column;gap:6px}
+.pine-alert-card li{display:grid;grid-template-columns:auto auto 1fr;align-items:baseline;gap:8px;padding:6px 0;border-bottom:1px solid #1d2a3c;font-size:11px}
+.pine-alert-card li:last-child{border-bottom:0}
+.pine-alert-card li>span{color:#71869f;font-variant-numeric:tabular-nums;white-space:nowrap}
+.pine-alert-card li>strong{color:#d7c08e;font-weight:500;white-space:nowrap}
+.pine-alert-card li>small{color:#9fb0c5;overflow-wrap:anywhere}
+@media(max-width:560px){.pine-strategy-card,.pine-alert-card{padding:10px}.pine-strategy-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.pine-alert-card li{grid-template-columns:auto 1fr}.pine-alert-card li>small{grid-column:1/-1}}
+.pine-strategy-summary{min-width:0;max-width:100%}
+.pine-strategy-card,.pine-alert-card{min-width:0;max-width:100%}
+.pine-strategy-stats{min-width:0}
+.pine-strategy-trades{min-width:0;max-width:100%;overflow-x:auto}
+.pine-strategy-trades table{width:100%;min-width:430px}
+.pine-strategy-card>header>div{min-width:0}
+@media(max-width:560px){.pine-strategy-trades table{min-width:340px}.pine-strategy-trades th,.pine-strategy-trades td{padding:6px 6px;font-size:10px}}
+.pine-stale-note{margin:0;padding:8px 10px;border:1px solid #6b593a;border-radius:7px;background:#2a2418;color:#e5c582;font-size:11px;line-height:1.5}
+.pine-stale-pill{display:inline-block;margin-left:6px;padding:1px 5px;border:1px solid #6b593a;border-radius:4px;color:#e5c582;font-size:9px;letter-spacing:.02em;vertical-align:1px}
+
+/* Pine library sources the user adds themselves */
+.pine-libraries{display:grid;gap:6px;margin:6px 0;padding:8px 10px;border:1px dashed #d7b46a55;border-radius:6px;background:#d7b46a0a}
+.pine-libraries .help{margin:0;font-size:12px;color:#9cabbd;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.pine-libraries code{font:12px Consolas,ui-monospace,monospace;color:#f2d99c}
+.pine-library-list{list-style:none;margin:0;padding:0;display:grid;gap:4px}
+.pine-library-list li{display:flex;align-items:center;gap:8px;font-size:12px;border-bottom:1px solid #ffffff12;padding-bottom:4px}
+.pine-library-path{font:12px Consolas,ui-monospace,monospace;color:#f2d99c;overflow-wrap:anywhere;flex:1;min-width:0}
+.pine-library-list small{color:#9cabbd;white-space:nowrap}
+.pine-library-add{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.pine-library-add input{flex:1;min-width:150px;border:1px solid #ffffff22;border-radius:6px;background:#0c141f;color:inherit;padding:7px 8px;font-size:12px}
+.pine-library-add input[aria-label="ซอร์สไลบรารี"]{flex:2 1 240px;font:12px/1.4 Consolas,ui-monospace,monospace;min-height:58px;resize:vertical}
+.pine-library-add button{min-height:36px;padding:6px 10px;font-size:12px;gap:6px;display:inline-flex;align-items:center}
+
+.pine-library-add textarea{flex:2 1 240px;font:12px/1.4 Consolas,ui-monospace,monospace;min-height:74px;resize:vertical;border:1px solid #ffffff22;border-radius:6px;background:#0c141f;color:inherit;padding:7px 8px}
+
+
+/* Pine library sources: keep both fields inside the box at phone widths. */
+.pine-library-add input,.pine-library-add textarea{max-width:100%;box-sizing:border-box;min-width:0;overflow-wrap:anywhere}
+.pine-library-add textarea{white-space:pre-wrap;min-height:92px}

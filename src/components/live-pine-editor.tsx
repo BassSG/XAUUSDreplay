@@ -2,20 +2,24 @@ import {isFocusedIndicator} from '../lib/focused-indicators';
 import {useRef, useState} from 'react';
 import {Code2, FileUp, Pencil, Play, Plus, SlidersHorizontal, Trash2} from 'lucide-react';
 import {pineExamples} from '../lib/pine-examples';
-import {checkPineIndicator} from '../lib/live-pine';
+import {checkPineIndicator, type PineAlert, type PineStrategySummary} from '../lib/live-pine';
 import type {IndicatorSpec} from '../lib/engine';
 import type {StudyStatus} from '../lib/use-pine';
 import PineInputs from './pine-inputs';
+import PineLibraries from './pine-libraries';
+import PineStrategySummaryView from './pine-strategy-summary';
+import {getPineLibraries} from '../lib/pine-libraries';
 
 export type ScriptDraft = {id: string | null; name: string; source: string};
 export const newScriptDraft: ScriptDraft = {id: null, name: '', source: ''};
 type Props = {
   marketName: string;
-  scripts: IndicatorSpec[]; studies: StudyStatus[]; draft: ScriptDraft; setDraft: (v: ScriptDraft) => void;
+  scripts: IndicatorSpec[]; studies: StudyStatus[]; strategies: PineStrategySummary[]; alerts: PineAlert[]; stale: string[];
+  draft: ScriptDraft; setDraft: (v: ScriptDraft) => void;
   pending: boolean; hasBars: boolean; status: string; error: string;
   onApply: (s: IndicatorSpec) => void; onChange: (s: IndicatorSpec[]) => void; onRetry: () => void; onShowChart: () => void;
 };
-export default function LivePineEditor({marketName, scripts, studies, draft, setDraft, pending, hasBars, status, error, onApply, onChange, onRetry, onShowChart}: Props) {
+export default function LivePineEditor({marketName, scripts, studies, strategies, alerts, stale, draft, setDraft, pending, hasBars, status, error, onApply, onChange, onRetry, onShowChart}: Props) {
   const [issue, setIssue] = useState('');
   const [inputsFor, setInputsFor] = useState('');
   const fileInput = useRef<HTMLInputElement>(null);
@@ -23,7 +27,7 @@ export default function LivePineEditor({marketName, scripts, studies, draft, set
   function apply() {
     try {
       const source = draft.source.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
-      const title = checkPineIndicator(source);
+      const title = checkPineIndicator(source, getPineLibraries());
       const existing = scripts.find(s => s.id === draft.id);
       setIssue('');
       onApply({...existing, id: draft.id ?? crypto.randomUUID(), name: draft.name.trim() || title, source, enabled: true});
@@ -67,6 +71,7 @@ export default function LivePineEditor({marketName, scripts, studies, draft, set
         const source = pineExamples[e.target.value as keyof typeof pineExamples]; if (source) edit({...newScriptDraft, source});
       }}><option value="">ตัวอย่าง Pine</option>{Object.keys(pineExamples).map(name => <option key={name}>{name}</option>)}</select>
     </div>
+    <PineLibraries disabled={pending}/>
     <label className="chart-field">ชื่อบนกราฟ
       <input disabled={pending} maxLength={120} value={draft.name} placeholder="ใช้ชื่อจาก indicator()"
         onChange={e => edit({...draft, name: e.target.value})}/>
@@ -77,9 +82,10 @@ export default function LivePineEditor({marketName, scripts, studies, draft, set
       onChange={e => edit({...draft, source: e.target.value})} onKeyDown={e => {
         if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !pending && hasBars && draft.source.trim()) { e.preventDefault(); apply(); }
       }}/>
-    <p className="chart-hint">ใช้ซอร์สของ indicator() ใน Pine v5/v6 กับข้อมูล {marketName} ผ่าน PineTS ส่วน strategy() และ library import ยังใช้ไม่ได้</p>
+    <p className="chart-hint">ใช้ซอร์ส indicator() หรือ strategy() ใน Pine v5/v6 กับข้อมูล {marketName} ผ่าน PineTS · strategy เป็นการจำลองใน engine เท่านั้น · import ใช้ได้เมื่อเพิ่มซอร์สไลบรารีด้วยตัวเองด้านบน</p>
     {(issue || error) && <p role="alert" className="chart-error">{issue || error}</p>}
     {status && <p role="status" className="chart-feedback">{status}</p>}
+    <PineStrategySummaryView strategies={strategies} alerts={alerts} stale={stale}/>
     <div className="script-run">
       {scripts.length > 0 && <button disabled={pending} onClick={onShowChart}>ดูกราฟ</button>}
       {error && !pending && scripts.some(s => s.enabled) && <button onClick={onRetry}>ลองคำนวณใหม่</button>}

@@ -17,4 +17,10 @@ function App() {
   return live ? <LiveWorkspace onReplay={() => openMode(false)}/> : <Suspense fallback={null}><ReplayApp onLive={() => openMode(true)}/></Suspense>;
 }
 
-createRoot(document.getElementById('root')!).render(<React.StrictMode><App/></React.StrictMode>);
+type RootContainer = HTMLElement & {__ebwRoot?: ReturnType<typeof createRoot>};
+// Vite can re-evaluate this module during HMR without clearing #root. Reuse the
+// existing React root so the app never mounts twice or writes the same session twice.
+const container = document.getElementById('root')! as RootContainer;
+const root = container.__ebwRoot ?? createRoot(container);
+container.__ebwRoot = root;
+root.render(<React.StrictMode><App/></React.StrictMode>);

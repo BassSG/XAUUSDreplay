@@ -692,7 +692,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
         liveLegend={<LiveStudyLegend badges={badges} onOpen={() => setPanel('studies')}
           showTitles={appearance.studyTitles}
           hiddenStudies={workspace.hiddenStudies} onToggleStudy={toggleStudyVisibility}
-          details={pine.error || pine.warnings.join(' · ')} onDetails={() => setPanel('pine')}/>}
+          details={[pine.error,pine.warnings.join(' · '),pine.stale.length?'ผลเก่า: '+pine.stale.join(', '):''].filter(Boolean).join(' · ')} onDetails={() => setPanel('pine')}/>}
         onDrawing={drawing => {
           const plan = replaying || spot ? null : forwardPlan(drawing);
           const placed = plan ? {...drawing, forwardTest: startForwardTest(plan, liveQuote)} : drawing;
@@ -1058,7 +1058,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
         onSave={rememberLayout} onOpen={openLayout}/>
     </LivePanel>}
     {panel === 'pine' && <LivePanel title="Pine Editor" onClose={closePanel} wide>
-      <LivePineEditor marketName={instrument.label + ' · ' + instrument.source} scripts={scripts} studies={pine.studies} draft={draft} setDraft={v => {
+      <LivePineEditor marketName={instrument.label + ' · ' + instrument.source} scripts={scripts} studies={pine.studies} strategies={pine.strategies} alerts={pine.alerts} stale={pine.stale} draft={draft} setDraft={v => {
         setDraft(v); setEditorError(''); setEditorMessage('');
       }} pending={Boolean(trial)} hasBars={bars.length > 0} status={trial ? 'กำลังทดสอบกับแท่ง ' + period :
         pine.warnings.length ? pine.warnings.join(' · ') : pine.status}

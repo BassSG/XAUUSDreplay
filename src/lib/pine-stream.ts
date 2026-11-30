@@ -6,6 +6,11 @@ function clone(value:any,seen=new Map<any,any>()):any {
  if(!value||typeof value!=='object')return value;
  if(seen.has(value))return seen.get(value);
  if(value instanceof Date)return new Date(value);
+ // PineTS 0.13 stores ta state in typed arrays (History buffers). Object.create on
+ // their prototype yields a plain object that still reports Float64Array but has no
+ // internal slots, so the next push dies on `.length`. Copy their bytes instead.
+ if(value instanceof DataView){const out=new DataView(value.buffer.slice(0),value.byteOffset,value.byteLength);seen.set(value,out);return out;}
+ if(ArrayBuffer.isView(value)){const out=(value as any).slice();seen.set(value,out);return out;}
  const out:any=value instanceof Map?new Map():value instanceof Set?new Set():Array.isArray(value)?[]:Object.create(Object.getPrototypeOf(value));seen.set(value,out);
  if(value instanceof Map){for(const [k,v] of value)out.set(k,clone(v,seen));return out;}
  if(value instanceof Set){for(const v of value)out.add(clone(v,seen));return out;}

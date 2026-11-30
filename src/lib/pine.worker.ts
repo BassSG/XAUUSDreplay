@@ -1,9 +1,9 @@
-import {PineTS,Indicator} from 'pinets';
+import {PineTS,Indicator,MapImportResolver} from 'pinets';
 import type {Bar,CandleCalendar} from './engine.ts';
 import {adaptPineSource,bindBasicRequests,wrapPineContext,optimizePrepared,setPineMainTimeframe} from './pine-compat.ts';
 import {periodEnd,replayProvider} from './pine-data.ts';
 import {installReplaySnapshots} from './pine-stream.ts';
-import {checkPineIndicator,type LivePineFrame,type PineHistoryLoader} from './live-pine.ts';
+import {checkPineIndicator,pineVersionError,scanPineImports,type LivePineFrame,type PineHistoryLoader,type PineStrategySummary,type PineStrategyTrade,type PineAlert} from './live-pine.ts';
 import {sameMarketBar} from './live-market.ts';
 import {focusedChartBars,focusHistoryBars,focusHistoryInput,isFocusedIndicator,focusIds} from './focused-indicators.ts';
 import {readPineBand,type PineBand} from './pine-bands.ts';
@@ -37,8 +37,8 @@ PineTS.prototype.runPretranspiled=function(fn:Function,inputs?:Record<string,any
  return secondaryRun.call(this,prepared,inputs,periods);
 };
 export type ScriptJob={id:string;name:string;source:string;inputs?:Record<string,string|number|boolean>;builtinId?:string};
-type Payload={id:number;key?:string;source?:string;bars:Bar[];baseBars?:Bar[];seconds:number;baseSeconds?:number;calendar?:CandleCalendar;scripts?:ScriptJob[];bundled?:boolean;history?:Record<string,Bar[]>;plotLimit?:number;live?:LivePineFrame};
-type Compiled={source:string;indicator:Indicator;meta:any[];bridge:Map<string,Map<number,number>>;runtime?:{pine:any;raw:any;provider:{current:any};bars:Bar[];baseBars:Bar[];minutes?:Bar[];settings:string}};
+type Payload={id:number;key?:string;source?:string;bars:Bar[];baseBars?:Bar[];seconds:number;baseSeconds?:number;calendar?:CandleCalendar;scripts?:ScriptJob[];bundled?:boolean;history?:Record<string,Bar[]>;plotLimit?:number;live?:LivePineFrame;libraries?:Record<string,string>};
+type Compiled={source:string;libKey:string;indicator:Indicator;meta:any[];bridge:Map<string,Map<number,number>>;runtime?:{pine:any;raw:any;provider:{current:any};bars:Bar[];baseBars:Bar[];minutes?:Bar[];settings:string}};
 function unchangedMinutes(previous?:Bar[],next?:Bar[]){
  if(previous===next)return true;
  if(!previous?.length||!next?.length)return !previous?.length&&!next?.length;
@@ -46,6 +46,7 @@ function unchangedMinutes(previous?:Bar[],next?:Bar[]){
  return start>=0&&next.length>=previous.length-start&&previous.slice(start).every((b,i)=>sameMarketBar(b,next[i]));
 }
 const compiled=new Map<string,Compiled>();
+const resolvers=new Map<string,MapImportResolver>();
 let historySequence=0;
 const historyRequests=new Map<number,(bars:Bar[])=>void>();
 const results=new Map<string,any>();
@@ -53,6 +54,30 @@ function latestObjects(raw:any,key:string){const data=raw.plots?.[key]?.data;ret
 function color(v:any,fallback='#d7b46a'){return typeof v==='string'&&v&&v!=='na'?v:fallback;}
 function plain(value:any){return JSON.parse(JSON.stringify(value,(k,v)=>['context','_udt','_definition'].includes(k)||typeof v==='function'?undefined:v));}
 export const visibleDisplay=(v:unknown)=>v===undefined||v==='all'||typeof v==='string'&&v.includes('pane');
+
+/**
+ * PineTS reports `show_last` and `offset` but applies neither. Trim to the last
+ * N bars first, then move each remaining point onto the bar `offset` steps away.
+ * A point whose source bar is unknown keeps PineTS' own timing, and a point that
+ * would land outside the bars the run has is dropped instead of being given an
+ * invented time — so a forward offset never reads or fakes a future bar.
+ */
+function shapePlotPoints(points:any[],options:any,index:Map<number,number>,times:number[]):any[]{
+ let out=points;
+ const showLast=Number(options?.show_last);
+ if(Number.isFinite(showLast)&&showLast>0&&out.length>showLast)out=out.slice(-showLast);
+ const offset=Number(options?.offset);
+ if(!Number.isFinite(offset)||offset===0||!out.length)return out;
+ const step=Math.trunc(offset),shifted:any[]=[];
+ for(const d of out){
+  const from=index.get(Math.floor(d.time/1000));
+  if(from===undefined)return out;
+  const to=from+step;
+  if(to<0||to>=times.length)continue;
+  shifted.push({...d,time:times[to]*1000});
+ }
+ return shifted;
+}
 context.onmessage=async(event:MessageEvent)=>{
  if(event.data.historyResponse){
   const {number,bars}=event.data.historyResponse;
@@ -60,12 +85,18 @@ context.onmessage=async(event:MessageEvent)=>{
   historyRequests.delete(number);
   return;
  }
- const {id,key,source,bars,baseBars=bars,seconds,baseSeconds=seconds,calendar='utc',scripts,bundled=false,history,plotLimit,live}=event.data as Payload;
+ const {id,key,source,bars,baseBars=bars,seconds,baseSeconds=seconds,calendar='utc',scripts,bundled=false,history,plotLimit,live,libraries}=event.data as Payload;
+ // Libraries are sources the user added themselves; nothing is fetched from a URL.
+ // Reuse one resolver per library set so Indicator.resolveImports can skip re-linking.
+ const libKey=JSON.stringify(libraries??{});
+ let resolver=resolvers.get(libKey);
+ if(!resolver){resolver=new MapImportResolver({libraries:libraries??{}});resolvers.set(libKey,resolver);}
  const symbol=live?.symbol??defaultMarketSymbol;
  const cacheKey=key?symbol+'|'+key+'|output:'+(plotLimit||'all'):undefined;
  if(cacheKey&&results.has(cacheKey)){context.postMessage({...results.get(cacheKey),id});return;}
  const jobs=(scripts?.length?scripts:[{id:'legacy',name:'Pine',source:source||''}]).slice().sort((a,b)=>Number(b.source.includes('indicator("All Indy (EBW) V10.4.4'))-Number(a.source.includes('indicator("All Indy (EBW) V10.4.4')));
  const plots:any[]=[],shapes:any[]=[],drawings:any[]=[],tables:any[]=[],warnings:string[]=[],errors:string[]=[],studies:any[]=[];
+ const strategies:PineStrategySummary[]=[],alerts:PineAlert[]=[];
  const fills:PineBand[]=[];
  let bridge=new Map<string,Map<number,number>>();
  const asOf=live?.asOf??(baseBars.length?periodEnd(baseBars.at(-1)!.time,String(baseSeconds/60),calendar):0);
@@ -79,17 +110,24 @@ context.onmessage=async(event:MessageEvent)=>{
  try{for(const job of jobs){
   setPineMainTimeframe(timeframe);
   activeCalculation=live?{id,name:job.name,nextSignal:0}:undefined;
-  const study={id:job.id,name:job.name,inputs:[] as any[],error:'',bridge:false,ms:0,mode:'initial'};const started=performance.now();
+  const study={id:job.id,name:job.name,inputs:[] as any[],error:'',bridge:false,ms:0,mode:'initial',kind:'indicator'};const started=performance.now();
   context.postMessage({id,progress:job.name});
   try{
-   if(live)checkPineIndicator(job.source);
-   const src=job.source;const executable=src.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\/[^\n]*|\/\*[\s\S]*?\*\//g,m=>' '.repeat(m.length));if(/\bstrategy\s*\(/.test(executable))throw Error('หน้านี้ใช้ indicator() · strategy() ยังไม่เชื่อมกับสมุดออเดอร์จำลอง');if(src.length>250000)throw Error('Pine Script ยาวเกิน 250,000 ตัวอักษร');
-   if(/\bimport\b/.test(src.replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\/[^\n]*|\/\*[\s\S]*?\*\//g,m=>' '.repeat(m.length))))throw Error('ยังไม่รองรับ Pine library import');
+   if(live)checkPineIndicator(job.source,libraries);
+   const src=job.source;if(src.length>250000)throw Error('Pine Script ยาวเกิน 250,000 ตัวอักษร');
+   const versionIssue=pineVersionError(src);
+   if(versionIssue)throw Error(versionIssue);
+   const missing=scanPineImports(src).filter(path=>!libraries?.[path]);
+   if(missing.length)throw Error('ไม่พบซอร์สไลบรารีสำหรับ import '+missing.map(path=>`"${path}"`).join(', ')+' — เพิ่มซอร์สไลบรารีใน Pine Editor');
    let item=compiled.get(job.id);
-   if(!item||item.source!==src){
-    const indicator=new Indicator(adaptPineSource(src)),prepared=indicator.prepare();
+   if(!item||item.source!==src||item.libKey!==libKey){
+    const indicator=new Indicator(adaptPineSource(src));
+    // Link the user's library sources before the first prepare(): transpiling an
+    // unresolved import throws, and prepare() caches that failure.
+    await indicator.resolveImports(resolver);
+    const prepared=indicator.prepare();
     bindBasicRequests(src, prepared.ltfSlices as unknown as Record<string, Function> | undefined);
-    item={source:src,indicator,meta:indicator.getInputsMeta(),bridge:new Map()};const entry=item,fn=optimizePrepared(prepared.fn);
+    item={source:src,libKey,indicator,meta:indicator.getInputsMeta(),bridge:new Map()};const entry=item,fn=optimizePrepared(prepared.fn);
     prepared.fn=wrapPineContext(async(ctx:any)=>{
      reportCalculation(ctx);
      const t=Math.floor(ctx.marketData[ctx.idx]?.openTime/1000);
@@ -113,7 +151,12 @@ context.onmessage=async(event:MessageEvent)=>{
    const outputFrom=outputLimit&&outputLimit>0?(bars[Math.max(0,bars.length-Math.floor(outputLimit))]?.time??0):0;
    const chartBars=focused?focusedChartBars(bars,prior?.bars,lookback):bars;
    const dataSource=replayProvider(baseBars,baseSeconds,calendar,asOf,bundled,warnings,history,{tf:timeframe,bars:chartBars},live?.minutes,liveHistory,live?.replay,symbol);
-   const settings=JSON.stringify([symbol,seconds,baseSeconds,calendar,bundled,job.inputs,focused]);
+   // Bar order for plot offset: a shifted point lands on another bar's own
+   // timestamp, never on a time invented from a fixed bar length.
+   const barTimes=chartBars.map(b=>b.time);
+   const barIndex=new Map<number,number>();
+   for(let i=0;i<barTimes.length;i++)barIndex.set(barTimes[i],i);
+   const settings=JSON.stringify([symbol,seconds,baseSeconds,calendar,bundled,job.inputs,focused,libKey]);
    const prefix=(previous:Bar[],next:Bar[])=>next.length>=previous.length&&previous.length>1&&previous.slice(0,-1).every((b,i)=>sameMarketBar(b,next[i]));
    let raw:any;
    if(prior&&prior.settings===settings&&prefix(prior.bars,chartBars)&&prefix(prior.baseBars,baseBars)&&unchangedMinutes(prior.minutes,live?.minutes)){
@@ -123,9 +166,34 @@ context.onmessage=async(event:MessageEvent)=>{
    }else{
     const provider={current:dataSource};const liveProvider={configure(){},getMarketData:(...args:any[])=>(provider.current.getMarketData as any)(...args),getSymbolInfo:()=>provider.current.getSymbolInfo()};
     const pine=new PineTS(liveProvider as any,symbol,timeframe,undefined,chartBars[0]?.time*1000,asOf*1000);
-    pine.setMaxLoops(100000);pine.setTimezone('Asia/Bangkok');raw=await pine.run(item.indicator) as any;
+    pine.setImportResolver(resolver);
+    pine.setMaxLoops(100000);pine.setTimezone('Asia/Bangkok');pine.setAlertMode(live?'realtime':'all');raw=await pine.run(item.indicator) as any;
     item.runtime={pine,raw,provider,bars:chartBars,baseBars,minutes:live?.minutes,settings};
    }
+   const strategyState=raw.strategy;
+   if(strategyState){
+    study.kind='strategy';
+    const number=(value:any)=>Number.isFinite(Number(value))?Number(value):0;
+    const seconds=(value:any)=>Number.isFinite(Number(value))?Math.floor(Number(value)/1000):0;
+    const closed=Array.isArray(strategyState.closedtrades)?strategyState.closedtrades:[];
+    const open=Array.isArray(strategyState.opentrades)?strategyState.opentrades:[];
+    const mapTrade=(trade:any):PineStrategyTrade=>({
+     entryTime:seconds(trade.entry_time), exitTime:trade.exit_time?seconds(trade.exit_time):undefined,
+     size:number(trade.size), entryPrice:number(trade.entry_price), exitPrice:trade.exit_price!==undefined?number(trade.exit_price):undefined,
+     profit:trade.profit!==undefined?number(trade.profit):undefined, entryId:trade.entry_id, exitId:trade.exit_id, status:trade.status==='open'?'open':'closed',
+    });
+    strategies.push({
+     indicatorId:job.id, indicatorName:job.name, title:strategyState.config?.title||job.name,
+     initialCapital:number(strategyState.initial_capital), equity:number(strategyState.equity), netprofit:number(strategyState.netprofit),
+     grossprofit:number(strategyState.grossprofit), grossloss:number(strategyState.grossloss), openprofit:number(strategyState.openprofit),
+     closedTrades:closed.length, openTrades:open.length, winTrades:number(strategyState.wintrades), lossTrades:number(strategyState.losstrades),
+     maxDrawdown:number(strategyState.max_drawdown), trades:[...closed.slice(-50).map(mapTrade),...open.slice(-20).map(mapTrade)],
+    });
+   }
+   for(const alert of Array.isArray(raw.alerts)?raw.alerts.slice(-50):[])alerts.push({
+    indicatorId:job.id, indicatorName:job.name, type:String(alert.type||'alert'), id:String(alert.id||''), message:String(alert.message||''),
+    title:alert.title?String(alert.title):undefined, time:Number.isFinite(Number(alert.time))?Math.floor(Number(alert.time)/1000):0, barIndex:Number(alert.bar_index)||0,
+   });
    if(src.includes('indicator("All Indy (EBW) V10.4.4')){
     bridge=new Map(Object.entries(raw.plots??{}).filter(([key,p]:any)=>/^ZB \d\d /.test(p.title||key)).map(([key,p]:any)=>[p.title||key,new Map<number,number>(p.data.map((d:any)=>[Math.floor(d.time/1000),Number(d.value)]))]));
    }
@@ -137,13 +205,41 @@ context.onmessage=async(event:MessageEvent)=>{
      if(band)fills.push(band);
      continue;
     }
+    // PineTS reports show_last and offset but leaves both to the caller. Apply
+    // them by bar order: offset moves a point onto another bar's timestamp and
+    // never onto a bar the run does not have, so Replay still shows no future bar.
+    const shaped=shapePlotPoints(p.data,p.options,barIndex,barTimes);
     if(style==='shape'||style==='char'){
-     for(const d of p.data){if(!d?.options||!d.value||d.time<outputFrom*1000)continue;shapes.push({indicatorId:job.id,indicatorName:job.name,time:Math.floor(d.time/1000),shape:d.options.shape||style,location:d.options.location||'abovebar',color:color(d.options.color),text:d.options.text||d.options.char||'',textcolor:color(d.options.textcolor,'#ffffff'),size:d.options.size||'small'});}continue;
+     for(const d of shaped){if(!d?.options||!d.value||d.time<outputFrom*1000)continue;shapes.push({indicatorId:job.id,indicatorName:job.name,time:Math.floor(d.time/1000),shape:d.options.shape||style,location:d.options.location||'abovebar',color:color(d.options.color),text:d.options.text||d.options.char||'',textcolor:color(d.options.textcolor,'#ffffff'),size:d.options.size||'small'});}continue;
     }
-    if(['background','barcolor','bar','candle'].includes(style)){warnings.push(job.name+': '+style+' ยังไม่แสดงในกราฟ');continue;}
+    if(style==='background'||style==='barcolor'||style==='bar'||style==='candle'){
+     const rows=shaped.map(d=>{
+      const opts=d.options??{}, pointColor=typeof opts.color==='string'?opts.color:undefined;
+      if(style==='bar'||style==='candle'){
+       const v=Array.isArray(d.value)?d.value:null;
+       // TradingView plots no bar whose OHLC contains na: the point stays in the
+       // series without an ohlc so neighbours still measure their own bar width.
+       const ok=!!v&&v.length===4&&v.every((x:any)=>typeof x==='number'&&Number.isFinite(x));
+       return {time:Math.floor(d.time/1000),value:null,ohlc:ok?[v[0],v[1],v[2],v[3]] as [number,number,number,number]:undefined,
+        color:pointColor,wickColor:typeof opts.wickcolor==='string'?opts.wickcolor:undefined,
+        borderColor:typeof opts.bordercolor==='string'?opts.bordercolor:undefined};
+      }
+      // An na color paints nothing here, but the point still marks the bar so a
+      // neighbouring band stops instead of bridging the gap.
+      return {time:Math.floor(d.time/1000),value:d.value===true?1:null,color:pointColor};
+     });
+     // barcolor() recolours the chart's own bars, so it always belongs to pane 0.
+     plots.push({indicatorId:job.id,indicatorName:job.name,name:p.title||key,style,
+      overlay:style==='barcolor'?true:overlay,lineStyle:'',
+      color:color(p.options?.color,style==='bar'||style==='candle'?'#2962FF':undefined),width:1,
+      wickColor:typeof p.options?.wickcolor==='string'?p.options.wickcolor:undefined,
+      borderColor:typeof p.options?.bordercolor==='string'?p.options.bordercolor:undefined,
+      data:rows});
+     continue;
+    }
     if(!['style_line','style_linebr','style_stepline','line','hline','style_histogram','style_columns','style_area'].includes(style))continue;
-    let lo=0,hi=p.data.length;while(lo<hi){const mid=(lo+hi)>>>1;if(p.data[mid].time<outputFrom*1000)lo=mid+1;else hi=mid;}
-    plots.push({indicatorId:job.id,indicatorName:job.name,name:p.title||key,style,overlay,lineStyle:p.options?.linestyle??(style==='hline'?'dashed':'solid'),color:color(p.options?.color),width:Math.max(1,Math.min(4,p.options?.linewidth||1)),data:p.data.slice(lo).map((d:any)=>({time:Math.floor(d.time/1000),value:Number.isFinite(d.value)?d.value:null,color:typeof d.options?.color==='string'?d.options.color:undefined}))});
+    let lo=0,hi=shaped.length;while(lo<hi){const mid=(lo+hi)>>>1;if(shaped[mid].time<outputFrom*1000)lo=mid+1;else hi=mid;}
+    plots.push({indicatorId:job.id,indicatorName:job.name,name:p.title||key,style,overlay,lineStyle:p.options?.linestyle??(style==='hline'?'dashed':'solid'),color:color(p.options?.color),width:Math.max(1,Math.min(4,p.options?.linewidth||1)),data:shaped.slice(lo).map((d:any)=>({time:Math.floor(d.time/1000),value:Number.isFinite(d.value)?d.value:null,color:typeof d.options?.color==='string'?d.options.color:undefined}))});
    }
    for(const [kind,key,overlay] of [['line','__lines__',false],['line','__lines_overlay__',true],['box','__boxes__',false],['box','__boxes_overlay__',true],['label','__labels__',false],['label','__labels_overlay__',true],['linefill','__linefills__',false],['linefill','__linefills_overlay__',true]] as const){
     const layer=kind==='box' ? (job.builtinId===focusIds[0]?'zone':job.builtinId===focusIds[1]?'background':undefined) : undefined;
@@ -154,11 +250,11 @@ context.onmessage=async(event:MessageEvent)=>{
   }catch(e){const item=compiled.get(job.id);if(item)item.runtime=undefined;study.error=e instanceof Error?e.message:String(e);errors.push(job.name+': '+study.error);}
   study.ms=Math.round(performance.now()-started);studies.push(study);
   if(live&&studies.length<jobs.length){
-   context.postMessage({id,partial:true,plots,fills,shapes,drawings,tables,studies,errors,warnings:[...new Set(warnings)].slice(0,12)});
+   context.postMessage({id,partial:true,plots,fills,shapes,drawings,tables,studies,strategies,alerts,errors,warnings:[...new Set(warnings)].slice(0,12)});
   }
  }}finally{activeCalculation=undefined;Date.now=realNow;}
  for(const key of compiled.keys())if(!jobs.some(j=>j.id===key))compiled.delete(key);
- const result={id,plots,fills,shapes,drawings,tables,warnings:[...new Set(warnings)].slice(0,12),errors,studies};
+ const result={id,plots,fills,shapes,drawings,tables,warnings:[...new Set(warnings)].slice(0,12),errors,studies,strategies,alerts};
  if(cacheKey&&!errors.length){results.set(cacheKey,result);while(results.size>8||[...results.values()].reduce((n,r)=>n+r.plots.reduce((v:number,p:any)=>v+p.data.length,0),0)>400000)results.delete(results.keys().next().value!);}
  context.postMessage(result);
 };

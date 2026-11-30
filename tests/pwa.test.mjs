@@ -106,6 +106,32 @@ test('install caches a scoped offline shell and catalog without eagerly download
   assert.equal(h.calls.length, 0);
 });
 
+test('a 204 data chunk is not cached and its retry can reach the network', async () => {
+  const h = harness(async request => {
+    const url = String(request.url || request);
+    return url.includes('retry=1')
+      ? new Response('chunk', {status: 200, headers: {'content-type': 'application/octet-stream'}})
+      : new Response(null, {status: 204});
+  });
+  await h.dispatch('install');
+  const [cacheName] = h.stores.keys();
+  const url = base + 'data/eightcap-1m-1be8bee7c560/009.json.gz';
+  const first = await h.dispatch('fetch', {request: request(url)});
+  assert.equal(first.status, 204);
+  assert.ok(!h.stores.get(cacheName).has(key(url)), 'a 204 must not poison the data cache');
+  const retry = await h.dispatch('fetch', {request: request(url + '?retry=1')});
+  assert.equal(retry.status, 200);
+  assert.equal(await retry.text(), 'chunk');
+});
+
+test('a 204 navigation falls back to the cached application shell', async () => {
+  const h = harness(async () => new Response(null, {status: 204}));
+  await h.dispatch('install');
+  const response = await h.dispatch('fetch', {request: request(base, {mode: 'navigate'})});
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), '<main>offline replay shell</main>');
+});
+
 test('updates wait until an explicit SKIP_WAITING message', async () => {
   const h = harness();
   await h.dispatch('install');

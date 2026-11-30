@@ -45,7 +45,7 @@ Pine เป็น Web Worker แยกจาก UI ใช้ source เต็ม
 
 Pine runtime เป็น beta ไม่มีการรับรองว่าเท่ากับ TradingView ทุก input/ภาพ/ตัวเลข การตรวจครั้งนี้ยืนยัน source ครบ, output ทำงานและกติกา Replay ของแอป ยังไม่ได้ทำ golden comparison กับผล TradingView โดยตรง
 
-รองรับ indicator() สำหรับการแสดงผล ยังไม่เชื่อม strategy() เป็นคำสั่งใน engine ไม่รองรับ Pine library imports หรือ source ที่ล็อกอยู่บน TradingView ภาพ custom candles/bars/background, offset และวัตถุใน oscillator บางชนิดยังไม่ครบ
+รองรับ indicator() สำหรับการแสดงผล, strategy() แบบจำลองใน PineTS (ยังไม่เชื่อมกับ engine/สมุดออเดอร์ของแอป), library import เมื่อเพิ่มซอร์สไลบรารีเองโดยไม่โหลด URL อัตโนมัติ, plot offset ตามลำดับแท่ง และภาพ bgcolor/barcolor/plotbar/plotcandle ที่ PineTS คืนค่า ยังไม่รองรับ source ที่ล็อกอยู่บน TradingView, Pine v4/v3 ที่ต้องแปลงเป็น v5/v6 ก่อนวาง และวัตถุใน oscillator บางชนิด
 
 ไม่มีบัญชี/ซิงก์ cloud: แต่ละ browser/device เก็บรอบของตน ใช้ JSON backup ย้ายข้ามเครื่องได้ ข้อมูลที่ไม่เคยโหลดต้องออนไลน์ โหลด cold ของสคริปต์ใหญ่ยังมีเวลารอ โดยเฉพาะบนโทรศัพท์; ไม่มีเพดานจำนวน study แต่มีขนาด source/backup และ timeout เพื่อป้องกันเครื่องค้าง
 

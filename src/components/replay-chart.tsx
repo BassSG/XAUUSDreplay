@@ -1,9 +1,10 @@
-'use client';
+﻿'use client';
 import {useEffect,useId,useImperativeHandle,useMemo,useRef,useState,type ReactNode,type Ref} from 'react';
-import {createChart,CrosshairMode,CandlestickSeries,LineSeries,HistogramSeries,AreaSeries,ColorType,createSeriesMarkers,type IChartApi,type Logical,type MouseEventParams,type UTCTimestamp} from 'lightweight-charts';
+import {createChart,CrosshairMode,CandlestickSeries,BarSeries,LineSeries,HistogramSeries,AreaSeries,ColorType,createSeriesMarkers,type IChartApi,type Logical,type MouseEventParams,type UTCTimestamp} from 'lightweight-charts';
 import ChartDrawings from './chart-drawings';
 import type {IPrimitivePaneRenderer} from 'lightweight-charts';
 import {PineBandLayer} from './pine-band-layer';
+import {PineBackgroundLayer, type BackgroundPoint} from './pine-background';
 import {PineBox,PineLabel,pineDash,pineStroke} from './pine-annotations';
 import './mobile-chart.css';
 import type {PineBand} from '../lib/pine-bands';
@@ -16,7 +17,8 @@ import {StudyVisibilityButton} from './live-study-legend';
 import type {Bar,Trade,Drawing,DrawingKind} from '../lib/engine';
 import type {ChartAppearance,ChartView} from '../lib/live-layouts';
 export type ChartLevel={id:string;price:number;kind:'entry'|'sl'|'tp';label:string;color:string;draft?:boolean;tradeId?:string;orderId?:string;editable:boolean;pending?:boolean};
-export type PinePlot={name:string;style:string;lineStyle?:string;overlay:boolean;color:string;width:number;indicatorId?:string;indicatorName?:string;data:{time:number;value:number|null;color?:string}[]};
+export type PinePlotPoint={time:number;value:number|null;color?:string;ohlc?:[number,number,number,number];wickColor?:string;borderColor?:string};
+export type PinePlot={name:string;style:string;lineStyle?:string;overlay:boolean;color:string;width:number;indicatorId?:string;indicatorName?:string;wickColor?:string;borderColor?:string;data:PinePlotPoint[]};
 const brandMarkUrl = import.meta.env.BASE_URL + 'icons/ebw-mark.png';
 const brandMarkWidth = 48, brandMarkHeight = 13, brandMarkInset = 10;
 const noLevels: ChartLevel[] = [];
@@ -39,7 +41,7 @@ const rawTickDate=new Intl.DateTimeFormat('en-GB',{timeZone:'UTC',day:'2-digit',
 const ohlcFormats=new Map<number,Intl.NumberFormat>();
 function ohlcNumber(precision:number){let formatter=ohlcFormats.get(precision);if(!formatter){formatter=new Intl.NumberFormat('en-US',{minimumFractionDigits:precision,maximumFractionDigits:precision});ohlcFormats.set(precision,formatter);}return formatter;}
 const compactChartMedia='(max-width: 720px), (orientation: landscape) and (max-height: 500px) and (pointer: coarse)';
-const prices=[['open','O','เปิด'],['high','H','สูงสุด'],['low','L','ต่ำสุด'],['close','C','ปิด']] as const;
+const prices=[['open','O','เน€เธเธดเธ”'],['high','H','เธชเธนเธเธชเธธเธ”'],['low','L','เธ•เนเธณเธชเธธเธ”'],['close','C','เธเธดเธ”']] as const;
 function latestLiveRange(count:number,width:number){
  // Reserve useful space for projected Pine zones while keeping the latest
  // candle near the usual TradingView position instead of crowding it at the
@@ -87,6 +89,19 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
   return {plots:visible(studyPlots),fills:visible(studyFills),shapes:visible(studyShapes),
    pineDrawings:visible(studyDrawings),pineTables:visible(studyTables)};
  },[hiddenStudyIds,priceExpanded,studyPlots,studyFills,studyShapes,studyDrawings,studyTables]);
+ // barcolor() recolours the chart's own candles. The map keeps its identity while
+ // the colours stay the same, so a plain script (or an unchanged frame) never
+ // forces a full re-upload of the candles.
+ const barColorsRef=useRef(new Map<number,string>());
+ const barColors=useMemo(()=>{
+  const map=new Map<number,string>();
+  for(const p of plots)if(p.style==='barcolor')for(const d of p.data)if(d.color)map.set(d.time,d.color);
+  const previous=barColorsRef.current;
+  if(previous.size===map.size&&[...map].every(([time,c])=>previous.get(time)===c))return previous;
+  barColorsRef.current=map;
+  return map;
+ },[plots]);
+ const colored=useMemo<Bar[]>(()=>barColors.size?bars.map(b=>{const c=barColors.get(b.time);return c?{...b,color:c,wickColor:c,borderColor:c}:b;}):bars,[bars,barColors]);
  const [expanded,setExpanded]=useState(false),[paneCount,setPaneCount]=useState(0),[focus,setFocus]=useState('draft');
  const [utility,setUtility]=useState<ChartUtility>('cross');
  const [zoomBox,setZoomBox]=useState<{x:number;y:number;right:number;bottom:number}|null>(null);
@@ -126,7 +141,7 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
   if(!host.current)return;
   const chart=createChart(host.current,{autoSize:true,layout:{attributionLogo:false,background:{type:ColorType.Solid,color:live?'#0d141e':'#10151d'},textColor:live?'#93a4ba':'#8f9caf',fontSize:12,fontFamily:"'Segoe UI',sans-serif",panes:{separatorColor:'#2b3442',separatorHoverColor:'#46546a',enableResize:true}},grid:{vertLines:{color:live?'#1a2635':'#19212c'},horzLines:{color:live?'#1a2635':'#19212c'}},crosshair:{mode:0,vertLine:{color:'#778495',labelBackgroundColor:'#344155'},horzLine:{color:'#778495',labelBackgroundColor:'#344155'}},timeScale:{timeVisible:true,secondsVisible:false,tickMarkFormatter:(t:any,type:number)=>{const d=typeof t==='number'?new Date(t*1000):new Date(Date.UTC(t.year,t.month-1,t.day));return type>=3?(isForexSymbol(symbol)?rawTickTime:tickTime).format(d):(isForexSymbol(symbol)?rawTickDate:tickDate).format(d)},borderColor:'#293241',rightOffset:35,barSpacing:7,minBarSpacing:live?.001:.5,shiftVisibleRangeOnNewBar:false,allowShiftVisibleRangeOnWhitespaceReplacement:false},rightPriceScale:{minimumWidth:live?66:0,borderColor:'#293241',scaleMargins:{top:.12,bottom:.1}},localization:{priceFormatter:(v:number)=>formatMarketPrice(symbol,v),timeFormatter:(t:any)=>(isForexSymbol(symbol)?rawDateFmt:dateFmt).format(new Date(Number(t)*1000))}});
   const series=chart.addSeries(CandlestickSeries,{upColor:'#35c4a0',downColor:'#ef6b79',wickUpColor:'#35c4a0',wickDownColor:'#ef6b79',borderVisible:false,priceFormat:{type:'price',precision:instrument.pricePrecision,minMove:instrument.tickSize}});
-  const markers=createSeriesMarkers(series,[]);ref.current={chart,series,markers,lines:[],studies:new Map(),horizontals:new Map(),count:0};
+  const markers=createSeriesMarkers(series,[]);ref.current={chart,series,markers,lines:[],studies:new Map(),horizontals:new Map(),backgrounds:new Map(),colorMap:new Map(),count:0};
   const priceMarker=live?new LivePriceMarker():null;
   if(priceMarker)series.attachPrimitive(priceMarker);
   livePriceMarker.current=priceMarker;
@@ -201,9 +216,11 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
   const scale=r.chart.timeScale(),previous=scale.getVisibleLogicalRange();
   const old:Bar[]=r.data??[];
   const tail=bars.at(-1);
+  const colorsChanged=r.colorMap!==barColors;
+  r.colorMap=barColors;
   let range;
   if(live){
-   if(old===bars)return;
+   if(old===colored)return;
    const removed=old.findIndex(bar=>bar.time===bars[0]?.time);
    const inserted=removed<0?bars.findIndex(bar=>bar.time===old[0]?.time):0;
    const offset=inserted>0?-inserted:Math.max(0,removed);
@@ -212,25 +229,25 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
     : !follow&&liveViewport&&bars.length
       ? restoreLiveViewport(liveViewport,bars,seconds)
       : latestLiveRange(bars.length,host.current?.clientWidth??700);
-   if(tail&&liveTailUpdate(old,bars)){
-    if(old.length!==bars.length||!sameMarketBar(old[old.length-1],tail))r.series.update(tail);
+   if(!colorsChanged&&tail&&liveTailUpdate(old,bars)){
+    if(old.length!==bars.length||!sameMarketBar(old[old.length-1],tail))r.series.update(colored.at(-1)!);
     if(follow&&old.length!==bars.length)scale.setVisibleLogicalRange(range);
    }else{
     if(!old.length&&initialView?.follow&&initialView.viewport){
      const to=bars.length-1+initialView.rightOffset;
      range={from:to-initialView.viewport.span,to};
     }
-    r.series.setData(bars);
+    r.series.setData(colored);
     if(tail)scale.setVisibleLogicalRange(range);
     if(!old.length&&initialView?.priceRange)r.series.priceScale().setVisibleRange(initialView.priceRange);
    }
   }else{
    range=replayRange(previous,r.count,bars.length,barIndexOffset-(r.offset||0),follow);
-   r.series.setData(bars);
+   r.series.setData(colored);
    if(tail)scale.setVisibleLogicalRange(range);
   }
-  r.data=bars;r.count=bars.length;r.offset=barIndexOffset;setViewTick(v=>v+1);
- },[bars,follow,barIndexOffset,live,liveViewport,seconds]);
+  r.data=colored;r.count=bars.length;r.offset=barIndexOffset;setViewTick(v=>v+1);
+ },[colored,barColors,follow,barIndexOffset,live,liveViewport,seconds]);
  useEffect(()=>{const r=ref.current;if(!r)return;r.series.applyOptions({autoscaleInfoProvider:(base:Function)=>{const info=base();if(!info)return info;if(r.dragRange)return {...info,priceRange:r.dragRange};const selected=levels.some(l=>(l.tradeId||l.orderId||'draft')===focus)?focus:'draft';const prices=levels.filter(l=>(l.tradeId||l.orderId||'draft')===selected).map(l=>l.price).filter(p=>Number.isFinite(p)&&p>0);const range={minValue:Math.min(info.priceRange.minValue,...prices),maxValue:Math.max(info.priceRange.maxValue,...prices)};r.lastRange=range;return {...info,priceRange:range};}});setViewTick(v=>v+1)},[levels,focus]);
  const alertPrices=alertLevels.join(',');
  useEffect(()=>{
@@ -256,18 +273,39 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
    // Pine captions belong on their drawings; display.pane plots need a clean scale.
    const title=live||horizontal?'':showPineText?p.name:'';
    visible.add(key);
+   // barcolor() recolours the main candles and bgcolor() paints the pane behind
+   // them; neither owns a series of its own.
+   if(p.style==='barcolor'||p.style==='background')continue;
    let series=r.studies.get(key);
    if(!series){
-    const type=['style_histogram','style_columns'].includes(p.style)?HistogramSeries:p.style==='style_area'?AreaSeries:LineSeries;
-    const options={title,color:p.color,lineWidth:p.width,priceLineVisible:false,lastValueVisible:false,
-     ...(type===AreaSeries?{lineColor:p.color,topColor:p.color,bottomColor:'#10151d00'}:{}),
-     ...(horizontal?{lineVisible:false,crosshairMarkerVisible:false}:{})};
+    const ohlc=p.style==='bar'||p.style==='candle';
+    const type=p.style==='bar'?BarSeries:p.style==='candle'?CandlestickSeries:['style_histogram','style_columns'].includes(p.style)?HistogramSeries:p.style==='style_area'?AreaSeries:LineSeries;
+    // plotbar()/plotcandle() have no linewidth: the bar itself carries the colour.
+    const options=ohlc
+     ? {title,priceLineVisible:false,lastValueVisible:false,upColor:p.color,downColor:p.color,
+        ...(p.style==='candle'
+          ? {wickVisible:true,wickUpColor:p.wickColor??p.color,wickDownColor:p.wickColor??p.color,borderVisible:!!p.borderColor,borderColor:p.borderColor??p.color}
+          : {openVisible:true,thinBars:false})}
+     : {title,color:p.color,lineWidth:p.width,priceLineVisible:false,lastValueVisible:false,
+        ...(type===AreaSeries?{lineColor:p.color,topColor:p.color,bottomColor:'#10151d00'}:{}),
+        ...(horizontal?{lineVisible:false,crosshairMarkerVisible:false}:{})};
     series=r.chart.addSeries(type,options,pane);
     r.studies.set(key,series);
    }
    series.moveToPane(pane);
-   series.applyOptions({title,color:p.color,lineWidth:p.width,lineStyle,lastValueVisible:false});
-   series.setData(p.data.map(d=>d.value===null?{time:d.time}:{...d,value:d.value}));
+   if(p.style==='bar'||p.style==='candle'){
+    series.applyOptions({title,priceLineVisible:false,lastValueVisible:false,upColor:p.color,downColor:p.color,
+     ...(p.style==='candle'
+       ? {wickVisible:true,wickUpColor:p.wickColor??p.color,wickDownColor:p.wickColor??p.color,borderVisible:!!p.borderColor,borderColor:p.borderColor??p.color}
+       : {openVisible:true,thinBars:false})});
+    // TradingView draws no bar whose OHLC holds na, so those points never arrive here.
+    series.setData(p.data.filter(d=>d.ohlc).map(d=>{const [o,h,l,c]=d.ohlc!;
+     return {time:d.time,open:o,high:h,low:l,close:c,color:d.color,
+      ...(p.style==='candle'?{wickColor:d.wickColor??p.wickColor??p.color,borderColor:d.borderColor??p.borderColor}:{})};}));
+   }else{
+    series.applyOptions({title,color:p.color,lineWidth:p.width,lineStyle,lastValueVisible:false});
+    series.setData(p.data.map(d=>d.value===null?{time:d.time}:{...d,value:d.value}));
+   }
    if(horizontal){
     const price=p.data.at(-1)?.value, existing=r.horizontals.get(key);
     if(price!=null){
@@ -276,6 +314,29 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
      else r.horizontals.set(key,series.createPriceLine(options));
     }else if(existing){series.removePriceLine(existing);r.horizontals.delete(key);}
    }
+  }
+  // bgcolor() bands: one primitive per plot, painted behind the candles.
+  for(const [key,entry] of [...r.backgrounds])if(!visible.has(key)){entry.pane.detachPrimitive(entry.layer);r.backgrounds.delete(key);}
+  for(const p of plots){
+   if(p.style!=='background')continue;
+   const id=p.indicatorId||'legacy', key=[id,p.name,p.style,p.overlay?'1':'0'].join('|');
+   if(!visible.has(key))continue;
+   const paneIndex=p.overlay?0:panes.indexOf(id)+1;
+   let paneApi=r.chart.panes().find((candidate:any)=>candidate.paneIndex()===paneIndex);
+   if(!paneApi&&paneIndex>0){
+    // A script whose only output is a background still needs its pane to exist.
+    const host=r.chart.addSeries(LineSeries,{title:'',lineVisible:false,crosshairMarkerVisible:false,lastValueVisible:false,priceLineVisible:false,color:'#00000000',lineWidth:1},paneIndex);
+    host.setData([]);host.moveToPane(paneIndex);
+    r.studies.set(key,host);
+    paneApi=r.chart.panes().find((candidate:any)=>candidate.paneIndex()===paneIndex);
+   }
+   if(!paneApi)continue;
+   const points:BackgroundPoint[]=[];
+   for(const d of p.data)if(d.color)points.push({time:d.time,color:d.color});
+   const entry=r.backgrounds.get(key);
+   if(!entry){const layer=new PineBackgroundLayer(points,r.chart,paneApi);paneApi.attachPrimitive(layer);r.backgrounds.set(key,{layer,pane:paneApi});}
+   else if(entry.pane!==paneApi){entry.pane.detachPrimitive(entry.layer);paneApi.attachPrimitive(entry.layer);entry.pane=paneApi;entry.layer.update(points);}
+   else entry.layer.update(points);
   }
   for(const [key,series] of r.studies)if(!visible.has(key)){
    const line=r.horizontals.get(key);
@@ -398,14 +459,14 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
   return <svg className="drawing-overlay" width={w} height={h} pointerEvents="none"><defs><clipPath id={pricePaneClip}><rect width={w} height={paneHeight}/></clipPath></defs>
    <g clipPath={'url(#'+pricePaneClip+')'}>{backgrounds}{zones}{clusterPath.length>0&&<path className="pine-cluster" d={clusterPath.join(' ')} fill="#ffd166" fillOpacity={.32}/>} {items}</g></svg>})();
  const priceAt=(clientY:number)=>{const r=ref.current;if(!r||!host.current)return null;const y=clientY-host.current.getBoundingClientRect().top;if(y<0||y>r.chart.panes()[0].getHeight())return null;const value=r.series.coordinateToPrice(y);return value===null?null:Math.round(value*100)/100;};
- const groups=[...new Set(levels.map(l=>l.tradeId||l.orderId||'draft'))];const handles=levels.filter(l=>(l.tradeId||l.orderId||'draft')===(groups.includes(focus)?focus:'draft')).map(l=>{const r=ref.current;if(!r)return null;const price=preview?.id===l.id?preview.price:l.price;const y=r.series.priceToCoordinate(price);if(y===null||y<0||y>r.chart.panes()[0].getHeight())return null;return <button key={l.id} className={'chart-price-handle '+l.kind+(l.pending?' pending-level':'')} style={{top:y-17,borderColor:l.color,color:l.color}} aria-label={l.label+' '+price.toFixed(2)+(l.editable?' ลากเพื่อปรับราคา':'')} disabled={!l.editable} onPointerDown={e=>{e.preventDefault();e.stopPropagation();levelRef.current.onDragStart?.();e.currentTarget.setPointerCapture(e.pointerId);if(ref.current?.lastRange)ref.current.dragRange={...ref.current.lastRange};activeDrag.current={level:l,price:l.price};setPreview({id:l.id,price:l.price});}} onPointerMove={e=>{if(!activeDrag.current||activeDrag.current.level.id!==l.id)return;const value=priceAt(e.clientY);if(value===null)return;activeDrag.current.price=value;setPreview({id:l.id,price:value});if(l.draft)levelRef.current.onLevelPreview?.(l,value);}} onPointerUp={e=>{if(!activeDrag.current)return;const drag=activeDrag.current;activeDrag.current=null;if(ref.current)ref.current.dragRange=null;e.currentTarget.releasePointerCapture(e.pointerId);setPreview(null);if(drag.price!==drag.level.price)levelRef.current.onLevelCommit?.(drag.level,drag.price);}} onPointerCancel={()=>{if(activeDrag.current?.level.draft)levelRef.current.onLevelPreview?.(activeDrag.current.level,activeDrag.current.level.price);activeDrag.current=null;if(ref.current)ref.current.dragRange=null;setPreview(null);}} onKeyDown={e=>{if(e.key==='Escape'){if(activeDrag.current?.level.draft)levelRef.current.onLevelPreview?.(activeDrag.current.level,activeDrag.current.level.price);activeDrag.current=null;if(ref.current)ref.current.dragRange=null;setPreview(null);}if(e.key==='ArrowUp'||e.key==='ArrowDown'){e.preventDefault();levelRef.current.onDragStart?.();levelRef.current.onLevelCommit?.(l,Math.round((l.price+(e.key==='ArrowUp'?1:-1)*(e.shiftKey?1:.01))*100)/100);}}}><span>{l.label}</span><strong>{price.toFixed(2)}</strong>{l.editable&&<span className="handle-grip">⠿</span>}</button>;});
+ const groups=[...new Set(levels.map(l=>l.tradeId||l.orderId||'draft'))];const handles=levels.filter(l=>(l.tradeId||l.orderId||'draft')===(groups.includes(focus)?focus:'draft')).map(l=>{const r=ref.current;if(!r)return null;const price=preview?.id===l.id?preview.price:l.price;const y=r.series.priceToCoordinate(price);if(y===null||y<0||y>r.chart.panes()[0].getHeight())return null;return <button key={l.id} className={'chart-price-handle '+l.kind+(l.pending?' pending-level':'')} style={{top:y-17,borderColor:l.color,color:l.color}} aria-label={l.label+' '+price.toFixed(2)+(l.editable?' เธฅเธฒเธเน€เธเธทเนเธญเธเธฃเธฑเธเธฃเธฒเธเธฒ':'')} disabled={!l.editable} onPointerDown={e=>{e.preventDefault();e.stopPropagation();levelRef.current.onDragStart?.();e.currentTarget.setPointerCapture(e.pointerId);if(ref.current?.lastRange)ref.current.dragRange={...ref.current.lastRange};activeDrag.current={level:l,price:l.price};setPreview({id:l.id,price:l.price});}} onPointerMove={e=>{if(!activeDrag.current||activeDrag.current.level.id!==l.id)return;const value=priceAt(e.clientY);if(value===null)return;activeDrag.current.price=value;setPreview({id:l.id,price:value});if(l.draft)levelRef.current.onLevelPreview?.(l,value);}} onPointerUp={e=>{if(!activeDrag.current)return;const drag=activeDrag.current;activeDrag.current=null;if(ref.current)ref.current.dragRange=null;e.currentTarget.releasePointerCapture(e.pointerId);setPreview(null);if(drag.price!==drag.level.price)levelRef.current.onLevelCommit?.(drag.level,drag.price);}} onPointerCancel={()=>{if(activeDrag.current?.level.draft)levelRef.current.onLevelPreview?.(activeDrag.current.level,activeDrag.current.level.price);activeDrag.current=null;if(ref.current)ref.current.dragRange=null;setPreview(null);}} onKeyDown={e=>{if(e.key==='Escape'){if(activeDrag.current?.level.draft)levelRef.current.onLevelPreview?.(activeDrag.current.level,activeDrag.current.level.price);activeDrag.current=null;if(ref.current)ref.current.dragRange=null;setPreview(null);}if(e.key==='ArrowUp'||e.key==='ArrowDown'){e.preventDefault();levelRef.current.onDragStart?.();levelRef.current.onLevelCommit?.(l,Math.round((l.price+(e.key==='ArrowUp'?1:-1)*(e.shiftKey?1:.01))*100)/100);}}}><span>{l.label}</span><strong>{price.toFixed(2)}</strong>{l.editable&&<span className="handle-grip">โ ฟ</span>}</button>;});
  async function chartPng(): Promise<Blob> {
   const current=ref.current;
   const container=host.current;
-  if(!current||!container||!container.clientWidth)throw Error('กราฟยังไม่พร้อมสร้างภาพ');
+  if(!current||!container||!container.clientWidth)throw Error('เธเธฃเธฒเธเธขเธฑเธเนเธกเนเธเธฃเนเธญเธกเธชเธฃเนเธฒเธเธ เธฒเธ');
   const canvas: HTMLCanvasElement=current.chart.takeScreenshot(live);
   const ctx=canvas.getContext('2d');
-  if(!ctx)throw Error('สร้างภาพกราฟไม่สำเร็จ');
+  if(!ctx)throw Error('เธชเธฃเนเธฒเธเธ เธฒเธเธเธฃเธฒเธเนเธกเนเธชเธณเน€เธฃเนเธ');
   const scale=canvas.width/container.clientWidth;
   const mark=brandMark.current;
   if(mark?.naturalWidth){
@@ -432,7 +493,7 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
   }
   return new Promise((resolve,reject)=>canvas.toBlob(blob=>{
    if(blob)resolve(blob);
-   else reject(Error('สร้างภาพกราฟไม่สำเร็จ'));
+   else reject(Error('เธชเธฃเนเธฒเธเธ เธฒเธเธเธฃเธฒเธเนเธกเนเธชเธณเน€เธฃเนเธ'));
   },'image/png'));
  }
  async function exportChart(){
@@ -447,7 +508,7 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
  async function copyChart(){
   if(!navigator.clipboard?.write||typeof ClipboardItem==='undefined'
     ||(ClipboardItem.supports&&!ClipboardItem.supports('image/png'))){
-   throw Error('เบราว์เซอร์นี้คัดลอกรูปไม่ได้ ใช้ดาวน์โหลด PNG ได้');
+   throw Error('เน€เธเธฃเธฒเธงเนเน€เธเธญเธฃเนเธเธตเนเธเธฑเธ”เธฅเธญเธเธฃเธนเธเนเธกเนเนเธ”เน เนเธเนเธ”เธฒเธงเธเนเนเธซเธฅเธ” PNG เนเธ”เน');
   }
   // Start writing inside the click so Safari retains the user gesture during PNG creation.
   const png=chartPng();
@@ -456,18 +517,18 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
    await navigator.clipboard.write([new ClipboardItem({'image/png':png})]);
   } catch(error) {
    if(error instanceof DOMException&&error.name==='NotAllowedError'){
-    throw Error('เบราว์เซอร์ไม่อนุญาตให้คัดลอกรูป ใช้ดาวน์โหลด PNG ได้');
+    throw Error('เน€เธเธฃเธฒเธงเนเน€เธเธญเธฃเนเนเธกเนเธญเธเธธเธเธฒเธ•เนเธซเนเธเธฑเธ”เธฅเธญเธเธฃเธนเธ เนเธเนเธ”เธฒเธงเธเนเนเธซเธฅเธ” PNG เนเธ”เน');
    }
-   throw Error('คัดลอกรูปไม่สำเร็จ ใช้ดาวน์โหลด PNG ได้');
+   throw Error('เธเธฑเธ”เธฅเธญเธเธฃเธนเธเนเธกเนเธชเธณเน€เธฃเนเธ เนเธเนเธ”เธฒเธงเธเนเนเธซเธฅเธ” PNG เนเธ”เน');
   }
  }
  async function replaySnapshot(action:'copy'|'download'){
-  setSnapshotMessage('กำลังสร้างภาพกราฟ…');
+  setSnapshotMessage('เธเธณเธฅเธฑเธเธชเธฃเนเธฒเธเธ เธฒเธเธเธฃเธฒเธโ€ฆ');
   try {
    await (action==='copy'?copyChart():exportChart());
-   setSnapshotMessage(action==='copy'?'คัดลอกรูปกราฟแล้ว':'เริ่มดาวน์โหลด PNG แล้ว');
+   setSnapshotMessage(action==='copy'?'เธเธฑเธ”เธฅเธญเธเธฃเธนเธเธเธฃเธฒเธเนเธฅเนเธง':'เน€เธฃเธดเนเธกเธ”เธฒเธงเธเนเนเธซเธฅเธ” PNG เนเธฅเนเธง');
   } catch(error) {
-   setSnapshotMessage(error instanceof Error?error.message:'สร้างภาพกราฟไม่สำเร็จ');
+   setSnapshotMessage(error instanceof Error?error.message:'เธชเธฃเนเธฒเธเธ เธฒเธเธเธฃเธฒเธเนเธกเนเธชเธณเน€เธฃเนเธ');
   }
  }
  useEffect(()=>{const next=levels.filter(l=>l.tradeId).at(-1)?.tradeId;if(next)setFocus(next);},[trades.filter(t=>t.remaining>0).length]);
@@ -525,7 +586,7 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
  }
  const brandMarkBottom=(ref.current?.chart.timeScale().height()||26)+brandMarkInset;
  const canvas = <>
-  <div className="chart-canvas" data-chart-utility={drawingMode?"cross":utility} ref={host} tabIndex={live?0:undefined} aria-label={'กราฟแท่งเทียน '+marketInfoFor(symbol).label+' พร้อมอินดิเคเตอร์'}/>{overlay}{drawingPanes.map(pane=><ChartDrawings key={pane.id} api={ref.current} pane={pane.id ? pane : undefined} host={host.current} controlsHost={placementHost.current} confirmPlacement={live || confirmDrawingPlacement} readOnly={Boolean(replayPicker)||readOnlyDrawings||Boolean(drawingMode&&pane.id!==activePane)} keyboardOwner={pane.id===keyboardPane} timeline={timeline} offset={barIndexOffset} seconds={seconds} drawings={drawings.filter(d=>(d.pane??'')===pane.id)} mode={pane.id===activePane ? drawingMode : null} hidden={hiddenDrawings} magnet={magnet} strongMagnet={strongMagnet} onToggleMagnet={onToggleMagnet} selected={selectedDrawing} pricePicking={pricePicking} onSelect={id=>onDrawingSelect?.(id)} onEdit={onDrawingEdit} onErase={!drawingMode && utility==='erase' ? onDrawingRemove : undefined} onCreate={d=>onDrawing?.(d)} onChange={d=>onDrawingChange?.(d)} onCancel={()=>onDrawingCancel?.()} onDelete={()=>onDrawingDelete?.()} onUndo={()=>onDrawingUndo?.()} onRedo={()=>onDrawingRedo?.()} onDragStart={()=>{onDragStart?.();if(ref.current?.lastRange)ref.current.dragRange={...ref.current.lastRange};}} onDragEnd={()=>{if(ref.current){ref.current.dragRange=null;ref.current.series.applyOptions({});}setViewTick(v=>v+1);}}/>)}{!drawingMode&&!selectedDrawing&&handles}{tables}
+  <div className="chart-canvas" data-chart-utility={drawingMode?"cross":utility} ref={host} tabIndex={live?0:undefined} aria-label={'เธเธฃเธฒเธเนเธ—เนเธเน€เธ—เธตเธขเธ '+marketInfoFor(symbol).label+' เธเธฃเนเธญเธกเธญเธดเธเธ”เธดเน€เธเน€เธ•เธญเธฃเน'}/>{overlay}{drawingPanes.map(pane=><ChartDrawings key={pane.id} api={ref.current} pane={pane.id ? pane : undefined} host={host.current} controlsHost={placementHost.current} confirmPlacement={live || confirmDrawingPlacement} readOnly={Boolean(replayPicker)||readOnlyDrawings||Boolean(drawingMode&&pane.id!==activePane)} keyboardOwner={pane.id===keyboardPane} timeline={timeline} offset={barIndexOffset} seconds={seconds} drawings={drawings.filter(d=>(d.pane??'')===pane.id)} mode={pane.id===activePane ? drawingMode : null} hidden={hiddenDrawings} magnet={magnet} strongMagnet={strongMagnet} onToggleMagnet={onToggleMagnet} selected={selectedDrawing} pricePicking={pricePicking} onSelect={id=>onDrawingSelect?.(id)} onEdit={onDrawingEdit} onErase={!drawingMode && utility==='erase' ? onDrawingRemove : undefined} onCreate={d=>onDrawing?.(d)} onChange={d=>onDrawingChange?.(d)} onCancel={()=>onDrawingCancel?.()} onDelete={()=>onDrawingDelete?.()} onUndo={()=>onDrawingUndo?.()} onRedo={()=>onDrawingRedo?.()} onDragStart={()=>{onDragStart?.();if(ref.current?.lastRange)ref.current.dragRange={...ref.current.lastRange};}} onDragEnd={()=>{if(ref.current){ref.current.dragRange=null;ref.current.series.applyOptions({});}setViewTick(v=>v+1);}}/>)}{!drawingMode&&!selectedDrawing&&handles}{tables}
   {replayPicker && replayPicker.time!==null && (() => {
     const r=ref.current;
     if(!r)return null;
@@ -533,7 +594,7 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
     const x=coordinateAtLogical(logicalAtTime(replayPicker.time,bars,seconds),slot=>scale.logicalToCoordinate(slot as Logical));
     if(x===null || x<0 || x>scale.width())return null;
     return <div className="inline-replay-marker" style={{left:x,height:r.chart.panes()[0]?.getHeight()}}>
-      <button type="button" aria-label="เลื่อนจุดเริ่ม Replay" title="ลากเพื่อเลื่อนจุดเริ่ม"
+      <button type="button" aria-label="เน€เธฅเธทเนเธญเธเธเธธเธ”เน€เธฃเธดเนเธก Replay" title="เธฅเธฒเธเน€เธเธทเนเธญเน€เธฅเธทเนเธญเธเธเธธเธ”เน€เธฃเธดเนเธก"
         onPointerDown={event=>{if(event.isPrimary&&event.button===0)event.currentTarget.setPointerCapture(event.pointerId)}}
         onPointerMove={event=>{
           if(!event.currentTarget.hasPointerCapture(event.pointerId)||!host.current)return;
@@ -546,10 +607,10 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
           const index=Math.round(logicalAtTime(replayPicker.time!,bars,seconds))+(event.key==='ArrowLeft'?-1:1);
           const bar=bars[index];
           if(bar){event.preventDefault();replayPicker.onPick(bar.time);}
-        }}>↔</button>
+        }}>โ”</button>
     </div>;
   })()}
-  {!replayPicker && !drawingMode && utility==='zoom' && <div className="chart-zoom-drag" aria-label="ลากกรอบเพื่อซูมกราฟ"
+  {!replayPicker && !drawingMode && utility==='zoom' && <div className="chart-zoom-drag" aria-label="เธฅเธฒเธเธเธฃเธญเธเน€เธเธทเนเธญเธเธนเธกเธเธฃเธฒเธ"
     style={{width:ref.current?.chart.timeScale().width(),height:ref.current?.chart.panes()[0]?.getHeight()}}
     onPointerDown={event=>{
       if (!event.isPrimary || event.button!==0)return;
@@ -601,7 +662,7 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
     {liveBid!==undefined&&liveClock&&livePriceMarker.current&&
      <LivePriceCountdown marker={livePriceMarker.current} price={liveBid} seconds={seconds} serverNow={liveClock} calendar={marketInfoFor(symbol).calendar} precision={marketInfoFor(symbol).pricePrecision}/>}
     <div className="live-chart-meta">
-     {shownBar&&<div className="live-ohlc" aria-label="ราคาแท่งเทียน" data-up={shownBar.close>=shownBar.open}>
+     {shownBar&&<div className="live-ohlc" aria-label="เธฃเธฒเธเธฒเนเธ—เนเธเน€เธ—เธตเธขเธ" data-up={shownBar.close>=shownBar.open}>
       {candleTime}{ohlcValues}
      </div>}
      {liveLegend}
@@ -612,7 +673,7 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
      return row&&(showStudyTitles||badge)&&<span className="live-pane-title" key={id}
       data-study-state={badge?.state} data-status-only={!showStudyTitles || undefined}
       role={showStudyTitles ? undefined : 'img'}
-      aria-label={badge ? (showStudyTitles ? badge.label + ' · ' : '') + studyStateLabel[badge.state] : undefined}
+      aria-label={badge ? (showStudyTitles ? badge.label + ' ยท ' : '') + studyStateLabel[badge.state] : undefined}
       style={{top:row.getBoundingClientRect().top-plotTop+5}}>
       <i className="live-study-dot" style={badge ? undefined : {backgroundColor:plot.color}} aria-hidden="true"/>
       {showStudyTitles && <>{plot.indicatorName??plot.name}
@@ -623,8 +684,8 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
    </div>
   </div>
   {drawingMode && paneStudies.length>0 && !readOnlyDrawings && <label className="drawing-pane-select">
-    <span>วาดบน</span><select aria-label="ช่องสำหรับวาด" value={activePane} onChange={event=>setDrawingPane(event.target.value)}>
-      <option value="">กราฟราคา</option>
+    <span>เธงเธฒเธ”เธเธ</span><select aria-label="เธเนเธญเธเธชเธณเธซเธฃเธฑเธเธงเธฒเธ”" value={activePane} onChange={event=>setDrawingPane(event.target.value)}>
+      <option value="">เธเธฃเธฒเธเธฃเธฒเธเธฒ</option>
       {paneStudies.map(([id,plot])=><option key={id} value={id}>{plot.indicatorName||plot.name}</option>)}
     </select>
   </label>}
@@ -634,21 +695,21 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
 
  return <div className={'chart-stage'+(drawingMode?' drawing-active':'')+(expanded?' chart-expanded':'')}>
   <div className="chart-view-tools">
-   {groups.length>0&&<select aria-label="เลือกออเดอร์ที่จะลากบนกราฟ" value={groups.includes(focus)?focus:'draft'} onChange={e=>setFocus(e.target.value)}>
+   {groups.length>0&&<select aria-label="เน€เธฅเธทเธญเธเธญเธญเน€เธ”เธญเธฃเนเธ—เธตเนเธเธฐเธฅเธฒเธเธเธเธเธฃเธฒเธ" value={groups.includes(focus)?focus:'draft'} onChange={e=>setFocus(e.target.value)}>
     {groups.map(g=><option key={g} value={g}>{g==='draft'?'Draft SL / TP':(levels.find(l=>l.tradeId===g||l.orderId===g)?.label.split(' ').slice(0,2).join(' ')||g)}</option>)}
    </select>}
-   <button onClick={()=>ref.current?.chart.timeScale().fitContent()} title="ดูช่วงที่เปิดแล้วทั้งหมด">Fit</button>
-   <select value={utility} aria-label="เคอร์เซอร์และซูม" onChange={event=>chooseUtility(event.target.value as ChartUtility)}>
-    <option value="cross">กากบาท</option><option value="dot">จุด</option><option value="arrow">ลูกศร</option>
-    <option value="demo">นำเสนอ</option><option value="magic">เส้นเน้นสีม่วง</option><option value="erase">ยางลบ</option><option value="zoom">ลากกรอบซูม</option>
+   <button onClick={()=>ref.current?.chart.timeScale().fitContent()} title="เธ”เธนเธเนเธงเธเธ—เธตเนเน€เธเธดเธ”เนเธฅเนเธงเธ—เธฑเนเธเธซเธกเธ”">Fit</button>
+   <select value={utility} aria-label="เน€เธเธญเธฃเนเน€เธเธญเธฃเนเนเธฅเธฐเธเธนเธก" onChange={event=>chooseUtility(event.target.value as ChartUtility)}>
+    <option value="cross">เธเธฒเธเธเธฒเธ—</option><option value="dot">เธเธธเธ”</option><option value="arrow">เธฅเธนเธเธจเธฃ</option>
+    <option value="demo">เธเธณเน€เธชเธเธญ</option><option value="magic">เน€เธชเนเธเน€เธเนเธเธชเธตเธกเนเธงเธ</option><option value="erase">เธขเธฒเธเธฅเธ</option><option value="zoom">เธฅเธฒเธเธเธฃเธญเธเธเธนเธก</option>
    </select>
-   <button onClick={goLatest}>แท่งล่าสุด</button>
+   <button onClick={goLatest}>เนเธ—เนเธเธฅเนเธฒเธชเธธเธ”</button>
    <button onClick={goLatest}>Reset</button>
-   <button onClick={()=>setExpanded(v=>!v)}>{expanded?'ย่อกราฟ':'ขยายกราฟ'}</button>
+   <button onClick={()=>setExpanded(v=>!v)}>{expanded?'เธขเนเธญเธเธฃเธฒเธ':'เธเธขเธฒเธขเธเธฃเธฒเธ'}</button>
    <button onClick={()=>void replaySnapshot('download')}>PNG</button>
-   <button onClick={()=>void replaySnapshot('copy')}>คัดลอกรูป</button>
+   <button onClick={()=>void replaySnapshot('copy')}>เธเธฑเธ”เธฅเธญเธเธฃเธนเธ</button>
    <span className="replay-snapshot-message" role="status">{snapshotMessage}</span>
-   <button aria-pressed={showPineText} onClick={toggleText}>ข้อความอินดี้</button>
+   <button aria-pressed={showPineText} onClick={toggleText}>เธเนเธญเธเธงเธฒเธกเธญเธดเธเธ”เธตเน</button>
    <button aria-pressed={showPineTables} onClick={toggleTables}>Dashboard</button>
   </div>
   <div className="chart-scroll-content" style={{height:Math.max(420,320+paneCount*150)}}>{canvas}</div>
