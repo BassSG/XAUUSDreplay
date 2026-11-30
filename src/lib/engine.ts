@@ -31,7 +31,7 @@ export type Trade={id:string;side:Side;entry:number;time:number;lots:number;rema
 export type PendingOrder={id:string;side:Side;orderType:'limit'|'stop';entry:number;lots:number;sl:number;tp:number;requestedAt:number;activeFrom:number};
 export type Session={
  id:string;name:string;dataset:string;from:number;cursor:number;furthest:number;commands:Command[];settings:Settings;parent?:string;
- notes:Record<string,string>;pine:string;indicatorEnabled:boolean;timeframe:number;revision:number;engineVersion:1;
+ notes:Record<string,string>;setups?:Record<string,string>;pine:string;indicatorEnabled:boolean;timeframe:number;revision:number;engineVersion:1;
  windowStart?:number;indicators?:IndicatorSpec[];drawings?:Drawing[];
 };
 export type EngineResult={

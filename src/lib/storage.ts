@@ -4,6 +4,7 @@ import {drawingKinds, maxFibLevels, strokeMax} from './drawing-definitions.ts';
 import type { Bar, Session } from './engine';
 import type { Dataset } from './types';
 import type {LiveLayoutFile} from './live-layouts.ts';
+import type {JournalSnapshot} from './journal-stats.ts';
 import {defaultMarketSymbol, type MarketSymbol} from './market-symbol.ts';
 
 /** Every browser owns its journal. No account, token or remote writes are used. */
@@ -82,7 +83,7 @@ const sessionSchema = z.object({
  id: uuid, name: z.string().trim().min(1).max(120), dataset: safeId, from: z.number().int().positive(),
  cursor: z.number().int().min(0).max(999999), furthest: z.number().int().min(0).max(999999),
  commands: z.array(commandSchema).max(10000), settings: settingsSchema, parent: uuid.optional(),
- notes: z.record(z.string().max(5000)).refine(v => Object.keys(v).length <= 10000), pine: z.string().max(250000),
+ notes: z.record(z.string().max(5000)).refine(v => Object.keys(v).length <= 10000), setups: z.record(z.string().max(120)).refine(v => Object.keys(v).length <= 10000).optional(), pine: z.string().max(250000),
  windowStart:z.number().int().positive().optional(),
  indicatorEnabled: z.boolean(), timeframe: z.number().int().min(60).max(86400), revision: z.number().int().min(0), engineVersion: z.literal(1), indicators:z.array(indicatorSchema).optional(), drawings:z.array(drawingSchema.refine(d=>Boolean(d.pane)||d.points.every(point=>point.price>0))).max(500).optional(),
 }).refine(s => s.cursor <= s.furthest, 'ตำแหน่ง Replay ไม่ถูกต้อง')
@@ -135,6 +136,43 @@ async function transaction<T>(names: string[], mode: IDBTransactionMode, work: (
  catch (error) { try { tx.abort(); } catch {} await done.catch(() => {}); throw friendly(error); }
 }
 export async function resetStorageConnection() { const db = await database?.catch(() => undefined); db?.close(); database = undefined; catalogRequest = undefined; }
+
+const journalSummarySchema = z.object({
+ trades: z.number().int().nonnegative(), wins: z.number().int().nonnegative(), losses: z.number().int().nonnegative(),
+ breakeven: z.number().int().nonnegative(), winRate: z.number().finite().min(0).max(100),
+ averageWin: z.number().finite().nonnegative(), averageLoss: z.number().finite().nonnegative(),
+ profitFactor: z.number().finite().nonnegative().nullable(), expectancy: z.number().finite(), expectancyR: z.number().finite(),
+ totalR: z.number().finite(), totalPnl: z.number().finite(), grossProfit: z.number().finite().nonnegative(),
+ grossLoss: z.number().finite().nonnegative(), bestTrade: z.number().finite(), worstTrade: z.number().finite(),
+ firstTime: z.number().int().positive().nullable(), lastTime: z.number().int().positive().nullable(),
+});
+const journalGroupSchema = z.object({key: z.string().max(200), label: z.string().max(200), summary: journalSummarySchema});
+const journalSnapshotSchema = z.object({
+ version: z.literal(1), sessionId: uuid, computedAt: z.number().int().nonnegative(), signature: z.string().regex(/^[a-f0-9]{8}$/),
+ summary: journalSummarySchema, bySetup: z.array(journalGroupSchema).max(200), bySession: z.array(journalGroupSchema).max(20),
+ curve: z.array(z.object({time: z.number().int().positive(), pnl: z.number().finite(), r: z.number().finite()})).max(100000),
+});
+const journalPrefix = 'journal-stats/';
+/** Cached derived statistics. Session commands remain the single source of truth. */
+export function saveJournalStats(snapshot: JournalSnapshot): Promise<void> {
+ try {
+  const row = journalSnapshotSchema.parse(snapshot);
+  return transaction(['meta'], 'readwrite', async tx => {
+   await request(tx.objectStore('meta').put({...row, key: journalPrefix + row.sessionId}));
+  });
+ } catch (error) { return Promise.reject(friendly(error)); }
+}
+export function loadJournalStats(sessionId: string): Promise<JournalSnapshot | null> {
+ try {
+  const id = uuid.parse(sessionId);
+  return transaction(['meta'], 'readonly', async tx => {
+   const row = await request<{key: string} | undefined>(tx.objectStore('meta').get(journalPrefix + id));
+   if (!row) return null;
+   const {key, ...snapshot} = row;
+   return journalSnapshotSchema.parse(snapshot) as JournalSnapshot;
+  });
+ } catch (error) { return Promise.reject(friendly(error)); }
+}
 
 export type SavedLayout = {id: string; revision: number; updated: number; file: LiveLayoutFile; isAutoSave?: boolean};
 type LayoutRevision = Pick<SavedLayout, 'id' | 'revision'>;
