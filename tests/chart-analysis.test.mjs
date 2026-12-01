@@ -2,12 +2,29 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {analyzeChart, analysisPrompt} from '../server/chart-analysis.ts';
 import {handleChartAnalysis} from '../server/chart-analysis-worker.ts';
-import {captureChartAnalysis, resolveChartAnalysisMarks, analysisSteps} from '../src/lib/chart-analysis.ts';
+import {captureChartAnalysis, analysisSteps, analysisPathText, resolveChartAnalysisMarks, resolveChartAnalysisPath} from '../src/lib/chart-analysis.ts';
 
 const chart = {
   mode: 'replay', timeframeSeconds: 900, asOf: 1743412500,
   bars: [{time: 1743411600, open: 3050, high: 3056, low: 3048, close: 3054}],
   indicators: [{name: 'All Indy', drawings: [{kind: 'box', low: 3048, high: 3050}]}],
+};
+const pathChart = {
+  mode: 'replay', timeframeSeconds: 900, asOf: 1743412500,
+  bars: [
+    {time: 1743411600, open: 104, high: 108, low: 99, close: 105},
+    {time: 1743411900, open: 103, high: 106, low: 100, close: 102},
+    {time: 1743412200, open: 102, high: 103, low: 101, close: 102},
+    {time: 1743412440, open: 102, high: 104, low: 101, close: 102.5},
+  ],
+  indicators: [{name: 'All Indy', drawings: [
+    {kind: 'box', low: 104.5, high: 105, label: '15m · D · A'},
+    {kind: 'box', low: 100.5, high: 100.8, label: '15m · S · B'},
+    {kind: 'box', low: 103.5, high: 104.2, label: '15m · D · B'},
+    {kind: 'label', price: 103.8, label: 'retest long'},
+    {kind: 'box', low: 100.8, high: 101.4, label: '15m · S · A'},
+    {kind: 'label', price: 101.3, label: 'retest short'},
+  ]}],
 };
 const usageURL = 'https://opencode.ai/inference/go/v1/usage';
 const eligible = () => Response.json({usage: {
@@ -184,6 +201,117 @@ test('analysis sends only evidence rules and keeps the cited ids', async () => {
   assert.ok(!analysisPrompt(zones).includes('ถ้า conflicts หรือ missing ไม่ว่าง'));
   assert.ok(analysisPrompt(zones).includes('ไม่ใช่กฎสากล'));
   assert.deepEqual(answer.rules.map(rule => rule.id), ['SND-POI']);
+});
+
+test('path scenario resolves ordered long and short points from captured refs', () => {
+  const long = resolveChartAnalysisPath(pathChart, {
+    bias: 'wait', triggerSide: 'above',
+    onConfirm: 'แตะแนวแรกแล้วค่อยย่อก่อนไปเป้าถัดไป',
+    scenario: {order: 'target-first', points: [
+      {kind: 'confirm', ref: 'b4.high', label: 'รอปิดยืนยัน'},
+      {kind: 'target', ref: 'b2.high', label: 'เป้าแรก'},
+      {kind: 'retest', ref: 'd1.1.low', label: 'ย่อทดสอบ'},
+      {kind: 'target', ref: 'b1.high', label: 'เป้าถัดไป'},
+    ]},
+  });
+  assert.deepEqual(long.map(point => point.price), [104, 106, 104.5, 108]);
+  assert.match(analysisPathText(long), /รอปิดยืนยัน 104\.00 → เป้าแรก 106\.00 → ย่อทดสอบ 104\.50 → เป้าถัดไป 108\.00/);
+  const short = resolveChartAnalysisPath(pathChart, {
+    bias: 'wait', triggerSide: 'below', direction: 'short',
+    onConfirm: 'แตะแนวแรกแล้วค่อยย่อก่อนไปเป้า',
+    scenario: {order: 'target-first', points: [
+      {kind: 'confirm', ref: 'b4.low', label: 'รอปิดใต้'},
+      {kind: 'target', ref: 'b2.low', label: 'เป้าแรก'},
+      {kind: 'retest', ref: 'd1.2.high', label: 'ย่อทดสอบ'},
+      {kind: 'target', ref: 'b1.low', label: 'เป้าถัดไป'},
+    ]},
+  });
+  assert.deepEqual(short.map(point => point.price), [101, 100, 100.8, 99]);
+});
+
+test('path scenario supports retest-first and a pullback inside the validated watch zone', () => {
+  const long = resolveChartAnalysisPath(pathChart, {
+    bias: 'wait', triggerSide: 'above', onConfirm: 'รอ retest ก่อนเป้าแรก',
+    markerRefs: {watch: 'd1.3.zone', confirmation: 'b4.high', invalidation: 'b2.low'},
+    scenario: {order: 'retest-first', points: [
+      {kind: 'confirm', ref: 'b4.high', label: 'ปิดเหนือ'},
+      {kind: 'retest', ref: 'd1.4.price', label: 'ย่อในโซน'},
+      {kind: 'target', ref: 'b2.high', label: 'เป้า'},
+    ]},
+  });
+  assert.deepEqual(long.map(point => point.price), [104, 103.8, 106]);
+  const short = resolveChartAnalysisPath(pathChart, {
+    bias: 'wait', triggerSide: 'below', onConfirm: 'รอ retest ก่อนเป้าแรก',
+    markerRefs: {watch: 'd1.5.zone', confirmation: 'b4.low', invalidation: 'b1.high'},
+    scenario: {order: 'retest-first', points: [
+      {kind: 'confirm', ref: 'b4.low', label: 'ปิดใต้'},
+      {kind: 'retest', ref: 'd1.6.price', label: 'ย่อในโซน'},
+      {kind: 'target', ref: 'b2.low', label: 'เป้า'},
+    ]},
+  });
+  assert.deepEqual(short.map(point => point.price), [101, 101.3, 100]);
+});
+
+test('path scenario drops confirmation mismatch, wrong zone, invalidation and text conflicts', () => {
+  const longBase = {
+    bias: 'wait', triggerSide: 'above', onConfirm: 'รอ retest ก่อนเป้าแรก',
+    markerRefs: {watch: 'd1.3.zone', confirmation: 'b4.high', invalidation: 'b2.low'},
+  };
+  const retestFirst = {order: 'retest-first', points: [
+    {kind: 'confirm', ref: 'b4.high', label: 'ปิดเหนือ'},
+    {kind: 'retest', ref: 'd1.4.price', label: 'ย่อในโซน'},
+    {kind: 'target', ref: 'b2.high', label: 'เป้า'},
+  ]};
+  assert.equal(resolveChartAnalysisPath(pathChart, {...longBase, scenario: {...retestFirst, order: 'target-first'}}).length, 0);
+  assert.equal(resolveChartAnalysisPath(pathChart, {...longBase, markerRefs: {...longBase.markerRefs, confirmation: 'b2.high'}, scenario: retestFirst}).length, 0);
+  assert.equal(resolveChartAnalysisPath(pathChart, {...longBase, markerRefs: {...longBase.markerRefs, watch: 'd1.1.zone'}, scenario: retestFirst}).length, 0, 'retest below confirm must be inside the watch zone');
+  assert.equal(resolveChartAnalysisPath(pathChart, {...longBase, markerRefs: {...longBase.markerRefs, invalidation: 'd1.3.high'}, scenario: retestFirst}).length, 0, 'retest must not cross invalidation');
+  assert.equal(resolveChartAnalysisPath(pathChart, {...longBase, triggerSide: 'below', scenario: retestFirst}).length, 0);
+  const targetFirst = {order: 'target-first', points: [
+    {kind: 'confirm', ref: 'b4.high', label: 'ปิดเหนือ'},
+    {kind: 'target', ref: 'b2.high', label: 'เป้าแรก'},
+    {kind: 'retest', ref: 'd1.1.low', label: 'ย่อ'},
+    {kind: 'target', ref: 'b1.high', label: 'เป้าสอง'},
+  ]};
+  assert.equal(resolveChartAnalysisPath(pathChart, {...longBase, onConfirm: 'รอ retest ก่อนเป้าแรก', scenario: targetFirst}).length, 0, 'text says retest before the first target');
+  assert.equal(resolveChartAnalysisPath(pathChart, {...longBase, onConfirm: 'แตะแนวแรกแล้วค่อยย่อ', scenario: {...targetFirst, order: 'retest-first'}}).length, 0);
+});
+
+test('path scenario is dropped whole for missing refs, bad order or wrong side', () => {
+  const base = {bias: 'wait', triggerSide: 'above', onConfirm: 'รอ retest'};
+  const good = [
+    {kind: 'confirm', ref: 'b4.high', label: 'ยืนยัน'},
+    {kind: 'target', ref: 'b2.high', label: 'เป้า'},
+    {kind: 'retest', ref: 'd1.1.low', label: 'ย่อ'},
+    {kind: 'target', ref: 'b1.high', label: 'เป้าสอง'},
+  ];
+  assert.equal(resolveChartAnalysisPath(pathChart, {...base, scenario: {order: 'target-first', points: [good[0], {...good[1], ref: 'b9.high'}, good[2], good[3]]}}).length, 0);
+  assert.equal(resolveChartAnalysisPath(pathChart, {...base, scenario: {order: 'target-first', points: [good[0], {...good[1], ref: 'd1.1.zone'}, good[2], good[3]]}}).length, 0);
+  assert.equal(resolveChartAnalysisPath(pathChart, {...base, scenario: {order: 'target-first', points: [good[0], {...good[1], ref: 'b4.low'}, good[2], good[3]]}}).length, 0);
+  assert.equal(resolveChartAnalysisPath(pathChart, {...base, triggerSide: 'below', scenario: {order: 'target-first', points: good}}).length, 0);
+  assert.equal(resolveChartAnalysisPath(pathChart, {...base, scenario: {order: 'target-first', points: [good[0], good[1], {kind: 'retest', ref: 'd1.1.low', label: 'จบที่ย่อ'}]}}).length, 0);
+  assert.equal(resolveChartAnalysisPath(pathChart, {...base, scenario: {order: 'target-first', points: [good[0], good[1], good[3]]}}).length, 0, 'the plan says retest must be present');
+  assert.equal(resolveChartAnalysisPath(pathChart, {bias: 'wait', scenario: undefined}).length, 0);
+});
+
+test('analysis keeps the plan but strips a scenario that does not resolve', async () => {
+  const content = (ref) => JSON.stringify({
+    bias: 'wait', reason: 'โซน', watch: 'โซน', confirmation: 'รอปิด', invalidation: 'หลุด',
+    markerRefs: {}, ruleRefs: [],
+    scenario: {order: 'target-first', points: [
+      {kind: 'confirm', ref: 'b4.high', label: 'ยืนยัน'},
+      {kind: 'target', ref, label: 'เป้า'},
+    ]},
+  });
+  const good = await analyzeChart(pathChart, 'test-key', 'free', async () => Response.json({
+    choices: [{message: {content: content('b2.high')}}],
+  }));
+  assert.equal(good.scenario?.points.length, 2);
+  const bad = await analyzeChart(pathChart, 'test-key', 'free', async () => Response.json({
+    choices: [{message: {content: content('b9.high')}}],
+  }));
+  assert.equal(bad.bias, 'wait');
+  assert.equal(bad.scenario, undefined);
 });
 
 test('capture omits future candles, stale Pine output and unrelated scripts', () => {

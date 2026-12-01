@@ -1,7 +1,7 @@
 import {useEffect, useRef, useState} from 'react';
 import {Loader2, Sparkles, X} from 'lucide-react';
 import type {ChartAnalysisLayerContent} from './chart-analysis-layer';
-import {chartAnalysisResultSchema, analysisSteps, resolveChartAnalysisMarks, type ChartAnalysis, type ChartAnalysisResult} from '../lib/chart-analysis';
+import {chartAnalysisResultSchema, analysisSteps, analysisPathText, resolveChartAnalysisMarks, resolveChartAnalysisPath, type ChartAnalysis, type ChartAnalysisResult} from '../lib/chart-analysis';
 import './chart-analysis.css';
 
 const formatDate = new Intl.DateTimeFormat('th-TH', {
@@ -52,7 +52,10 @@ export default function ChartAnalysisButton({capture, disabled, beforeRun, onBeg
         setAnswer(result.data);
         const marks = resolveChartAnalysisMarks(chart, result.data.markerRefs);
         const steps = analysisSteps(result.data, marks, chart.pricePrecision ?? 2);
-        onPublish({bias: result.data.bias, asOf: chart.asOf, marks, steps,
+        const path = resolveChartAnalysisPath(chart, result.data);
+        onPublish({bias: result.data.bias, asOf: chart.asOf, marks, steps, path,
+          lastBarTime: chart.bars.at(-1)?.time ?? chart.asOf,
+          pricePrecision: chart.pricePrecision ?? 2,
           openDetails: () => dialog.current?.showModal()});
         // The chart stays open after loading; the plan label/summary is the way
         // back into the details instead of an automatic dialog.
@@ -107,6 +110,7 @@ export default function ChartAnalysisButton({capture, disabled, beforeRun, onBeg
       {answer && snapshot && (() => {
         const steps = analysisSteps(answer, resolveChartAnalysisMarks(snapshot, answer.markerRefs),
           snapshot.pricePrecision ?? 2);
+        const path = resolveChartAnalysisPath(snapshot, answer);
         return <section aria-live="polite">
           <p className="chart-analysis-model">{answer.provider === 'free' ? 'DeepSeek V4.1 Flash Free' : 'DeepSeek V4.1 Flash · Go'}</p>
           <strong className="chart-analysis-bias" data-bias={answer.bias}>Bias · {biasNames[answer.bias]}</strong>
@@ -117,6 +121,7 @@ export default function ChartAnalysisButton({capture, disabled, beforeRun, onBeg
             <div><dt>4 · ถ้าไม่ผ่าน</dt><dd>{steps.fail}</dd></div>
             <div><dt>เหตุผล</dt><dd>{answer.reason}</dd></div>
           </dl>
+          {path.length > 0 && <p className="muted">เส้นทางสมมติ: {analysisPathText(path, snapshot.pricePrecision ?? 2)}</p>}
           {steps.insufficient && <p className="negative">ข้อมูลไม่พอ: {steps.insufficient}</p>}
           {steps.legacy && <p className="muted">ผลรูปแบบเดิม ไม่มีขั้นตอนหลังยืนยันแยกมาให้</p>}
           {answer.rules?.length ? <p className="muted">หลักที่ใช้: {answer.rules.map(rule =>

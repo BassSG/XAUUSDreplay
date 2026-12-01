@@ -294,7 +294,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
   const liveFrame = timeframes[period];
   const {market,historical,needsBackup,backupFailed,through,minuteBased}=liveFrame;
   const {bars,pine,plots,badges}=replaying?replayFrames[period]:liveFrame;
-  const analysisScope = [symbol, period, replay.picking ? 'picking' : replaying
+  const analysisScope = [symbol, period, layoutVersion, replay.picking ? 'picking' : replaying
     ? 'replay:' + replay.id + ':' + replayAsOf : market.archive ? market.key : historical.length ? 'backup' : 'live'].join(':');
   const analysis = useChartAnalysisLayer(analysisScope);
   const {advance,setPlaying}=replay;

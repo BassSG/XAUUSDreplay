@@ -1,5 +1,5 @@
 import type {Connect, Plugin} from 'vite';
-import {analysisPlanSchema, chartAnalysisSchema, verifyChartAnalysisRefs, type ChartAnalysis, type ChartAnalysisResult} from '../src/lib/chart-analysis.ts';
+import {analysisPlanSchema, chartAnalysisSchema, resolveChartAnalysisPath, verifyChartAnalysisRefs, type ChartAnalysis, type ChartAnalysisResult} from '../src/lib/chart-analysis.ts';
 import {selectAnalysisRules, selectRuleRefs} from './analysis-rules.ts';
 
 const providers = {
@@ -53,6 +53,12 @@ export function analysisPrompt(chart: ChartAnalysis) {
     'แท่ง b1 ใช้ .open, .high, .low, .close หรือ .range เช่น b1.high ส่วน box d1.1 ใช้ .zone, .low หรือ .high',
     'ใช้ .price กับ label หรือเส้นแนวนอนที่ fromPrice เท่ากับ toPrice เท่านั้น confirmation และ invalidation ต้องเป็นราคาเดียว',
     'อ้างพิกัดให้ตรงกับราคาที่อธิบาย หากไม่มีจุดอ้างอิงหรือเงื่อนไขมีเพียงข้อความ ให้เว้น key นั้น ห้ามแต่งพิกัด',
+    'ถ้ามีเส้นทางจากหลักฐานจริง ให้ใส่ scenario.points 2-5 จุด โดย kind เป็น confirm, retest, target หรือ zone พร้อม ref และ label สั้นภาษาไทย',
+    'scenario.order ใส่ retest-first เมื่อรอ retest ก่อนเป้าแรก หรือ target-first เมื่อแตะแนวแรกแล้วค่อยย่อ; ต้องตรงกับลำดับ points และ onConfirm',
+    'scenario ต้องเริ่มด้วย confirm หรือ zone และจบด้วย target; เป้าเรียงตามทิศทางเดียว, retest อยู่ระหว่างระดับยืนยันกับเป้าก่อนหน้า',
+    'ถ้ามี markerRefs.confirmation ให้จุด confirm ใช้ระดับเดียวกับป้ายยืนยัน; retest ที่ย่อเข้า watch zone ต้องไม่เลย invalidation',
+    'ถ้า onConfirm บอกให้รอ retest ก่อนเป้าแรก ให้เรียง retest ก่อน target; ถ้าลำดับหรือหลักฐานไม่พอ ให้เว้น scenario ทั้งก้อน',
+    'scenario ใช้ ref ที่มีใน JSON นี้เท่านั้น และต้องเป็นราคาเดียว (.high, .low, .close, .open หรือ .price) ห้ามใช้ .zone หรือ .range; Bias wait ยังใส่ได้เมื่อมีระดับจริงรองรับ',
   ].join(' ');
 }
 
@@ -93,7 +99,10 @@ export async function analyzeChart(chart: ChartAnalysis, key: string, primary: P
     const markerRefs = Object.fromEntries(verifyChartAnalysisRefs(chart, plan.markerRefs)
       .map(({ref, mark}) => [mark.kind, ref]));
     const usedRules = selectRuleRefs(ruleIds, plan.ruleRefs);
-    return {...plan, markerRefs, ruleRefs: usedRules,
+    // The server only lets a scenario through when every ref and the order
+    // resolve against this same captured snapshot; the client resolves again.
+    const scenario = resolveChartAnalysisPath(chart, plan).length ? plan.scenario : undefined;
+    return {...plan, scenario, markerRefs, ruleRefs: usedRules,
       rules: ruleBook.filter(rule => usedRules.includes(rule.id)).map(({id, title, source, page}) => ({id, title, source, page})),
       provider};
   }
