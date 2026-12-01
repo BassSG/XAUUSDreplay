@@ -14,6 +14,7 @@ const knownVariants=new Set([
   'f3342bcb5b9efd5ee389c45fabd33ee39bab8b0121d65c6afabf93f41f74a3d7',
   'd55883ceea3b10b9c3104315a100e4c8fd3409e1780f76c8a46bcca8375a8521',
   'c50331da74cb180fc4dbd9a0f1ae1e0b2e66401bf21fc173bfdc3acd41fb5fef',
+  '5519d782b70c318705b0a4bc2229825b5bedd4d91348ad260223590f2d4aa1c6',
 ]);
 
 export function prepareFocusedIndicators(saved: IndicatorSpec[]) {

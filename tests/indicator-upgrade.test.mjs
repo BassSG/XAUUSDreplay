@@ -1,4 +1,4 @@
-import {focusIds,focusedChartBars,focusHistoryBars,focusHistoryInput,focusHistoryTarget,installFocusedIndicators} from '../src/lib/focused-indicators.ts';
+import {focusIds,focusedChartBars,focusHistoryBars,focusHistoryInput,focusHistoryTarget,installFocusedIndicators,rendererZoneCluster} from '../src/lib/focused-indicators.ts';
 import fs from 'node:fs';import {gunzipSync} from 'node:zlib';import assert from 'node:assert/strict';import test from 'node:test';import {builtinIndicators,sourceHash,upgradeBundledIndicators} from '../src/lib/builtin-indicators.ts';
 const legacy=id=>gunzipSync(fs.readFileSync(new URL('./fixtures/'+id+'-legacy.pine.gz',import.meta.url))).toString();const full=item=>fs.readFileSync(new URL('../public/'+item.file,import.meta.url),'utf8');const spec=(source,id='study')=>({id,name:'My indicator',source,enabled:false,inputs:{test:1}});
 test('recognized shipped truncations upgrade to exact full source while keeping IDs and settings',async()=>{
@@ -21,6 +21,13 @@ test('EBW Focus is installed once, preserves its settings, and keeps previous sc
  assert.deepEqual(result[0].inputs,{in_0:true});
  assert.equal(result[2].source,previous.source);
  assert.deepEqual(await installFocusedIndicators(result,defaults,matched),result);
+});
+
+test('All Indy Focus is excluded from renderer gold clustering but other studies are not',()=>{
+  assert.equal(rendererZoneCluster(focusIds[0]),false,'the Focus study draws its own overlap outline');
+  assert.equal(rendererZoneCluster(focusIds[1]),true,'the Fibo study keeps the renderer overlay');
+  assert.equal(rendererZoneCluster('all-indy-v10.4.4'),true,'Legacy keeps the renderer overlay');
+  assert.equal(rendererZoneCluster(undefined),true,'custom Pine keeps the renderer overlay');
 });
 
 test('Focus retains the warmup origin across updates and bounds cold calculation',()=>{

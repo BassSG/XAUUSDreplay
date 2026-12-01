@@ -159,6 +159,9 @@ const label = (value: unknown) => typeof value === 'string' ? value.trim().slice
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 
 function readDrawing(drawing: PineDrawing): ChartAnalysis['indicators'][number]['drawings'][number] | undefined {
+  // All Indy marks the STRUCT/S-D overlap with a gold guide box. It is a visual
+  // guide, not another zone, so it must not become AI evidence or shift refs.
+  if (drawing.kind === 'box' && String(drawing.text ?? '').includes('∩')) return undefined;
   if (drawing.kind === 'box' && finite(drawing.top) && finite(drawing.bottom))
     return {kind: 'box', low: drawing.bottom, high: drawing.top, label: label(drawing.text)};
   if (drawing.kind === 'line' && finite(drawing.y1) && finite(drawing.y2))

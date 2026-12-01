@@ -295,6 +295,7 @@ test('the shipped Focus pair calculates 3,000 Replay bars with bounded drawing o
  assert.ok(osc.every(p=>!p.overlay&&p.data.some(point=>point.value!==null)));
  assert.ok(osc.every(p=>p.data.length===3000&&p.data[0].time===bars[50].time));
  assert.ok(result.drawings.filter(d=>d.kind==='box'&&d.indicatorId==='focus-all').length<=8);
+ for(const d of result.drawings)assert.equal(d.builtinId,d.indicatorId==='focus-all'?'ebw-focus-all-indy':'ebw-focus-fibo','drawings carry the study builtin id');
  assert.equal(result.tables.length,0);
 });
 
@@ -419,10 +420,11 @@ test('Focus grades S/D from departure, base and freshness, and hides below B bef
   assert.equal((await chartZoneBoxes(cBars,{showStatus:false})).length,0,'a below-B zone is not drawn');
 });
 
-test('Focus labels every drawn box with its A/B evidence grade',async()=>{
+test('Focus labels every drawn zone with its A/B evidence grade',async()=>{
   const boxes=await chartZoneBoxes(focus15mBars(Date.parse('2025-03-31T09:15:00Z')/1000),focus15mInputs,900,undefined,'eightcap');
-  assert.ok(boxes.length>0);
-  assert.ok(boxes.every(box=>/ · (?:S|D|SB|SS)(?: \+[SD])? · [AB]$/.test(box.text)),boxes.map(box=>box.text).join(' | '));
+  const zones=zoneBoxes(boxes);
+  assert.ok(zones.length>0);
+  assert.ok(zones.every(box=>/ · (?:S|D|SB|SS)(?: \+[SD])? · [AB]$/.test(box.text)),zones.map(box=>box.text).join(' | '));
 });
 
 const focus15mCandle=900;
@@ -440,53 +442,98 @@ function focus15mBars(asOf,count=3000){
 const focus15mInputs={scanAll:true,showSD:true,showStruct:true,showParent:true,scan1:false,scan3:false,scan5:false,scan15:true,scan30:true,scan60:true,
  scan120:false,scan240:false,scanD:false,scanW:false,parentInput:'',showStatus:false,showLiquidity:false,
  sdBoxLimit:4,structBoxLimit:4};
-const goldBoxes=boxes=>boxes.filter(box=>box.bgcolor.startsWith('#FFD166'));
+const goldBoxes=boxes=>boxes.filter(box=>box.border_color==='#FFD166');
+const zoneBoxes=boxes=>boxes.filter(box=>box.border_color!=='#FFD166');
+const alpha=color=>parseInt(color.slice(7,9),16);
 
-test('Focus turns only a STRUCT zone with same-side S/D and extra evidence gold',async()=>{
- // 2025-03-31 09:15 UTC on the bundled Eightcap 15m history: four merged boxes
- // were gold before the change. Only the STRUCT zone that also holds a Demand
- // keeps the gold fill; the merged S/D boxes keep their kind colour.
+test('Focus outlines only the real same-side STRUCT/S/D overlap instead of filling the zone',async()=>{
+ // 2025-03-31 09:15 UTC on the bundled Eightcap 15m history. The STRUCT box
+ // keeps its kind colour; the gold dashed outline marks the shared band only.
  const asOf=Date.parse('2025-03-31T09:15:00Z')/1000;
  const bars=focus15mBars(asOf);
  const boxes=await chartZoneBoxes(bars,focus15mInputs,900,undefined,'eightcap');
- assert.equal(boxes.length,8);
- assert.deepEqual(goldBoxes(boxes).map(box=>box.text),['15m+30m · SB +D · A']);
- const [gold]=goldBoxes(boxes);
- assert.deepEqual([gold.top,gold.bottom],[3056.28,3054.64]);
- const demand=boxes.find(box=>box.text==='15m+30m · D · A');
+ assert.equal(zoneBoxes(boxes).length,8);
+ const gold=goldBoxes(boxes);
+ assert.equal(gold.length,1);
+ assert.equal(gold[0].text,'SB∩D');
+ assert.equal(gold[0].builtinId,'ebw-focus-all-indy');
+ assert.equal(gold[0].bgcolor.slice(7),'00','the guide has a clear border but a fully transparent fill');
+ const struct=zoneBoxes(boxes).find(box=>box.text==='15m+30m · SB +D · A');
+ assert.deepEqual([struct.top,struct.bottom],[3056.28,3054.64]);
+ assert.ok(struct.bgcolor.startsWith('#60A5FA'),'the STRUCT zone keeps its own colour');
+ assert.ok(gold[0].top<=struct.top&&gold[0].bottom>=struct.bottom,'the outline stays inside the STRUCT zone');
+ const demand=zoneBoxes(boxes).find(box=>box.text==='15m+30m · D · A');
  assert.deepEqual([demand.top,demand.bottom],[3062.84,3060.7]);
  assert.ok(demand.bgcolor.startsWith('#22B8A9'));
- // Merged across 15m+30m but touching no S/D band: still a plain STRUCT fill.
- const merged=boxes.find(box=>box.text==='15m+30m · SB · A');
+ // Merged across 15m+30m but touching no S/D band: no gold outline.
+ const merged=zoneBoxes(boxes).find(box=>box.text==='15m+30m · SB · A');
  assert.deepEqual([merged.top,merged.bottom],[3028.63,3027.6]);
  assert.ok(merged.bgcolor.startsWith('#60A5FA'));
- // Hiding the labels must not change which zone is gold.
+ // Hiding the labels must not change the outlined overlap.
  const hidden=await chartZoneBoxes(bars,{...focus15mInputs,boxText:'ไม่แสดง'},900,undefined,'eightcap');
- assert.deepEqual(goldBoxes(hidden).map(box=>[box.top,box.bottom]),[[3056.28,3054.64]]);
+ const hiddenGold=goldBoxes(hidden);
+ assert.equal(hiddenGold.length,1);
+ assert.deepEqual([hiddenGold[0].top,hiddenGold[0].bottom],[gold[0].top,gold[0].bottom]);
 });
 
-test('Focus keeps at most one gold zone per side; a B buy stays its kind colour',async()=>{
+test('Focus weights the chart timeframe above near and higher-TF context',async()=>{
+ const asOf=Date.parse('2025-03-31T09:15:00Z')/1000;
+ const boxes=await chartZoneBoxes(focus15mBars(asOf),focus15mInputs,900,undefined,'eightcap');
+ const current=boxes.find(box=>box.text==='15m+30m · D · A');
+ const near=boxes.find(box=>box.text==='30m · D · A');
+ const context=boxes.find(box=>box.text==='1H · D · A');
+ assert.equal(current.border_width,2);
+ assert.equal(near.border_width,1);
+ assert.equal(context.border_width,1);
+ assert.ok(alpha(current.bgcolor)>alpha(near.bgcolor),'chart TF fill is stronger than nearby TF');
+ assert.equal(alpha(context.bgcolor),0,'higher-TF context has no fill');
+ assert.ok(alpha(current.border_color)>alpha(context.border_color),'chart TF border is stronger than context');
+});
+
+test('Focus never marks S/D-only or opposite-side overlaps gold',async()=>{
+ const asOf=Date.parse('2025-06-16T17:15:00Z')/1000;
+ const boxes=await chartZoneBoxes(focus15mBars(asOf),{...focus15mInputs,showStruct:false},900,undefined,'eightcap');
+ assert.ok(boxes.length>0);
+ assert.equal(goldBoxes(boxes).length,0);
+});
+
+test('Focus keeps at most one gold outline per side; a B buy stays its kind colour',async()=>{
  const asOf=Date.parse('2025-06-16T17:15:00Z')/1000;
  const boxes=await chartZoneBoxes(focus15mBars(asOf),focus15mInputs,900,undefined,'eightcap');
- assert.deepEqual(goldBoxes(boxes).map(box=>box.text).sort(),['15m+30m · SS +S · B'].sort());
- assert.equal(goldBoxes(boxes).filter(box=>/ · SB/.test(box.text)).length,0);
- assert.ok(boxes.some(box=>box.text==='15m · SB +D · B'));
- assert.equal(goldBoxes(boxes).filter(box=>/ · SS/.test(box.text)).length,1);
- assert.ok(goldBoxes(boxes).every(box=>/ \+[SD] · [AB]$/.test(box.text)),'gold carries the same-side S/D suffix and grade');
+ const gold=goldBoxes(boxes);
+ assert.equal(gold.length,1);
+ assert.equal(gold[0].text,'SS∩S');
+ assert.equal(gold.filter(box=>box.text==='SB∩D').length,0);
+ const buy=boxes.find(box=>box.text==='15m · SB +D · B');
+ assert.ok(buy&&buy.bgcolor.startsWith('#60A5FA'));
 });
 
-test('Focus keeps only the top-ranked gold zone on each side when two qualify',async()=>{
+test('Focus keeps only the top-ranked gold outline on each side when two qualify',async()=>{
  // 2025-06-16 00:45 UTC: both STRUCT buys carry a same-side Demand suffix, so
- // both pass the evidence rule; the cap keeps the higher-ranked one only.
+ // both pass the evidence rule; the cap keeps the higher-ranked pair only.
  const asOf=Date.parse('2025-06-16T00:45:00Z')/1000;
  const boxes=await chartZoneBoxes(focus15mBars(asOf),focus15mInputs,900,undefined,'eightcap');
- const structs=boxes.filter(box=>/ · S[BS]/.test(box.text));
+ const structs=zoneBoxes(boxes).filter(box=>/ · S[BS]/.test(box.text));
  assert.equal(structs.length,2);
  assert.ok(structs.every(box=>/ \+D · [AB]$/.test(box.text)),'both buys line up with Demand');
- assert.deepEqual(goldBoxes(boxes).map(box=>box.text),['15m · SB +D · A']);
+ assert.deepEqual(goldBoxes(boxes).map(box=>box.text),['SB∩D']);
  const runnerUp=structs.find(box=>box.text==='15m+30m · SB +D · A');
  assert.deepEqual([runnerUp.top,runnerUp.bottom],[3386.36,3382.53]);
  assert.ok(runnerUp.bgcolor.startsWith('#60A5FA'));
+});
+
+test('Focus clips the gold outline to the shared part of a partial overlap',async()=>{
+ // 2025-06-15 12:00 UTC: the same-side S/D only covers the lower part of the
+ // STRUCT box, so the outline is clipped to that shared band, not the full zone.
+ const asOf=Date.parse('2025-06-15T12:00:00Z')/1000;
+ const boxes=await chartZoneBoxes(focus15mBars(asOf),focus15mInputs,900,undefined,'eightcap');
+ const gold=goldBoxes(boxes);
+ assert.equal(gold.length,1);
+ assert.equal(gold[0].text,'SB∩D');
+ const host=zoneBoxes(boxes).find(box=>box.text==='15m+30m · SB +D · A');
+ assert.deepEqual([gold[0].top,gold[0].bottom],[3385.34,3382.53]);
+ assert.ok(gold[0].top<host.top,'the outline does not claim the full STRUCT box');
+ assert.ok(Math.abs(gold[0].bottom-host.bottom)<1e-9);
 });
 
 test('Focus STRUCT zones follow the confirmed source swing, its origin and the selected evidence filter',async()=>{

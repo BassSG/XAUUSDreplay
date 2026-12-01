@@ -192,6 +192,7 @@ test('capture omits future candles, stale Pine output and unrelated scripts', ()
   const jobs = [{id: 'focus', builtinId: 'ebw-focus-all-indy'}, {id: 'private'}];
   const drawings = [
     {kind: 'box', indicatorId: 'focus', bottom: 3048, top: 3050, text: 'STRUCT', note: 'private'},
+    {kind: 'box', indicatorId: 'focus', bottom: 3054, top: 3055, text: 'SB∩D'},
     {kind: 'label', indicatorId: 'private', y: 3050, text: 'private'},
   ];
   const input = [bar, {...bar, time: context.asOf, close: 3055}];

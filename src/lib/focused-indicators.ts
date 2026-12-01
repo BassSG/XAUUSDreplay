@@ -8,6 +8,12 @@ export function isFocusedIndicator(id?:string): boolean {
   return id===focusIds[0]||id===focusIds[1];
 }
 
+// All Indy Focus already computes its own STRUCT/S-D intersection outline.
+// The chart renderer must not add a second gold zone cluster for that study.
+export function rendererZoneCluster(builtinId?:string): boolean {
+  return builtinId!==focusIds[0];
+}
+
 export type IndicatorInputs=NonNullable<IndicatorSpec['inputs']>;
 export const focusHistoryInput={
   id:'ebw-history-bars', name:'ประวัติแท่ง', title:'แท่งย้อนหลังบน TF ของกราฟ',

@@ -1,6 +1,6 @@
 //@version=6
-// EBW Focus · All-Indy-1.4.20 → All-Indy-1.4.34 Basic
-indicator("All Indy 1.4.34 · Basic · EBW Focus", "ALL INDY · EBW", overlay=false, calc_bars_count=3000, max_boxes_count=12, max_lines_count=2, max_labels_count=2, dynamic_requests=true)
+// EBW Focus · All-Indy-1.4.20 → All-Indy-1.4.35 Basic
+indicator("All Indy 1.4.35 · Basic · EBW Focus", "ALL INDY · EBW", overlay=false, calc_bars_count=3000, max_boxes_count=12, max_lines_count=2, max_labels_count=2, dynamic_requests=true)
 
 const string G_ZONES = "01 · กล่อง S/D และ STRUCT"
 const string G_SOURCES = "02 · ไทม์เฟรมต้นทาง"
@@ -143,6 +143,8 @@ f_caption(string tf) =>
     seconds < 60 ? str.tostring(seconds) + "s" : seconds < 3600 ? str.tostring(seconds / 60) + "m" : seconds < 86400 ? str.tostring(seconds / 3600) + "H" : tf
 
 var array<box> boxes = array.new<box>(12)
+var box goldBuyBand = na
+var box goldSellBand = na
 // Candidates are collected only for the most recent map. Kind +/-1 is
 // demand/supply, +/-2 is STRUCT buy/sell. Each group keeps its common core.
 type VisibleBand
@@ -154,46 +156,67 @@ type VisibleBand
     string tf
     bool tested
     bool defended
-    int emphasis
     float priority
     int minSourceTicks
     string names = ""
     string members = ""
     string grade = ""
+    bool chartTF = false
+    int minTfSeconds = 0
+    int maxTfSeconds = 0
 
 var array<VisibleBand> candidates = array.new<VisibleBand>()
 
-f_offer(float lo, float hi, int origin, int right, int kind, string tf, bool tested, bool defended, int emphasis, float priority, string grade = "") =>
+f_offer(float lo, float hi, int origin, int right, int kind, string tf, bool tested, bool defended, float priority, string grade = "") =>
     if not na(origin) and hi > lo
         int ticks = math.max(1, math.round((hi - lo) / syminfo.mintick))
-        candidates.push(VisibleBand.new(lo, hi, origin, right, kind, tf, tested, defended, emphasis, priority, ticks, grade=grade))
+        int tfSec = timeframe.in_seconds(tf)
+        candidates.push(VisibleBand.new(lo, hi, origin, right, kind, tf, tested, defended, priority, ticks,
+          grade=grade, chartTF=tf == timeframe.period, minTfSeconds=tfSec, maxTfSeconds=tfSec))
     true
 
 f_shared(float aLo, float aHi, float bLo, float bHi) =>
     math.round((math.min(aHi, bHi) - math.max(aLo, bLo)) / syminfo.mintick)
 
-f_draw(int slot, float lo, float hi, int origin, int right, string caption, color tint, bool tested = false, int emphasis = 1, bool keyZone = false) =>
+// Visual weight by timeframe role: 2 = chart TF, 1 = nearby TF on intraday
+// charts, 0 = higher/other context. Density follows the data, not box count.
+f_visualTier(VisibleBand band, simple int chartSeconds) =>
+    if band.chartTF
+        2
+    else if chartSeconds <= 900 and math.max(float(chartSeconds) / math.max(1, band.minTfSeconds), float(band.maxTfSeconds) / chartSeconds) <= 3.0
+        1
+    else
+        0
+
+// On H1/H4 charts, boxes built only from much smaller timeframes are noise.
+f_tooSmall(VisibleBand band, simple int chartSeconds) =>
+    chartSeconds >= 3600 and band.maxTfSeconds < chartSeconds / 4.0
+
+f_draw(int slot, float lo, float hi, int origin, int right, string caption, color tint, bool tested = false, int visual = 1) =>
     box item = boxes.get(slot)
     if not na(lo) and not na(hi) and not na(origin)
-        int borderFade = emphasis == 2 ? 0 : emphasis == 1 ? 24 : 55
-        int fillFade = emphasis == 2 ? 87 : emphasis == 1 ? 93 : 97
+        // visual: 2 = chart timeframe, 1 = nearby detail, 0 = higher/other context.
+        // Context boxes keep their border but drop the fill so overlapping TF
+        // colours cannot blend into a false "confirmation" tint.
+        int borderFade = visual == 2 ? 10 : visual == 1 ? 34 : 62
+        int fillFade = visual == 2 ? 95 : visual == 1 ? 98 : 100
         float borderTransparency = math.min(85, borderFade + (tested ? 15 : 0))
         color border = color.new(tint, borderTransparency)
-        // Only a selected key zone turns the fill gold. Every other box keeps its kind colour.
-        color interior = keyZone ? color.new(#FFD166, 68) : color.new(tint, math.min(99, fillFade + (tested ? 3 : 0)))
+        color interior = color.new(tint, math.min(100, fillFade + (tested ? 2 : 0)))
         string pattern = tested ? line.style_dashed : line.style_solid
         if na(item)
-            item := box.new(origin, hi, right, lo, xloc=xloc.bar_time, text_size=size.tiny, text_halign=text.align_right, force_overlay=true)
+            item := box.new(origin, hi, right, lo, xloc=xloc.bar_time, text_size=size.tiny, text_halign=text.align_right,
+              text_valign=slot % 3 == 1 ? text.align_middle : slot % 3 == 2 ? text.align_bottom : text.align_top, force_overlay=true)
             boxes.set(slot,item)
         box.set_lefttop(item, origin, hi)
         box.set_rightbottom(item, right, lo)
         box.set_bgcolor(item, interior)
         box.set_border_color(item, border)
-        box.set_border_width(item, emphasis == 2 ? 2 : 1)
+        box.set_border_width(item, visual == 2 ? 2 : 1)
         box.set_border_style(item, pattern)
         if showBoxText
             box.set_text(item, caption)
-            box.set_text_color(item, color.new(tint, emphasis == 0 ? 28 : 0))
+            box.set_text_color(item, color.new(tint, visual == 2 ? 0 : visual == 1 ? 10 : 25))
     else if not na(item)
         box.delete(item)
         boxes.set(slot, na)
@@ -664,7 +687,7 @@ f_offerSD(array<Zone> records, string tf, int rightT, float reference, float atr
                 float gap = math.max(0, math.max(zone.lo - reference, reference - zone.hi))
                 // Gap only orders the display; it never contributes to the grade.
                 float rank = score - gap / math.max(atr, syminfo.mintick) - zone.tests * 1.5
-                f_offer(zone.lo, zone.hi, zone.origin, rightT, zone.side, tf, zone.tests > 0, false, grade == "A" ? 2 : 1, rank, grade)
+                f_offer(zone.lo, zone.hi, zone.origin, rightT, zone.side, tf, zone.tests > 0, false, rank, grade)
     true
 
 f_offerStruct(array<nz_Zone> records, int epoch, int rightT, float reference) =>
@@ -677,7 +700,7 @@ f_offerStruct(array<nz_Zone> records, int epoch, int rightT, float reference) =>
                 if grade != ""
                     float gap = math.max(0, math.max(zone.lo - reference, reference - zone.hi))
                     float rank = evidence - math.min(25, gap / math.max(nz(zone.sourceAtr, 0), syminfo.mintick))
-                    f_offer(zone.lo, zone.hi, zone.origin, rightT, 2 * zone.side, zone.tf, zone.tests > 0, zone.defended, grade == "A" ? 2 : 1, rank, grade)
+                    f_offer(zone.lo, zone.hi, zone.origin, rightT, 2 * zone.side, zone.tf, zone.tests > 0, zone.defended, rank, grade)
     true
 
 float chartATR = ta.atr(14)
@@ -760,7 +783,9 @@ if drawNow
             match.tested := match.tested or item.tested
             match.defended := match.defended and item.defended
             match.priority := math.max(match.priority, item.priority)
-            match.emphasis := math.max(match.emphasis, item.emphasis)
+            match.chartTF := match.chartTF or item.chartTF
+            match.minTfSeconds := math.min(match.minTfSeconds, item.minTfSeconds)
+            match.maxTfSeconds := math.max(match.maxTfSeconds, item.maxTfSeconds)
             // Merging keeps the best grade already earned, never upgrades it.
             match.grade := item.grade == "A" ? "A" : match.grade == "" ? item.grade : match.grade
         match.names := match.names == "" ? name : match.names + "+" + name
@@ -768,32 +793,44 @@ if drawNow
 
     array<float> ranks = array.new<float>()
     for item in groups
-        ranks.push(item.priority)
+        // Current chart timeframe first, then nearby detail on low charts, then
+        // higher-timeframe context. Higher TF never pushes the chart TF out of quota.
+        float tier = f_visualTier(item, seconds)
+        ranks.push(tier * 10000 + item.priority)
     int sdShown = 0
     int structureShown = 0
     int drawn = 0
-    bool keyBuyDrawn = false
-    bool keySellDrawn = false
+    bool contextSD = false
+    bool contextStruct = false
+    for g in groups
+        if not f_tooSmall(g, seconds) and f_visualTier(g, seconds) == 0
+            if math.abs(g.kind) == 2
+                contextStruct := true
+            else
+                contextSD := true
+    array<VisibleBand> shown = array.new<VisibleBand>()
     for idx in array.sort_indices(ranks, order.descending)
         VisibleBand g = groups.get(idx)
         bool structure = math.abs(g.kind) == 2
-        if structure ? structureShown < structBoxLimit : sdShown < sdBoxLimit
+        bool context = f_visualTier(g, seconds) == 0
+        int cap = structure ? structBoxLimit : sdBoxLimit
+        // Keep one slot for the higher-TF context when it exists, so the chart
+        // still shows where the bigger zone sits without letting it take over.
+        if not context and cap > 1 and (structure ? contextStruct : contextSD)
+            cap -= 1
+        if not f_tooSmall(g, seconds) and (structure ? structureShown < cap : sdShown < cap)
             // A STRUCT zone shares a real price band with S/D on its own side.
             // Touching borders (zero shared ticks) or the opposite side do not count.
             bool sameSideSD = false
             if structure
                 for sd in groups
-                    if sd.kind * 2 == g.kind
+                    if sd.kind * 2 == g.kind and not f_tooSmall(sd, seconds)
                         int common = f_shared(g.lo, g.hi, sd.lo, sd.hi)
                         int narrower = math.round(math.min(g.hi - g.lo, sd.hi - sd.lo) / syminfo.mintick)
                         if common > 0 and common * 2 >= narrower
                             sameSideSD := true
                             break
-            // Gold marks a STRUCT zone that lines up with same-side S/D and has
-            // extra evidence: zones merged across timeframes, or the top evidence
-            // tier. At most one buy and one sell keep the gold fill, chosen in the
-            // same rank order as the boxes. Text visibility never changes this.
-            bool keyZone = focusVisual and structure and sameSideSD and (g.emphasis == 2 or str.contains(g.names, "+")) and (g.kind == 2 ? not keyBuyDrawn : not keySellDrawn)
+            int visual = f_visualTier(g, seconds)
             string caption = ""
             if showBoxText
                 string kindName = switch g.kind
@@ -808,20 +845,72 @@ if drawNow
                 if showStatus
                     caption += g.defended ? " · Defended" : g.tested ? " · Tested" : " · Fresh"
             color tint = g.kind == 2 ? structBuyColor : g.kind == -2 ? structSellColor : g.kind == 1 ? demandColor : supplyColor
-            f_draw(drawn, g.lo, g.hi, g.origin, g.right, caption, tint, g.tested, g.emphasis, keyZone)
+            f_draw(drawn, g.lo, g.hi, g.origin, g.right, caption, tint, g.tested, visual)
             drawn += 1
+            shown.push(g)
             if structure
                 structureShown += 1
-                if keyZone
-                    if g.kind == 2
-                        keyBuyDrawn := true
-                    else
-                        keySellDrawn := true
             else
                 sdShown += 1
     if drawn < boxes.size()
         for slot = drawn to boxes.size() - 1
             f_draw(slot, na, na, na, na, "", color.white)
+
+    // Gold only outlines the price/time where a STRUCT zone and a same-side S/D
+    // zone really overlap. The zone boxes keep their own kind colour and extent.
+    box.delete(goldBuyBand)
+    box.delete(goldSellBand)
+    goldBuyBand := na
+    goldSellBand := na
+    if focusVisual
+        VisibleBand buyStruct = na
+        VisibleBand buyZone = na
+        VisibleBand sellStruct = na
+        VisibleBand sellZone = na
+        bool hasBuy = false
+        bool hasSell = false
+        float buyPairRank = -1e9
+        float sellPairRank = -1e9
+        for g in shown
+            if math.abs(g.kind) == 2 and (g.grade == "A" or str.contains(g.names, "+"))
+                for sd in groups
+                    if sd.kind * 2 == g.kind and not f_tooSmall(sd, seconds)
+                        int common = f_shared(g.lo, g.hi, sd.lo, sd.hi)
+                        int narrower = math.round(math.min(g.hi - g.lo, sd.hi - sd.lo) / syminfo.mintick)
+                        if common > 0 and common * 2 >= narrower
+                            float pairRank = g.priority + sd.priority
+                            if g.kind == 2
+                                if not hasBuy or pairRank > buyPairRank
+                                    buyStruct := g
+                                    buyZone := sd
+                                    buyPairRank := pairRank
+                                    hasBuy := true
+                            else
+                                if not hasSell or pairRank > sellPairRank
+                                    sellStruct := g
+                                    sellZone := sd
+                                    sellPairRank := pairRank
+                                    hasSell := true
+        if hasBuy
+            int bandOrigin = math.max(buyStruct.origin, buyZone.origin)
+            float bandLo = math.max(buyStruct.lo, buyZone.lo)
+            float bandHi = math.min(buyStruct.hi, buyZone.hi)
+            if bandHi > bandLo
+                goldBuyBand := box.new(bandOrigin, bandHi, zoneRight, bandLo, xloc=xloc.bar_time,
+                  bgcolor=color.new(#FFD166, 100), border_color=#FFD166, border_width=2,
+                  border_style=line.style_dashed, text="SB∩D",
+                  text_size=size.tiny, text_color=showBoxText ? #FFD166 : color.new(#FFD166, 100),
+                  text_halign=text.align_right, force_overlay=true)
+        if hasSell
+            int bandOrigin = math.max(sellStruct.origin, sellZone.origin)
+            float bandLo = math.max(sellStruct.lo, sellZone.lo)
+            float bandHi = math.min(sellStruct.hi, sellZone.hi)
+            if bandHi > bandLo
+                goldSellBand := box.new(bandOrigin, bandHi, zoneRight, bandLo, xloc=xloc.bar_time,
+                  bgcolor=color.new(#FFD166, 100), border_color=#FFD166, border_width=2,
+                  border_style=line.style_dashed, text="SS∩S",
+                  text_size=size.tiny, text_color=showBoxText ? #FFD166 : color.new(#FFD166, 100),
+                  text_halign=text.align_right, force_overlay=true)
 
 float swingHigh = showLiquidity ? ta.pivothigh(high, z_swingLen, z_swingLen) : na
 float swingLow = showLiquidity ? ta.pivotlow(low, z_swingLen, z_swingLen) : na

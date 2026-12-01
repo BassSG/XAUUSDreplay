@@ -243,7 +243,7 @@ context.onmessage=async(event:MessageEvent)=>{
    }
    for(const [kind,key,overlay] of [['line','__lines__',false],['line','__lines_overlay__',true],['box','__boxes__',false],['box','__boxes_overlay__',true],['label','__labels__',false],['label','__labels_overlay__',true],['linefill','__linefills__',false],['linefill','__linefills_overlay__',true]] as const){
     const layer=kind==='box' ? (job.builtinId===focusIds[0]?'zone':job.builtinId===focusIds[1]?'background':undefined) : undefined;
-    for(const d of latestObjects(raw,key)??[])if(d&&!d._deleted)drawings.push(plain({...d,kind,layer,overlay:overlay||d.force_overlay||raw.indicator?.overlay,indicatorId:job.id,indicatorName:job.name}));
+    for(const d of latestObjects(raw,key)??[])if(d&&!d._deleted)drawings.push(plain({...d,kind,layer,overlay:overlay||d.force_overlay||raw.indicator?.overlay,indicatorId:job.id,indicatorName:job.name,builtinId:job.builtinId}));
    }
    for(const t of latestObjects(raw,'__tables__')??[])if(t&&!t._deleted)tables.push(plain({...t,indicatorId:job.id,indicatorName:job.name}));
    warnings.push(...(raw.warnings??[]).slice(0,3).map((w:any)=>job.name+': '+String(w?.message??w)));

@@ -14,6 +14,7 @@ import {defaultMarketSymbol,formatMarketPrice,isForexSymbol,marketInfoFor,type M
 import {captureLiveViewport,coordinateAtLogical,logicalAtTime,replayRange,restoreLiveViewport,type LiveViewport} from '../lib/chart-tools';
 import {liveTailUpdate, sameMarketBar} from '../lib/live-market';
 import {studyStateLabel, type LiveStudyBadge} from '../lib/live-indicators';
+import {rendererZoneCluster} from '../lib/focused-indicators';
 import {StudyVisibilityButton} from './live-study-legend';
 import type {Bar,Trade,Drawing,DrawingKind} from '../lib/engine';
 import type {ChartAppearance,ChartView} from '../lib/live-layouts';
@@ -26,7 +27,7 @@ const noLevels: ChartLevel[] = [];
 const noAlertLevels: number[] = [];
 const noFills: PineBand[] = [];
 export type PineShape={indicatorId:string;indicatorName:string;time:number;shape:string;location:string;color:string;text:string;textcolor:string;size:string};
-export type PineDrawing={kind:'line'|'box'|'label'|'linefill';indicatorId:string;indicatorName:string;overlay?:boolean;[key:string]:any};
+export type PineDrawing={kind:'line'|'box'|'label'|'linefill';indicatorId:string;indicatorName:string;builtinId?:string;overlay?:boolean;[key:string]:any};
 export type PineTable={indicatorId:string;indicatorName:string;position:string;columns:number;rows:number;cells:any[][];bgcolor?:string;frame_color?:string;frame_width?:number;border_color?:string;border_width?:number;[key:string]:any};
 const noShapes: PineShape[] = [];
 const noPineDrawings: PineDrawing[] = [];
@@ -440,7 +441,7 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
     if(top===null||bottom===null)continue;
     const layer=d.layer==='zone'?zones:d.layer==='background'?backgrounds:items;
     layer.push(<PineBox key={'p-b-'+d.indicatorId+'-'+d.id} d={d} left={left} right={right} top={top} bottom={bottom} paneWidth={w} showText={showPineText} compact={narrow}/>);
-    if(d.layer==='zone'){
+    if(d.layer==='zone'&&rendererZoneCluster(d.builtinId)){
      const bounds={left:Math.max(0,Math.min(left,right)),right:Math.min(w,Math.max(left,right)),
       top:Math.max(0,Math.min(top,bottom)),bottom:Math.min(paneHeight,Math.max(top,bottom)),study:d.indicatorId};
      for(const prior of zoneBounds){
