@@ -3,22 +3,12 @@ import {chartAnalysisSchema} from '../src/lib/chart-analysis.ts';
 
 type Env = {
   XAU_CHART_ANALYSIS_KEY?: string;
-  XAU_CHART_ANALYSIS_PASSCODE?: string;
   ANALYSIS_PRIMARY?: string;
   ANALYSIS_LIMIT: {limit: (options: {key: string}) => Promise<{success: boolean}>};
 };
 
 const webOrigin = 'https://basssg.github.io';
 const maxBody = 64000;
-
-async function samePasscode(left: string, right: string) {
-  const encoder = new TextEncoder();
-  const [a, b] = await Promise.all([left, right].map(value =>
-    crypto.subtle.digest('SHA-256', encoder.encode(value)).then(buffer => new Uint8Array(buffer))));
-  let difference = 0;
-  for (let i = 0; i < a.length; i++) difference |= a[i] ^ b[i];
-  return difference === 0;
-}
 
 async function readBounded(body: ReadableStream<Uint8Array> | null) {
   if (!body) return '';
@@ -48,14 +38,10 @@ export async function handleChartAnalysis(request: Request, env: Env, send: type
   if (request.method === 'OPTIONS') return new Response(null, {status: 204, headers});
   if (request.method !== 'POST' || request.headers.get('Content-Type')?.split(';')[0].trim() !== 'application/json')
     return reply(405, {error: 'คำขอวิเคราะห์ไม่ถูกต้อง'});
-  const token = request.headers.get('Authorization')?.match(/^Bearer ([!-~]{16,128})$/)?.[1];
-  if (!token) return reply(401, {error: 'กรอกรหัสเปิดใช้การวิเคราะห์'});
   const limit = await env.ANALYSIS_LIMIT.limit({key: request.headers.get('CF-Connecting-IP') || 'unknown'});
   if (!limit.success) return reply(429, {error: 'ส่งคำขอถี่เกินไป กรุณารอสักครู่'});
-  if (!env.XAU_CHART_ANALYSIS_KEY || !env.XAU_CHART_ANALYSIS_PASSCODE)
+  if (!env.XAU_CHART_ANALYSIS_KEY)
     return reply(503, {error: 'บริการวิเคราะห์ยังไม่พร้อมใช้งาน'});
-  if (!await samePasscode(token, env.XAU_CHART_ANALYSIS_PASSCODE))
-    return reply(401, {error: 'รหัสเปิดใช้ไม่ถูกต้อง'});
   let chart;
   try {
     const raw = await readBounded(request.body);

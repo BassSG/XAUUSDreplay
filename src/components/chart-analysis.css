@@ -41,3 +41,36 @@
 .chart-analysis-plan { display: grid; gap: 10px; margin: 0; line-height: 1.55; }
 .chart-analysis-plan dt { font-weight: 650; }
 .chart-analysis-plan dd { margin: 1px 0 0; color: #bac8da; }
+
+.chart-analysis-badge {
+  position: absolute;
+  z-index: 6;
+  top: 8px;
+  display: flex;
+  align-items: center;
+  border: 1px solid #8d7447;
+  border-radius: 6px;
+  color: #f3d082;
+  background: #151d28f2;
+  overflow: hidden;
+}
+.chart-analysis-badge[data-bias="long"] { color: #80dfd5; border-color: #527d78; }
+.chart-analysis-badge[data-bias="short"] { color: #ffa8af; border-color: #975e66; }
+.chart-analysis-badge button {
+  border: 0;
+  border-radius: 0;
+  color: inherit;
+  background: transparent;
+  min-height: 28px;
+  padding: 3px 7px;
+  white-space: nowrap;
+  font-size: 11px;
+  gap: 5px;
+}
+.chart-analysis-badge button + button { border-inline-start: 1px solid #65708480; }
+.chart-analysis-badge button:hover { background: #ffffff14; }
+.chart-analysis-badge time { color: #a8b7ca; font-variant-numeric: tabular-nums; }
+.chart-analysis-mark [role="button"]:focus-visible rect { stroke: #ffffff; stroke-width: 2; }
+@media (pointer: coarse) {
+  .chart-analysis-badge button { min-height: 34px; }
+}

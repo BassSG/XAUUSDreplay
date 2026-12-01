@@ -4,6 +4,7 @@ import {focusHistoryTarget} from '../lib/focused-indicators';
 import InlineReplayControls from './inline-replay-controls';
 import {useInlineReplay} from '../lib/use-inline-replay';
 import ChartAnalysisButton from './chart-analysis-button';
+import {useChartAnalysisLayer} from './chart-analysis-layer';
 import {captureChartAnalysis} from '../lib/chart-analysis';
 import {useReplayChartFrames} from '../lib/use-inline-replay-studies';
 import {useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode} from 'react';
@@ -293,6 +294,9 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
   const liveFrame = timeframes[period];
   const {market,historical,needsBackup,backupFailed,through,minuteBased}=liveFrame;
   const {bars,pine,plots,badges}=replaying?replayFrames[period]:liveFrame;
+  const analysisScope = [symbol, period, replay.picking ? 'picking' : replaying
+    ? 'replay:' + replay.id + ':' + replayAsOf : market.archive ? market.key : historical.length ? 'backup' : 'live'].join(':');
+  const analysis = useChartAnalysisLayer(analysisScope);
   const {advance,setPlaying}=replay;
   useEffect(()=>{
     if(!replaying||!replay.playing||replay.loading)return;
@@ -680,7 +684,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
 
   const primaryChart = bars.length
     ? <ChartBoundary resetKey={viewportKey}>
-      <ReplayChart live symbol={symbol} compact={sixCharts} key={viewportKey} liveActions={chart}
+      <ReplayChart live symbol={symbol} compact={sixCharts} key={viewportKey} liveActions={chart} analysisLayer={analysis.layer}
         alertLevels={replaying?[]:[...new Set(armedAlerts.filter(rule=>!rule.drawing).map(rule => rule.level))]}
         replayPicker={replayPicker}
         liveViewport={replaying?null:viewport} initialView={replaying?null:initialView} appearance={appearance}
@@ -742,7 +746,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
         </span>
       </div>
       <div className="live-header-shortcuts">
-        {symbol === 'XAUUSD' && <ChartAnalysisButton
+        {symbol === 'XAUUSD' && <ChartAnalysisButton key={analysisScope} onBegin={analysis.clear} onPublish={analysis.publish}
           disabled={!bars.length || replay.picking || (replaying && replay.loading)}
           beforeRun={replaying ? () => setPlaying(false) : undefined}
           capture={() => {

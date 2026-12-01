@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {analyzeChart} from '../server/chart-analysis.ts';
 import {handleChartAnalysis} from '../server/chart-analysis-worker.ts';
-import {captureChartAnalysis} from '../src/lib/chart-analysis.ts';
+import {captureChartAnalysis, resolveChartAnalysisMarks} from '../src/lib/chart-analysis.ts';
 
 const chart = {
   mode: 'replay', timeframeSeconds: 900, asOf: 1743412500,
@@ -96,30 +96,55 @@ test('capture omits future candles, stale Pine output and unrelated scripts', ()
   assert.deepEqual(stale.indicators, []);
 });
 
-test('the production API authorizes before contacting OpenCode', async () => {
+test('the production API accepts site requests without a passcode and keeps the key server side', async () => {
   let calls = 0;
   const send = async () => { calls++; return result(); };
   const env = {
-    XAU_CHART_ANALYSIS_KEY: 'test-key', XAU_CHART_ANALYSIS_PASSCODE: 'test-passcode-1234',
+    XAU_CHART_ANALYSIS_KEY: 'test-key',
     ANALYSIS_PRIMARY: 'free', ANALYSIS_LIMIT: {limit: async () => ({success: true})},
   };
-  const makeRequest = (origin, token) => new Request('https://analysis.example/api/chart-analysis', {
-    method: 'POST', headers: {Origin: origin, 'Content-Type': 'application/json',
-      ...(token ? {Authorization: 'Bearer ' + token} : {})},
+  const makeRequest = (origin) => new Request('https://analysis.example/api/chart-analysis', {
+    method: 'POST', headers: {Origin: origin, 'Content-Type': 'application/json'},
     body: JSON.stringify(chart),
   });
   const site = 'https://basssg.github.io';
-  const responses = await Promise.all([
-    handleChartAnalysis(makeRequest('https://example.org', env.XAU_CHART_ANALYSIS_PASSCODE), env, send),
-    handleChartAnalysis(makeRequest(site), env, send),
-    handleChartAnalysis(makeRequest(site, 'incorrect-passcode'), env, send),
-  ]);
-  assert.deepEqual(responses.map(response => response.status), [403, 401, 401]);
+  const blocked = await handleChartAnalysis(makeRequest('https://example.org'), env, send);
+  assert.equal(blocked.status, 403);
   assert.equal(calls, 0);
 
-  const ok = await handleChartAnalysis(makeRequest(site, env.XAU_CHART_ANALYSIS_PASSCODE), env, send);
+  const ok = await handleChartAnalysis(makeRequest(site), env, send);
   assert.equal(ok.status, 200);
   assert.equal(ok.headers.get('access-control-allow-origin'), site);
   assert.equal((await ok.json()).bias, 'wait');
   assert.equal(calls, 1);
+
+  const unconfigured = await handleChartAnalysis(makeRequest(site), {...env, XAU_CHART_ANALYSIS_KEY: undefined}, send);
+  assert.equal(unconfigured.status, 503);
+  assert.equal(calls, 1);
+});
+
+test('AI annotations resolve only to price evidence captured at analysis time', () => {
+  const refs = {watch: 'd1.1.zone', confirmation: 'b1.high', invalidation: 'b900.low'};
+  assert.deepEqual(resolveChartAnalysisMarks(chart, refs), [
+    {kind: 'watch', time: 1743411600, low: 3048, high: 3050},
+    {kind: 'confirmation', time: 1743411600, low: 3056, high: 3056},
+  ]);
+  assert.deepEqual(resolveChartAnalysisMarks(chart, {
+    watch: '3101.50', confirmation: 'd1.1.zone', invalidation: 'd1.1.low',
+  }), [{kind: 'invalidation', time: 1743411600, low: 3048, high: 3048}]);
+});
+
+test('request exposes chart references and drops hallucinated annotations without discarding the plan', async () => {
+  const answer = await analyzeChart(chart, 'test-key', 'free', async (_, init) => {
+    const input = JSON.parse(JSON.parse(init.body).messages[1].content);
+    assert.equal(input.bars[0].ref, 'b1');
+    assert.equal(input.indicators[0].drawings[0].ref, 'd1.1');
+    const output = await result().json();
+    const message = output.choices[0].message;
+    message.content = JSON.stringify({...JSON.parse(message.content),
+      markerRefs: {watch: 'd1.1.zone', confirmation: 'invented-level', invalidation: 'b1.low'}});
+    return Response.json(output);
+  });
+  assert.equal(answer.bias, 'wait');
+  assert.deepEqual(answer.markerRefs, {watch: 'd1.1.zone', invalidation: 'b1.low'});
 });

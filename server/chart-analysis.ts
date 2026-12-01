@@ -1,5 +1,5 @@
 import type {Connect, Plugin} from 'vite';
-import {analysisPlanSchema, chartAnalysisSchema, type ChartAnalysis, type ChartAnalysisResult} from '../src/lib/chart-analysis.ts';
+import {analysisPlanSchema, chartAnalysisSchema, verifyChartAnalysisRefs, type ChartAnalysis, type ChartAnalysisResult} from '../src/lib/chart-analysis.ts';
 
 const providers = {
   go: {url: 'https://opencode.ai/inference/go/openai/v1/chat/completions', model: 'deepseek-v4.1-flash'},
@@ -17,6 +17,10 @@ const prompt = [
   'confirmation ระบุแผนตามเงื่อนไข ใช้ M15 เป็น setup และ M5 ปิดแท่งเป็น trigger หากกราฟไม่มี TF ที่ใช้ยืนยันให้ระบุว่าต้องตรวจอะไรและให้รอ ห้ามสรุปว่าเข้าได้จากแท่งที่ยังไม่ปิดหรือข้อมูล M1 เพียงอย่างเดียว',
   'invalidation ระบุราคาหรือเงื่อนไขที่ทำให้แผนหมดอายุและต้องหยุดรอ หากข้อมูลไม่พอให้บอกตรง ๆ',
   'ห้ามแต่งราคา เป้า SL/TP ค่า RR ข่าว คำสั่งซื้อขาย หรืออ้างราคาในอนาคต เขียนแต่ละช่องไม่เกิน 2 ประโยค',
+  'เพิ่ม markerRefs เป็น object เลือก key watch, confirmation, invalidation ที่วาดได้อย่างละหนึ่งจุด ค่าคือ ref จากข้อมูลตามด้วย suffix',
+  'แท่ง b1 ใช้ .open, .high, .low, .close หรือ .range เช่น b1.high ส่วน box d1.1 ใช้ .zone, .low หรือ .high',
+  'ใช้ .price กับ label หรือเส้นแนวนอนที่ fromPrice เท่ากับ toPrice เท่านั้น confirmation และ invalidation ต้องเป็นราคาเดียว',
+  'อ้างพิกัดให้ตรงกับราคาที่อธิบาย หากไม่มีจุดอ้างอิงหรือเงื่อนไขมีเพียงข้อความ ให้เว้น key นั้น ห้ามแต่งพิกัด',
 ].join(' ');
 
 export async function analyzeChart(chart: ChartAnalysis, key: string, primary: Provider,
@@ -26,7 +30,10 @@ export async function analyzeChart(chart: ChartAnalysis, key: string, primary: P
     dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Bangkok',
   });
   const chartForModel = {...chart, asOf: bangkok.format(chart.asOf * 1000) + ' (เวลาไทย)',
-    bars: chart.bars.map(bar => ({...bar, time: bangkok.format(bar.time * 1000)}))};
+    bars: chart.bars.map((bar, i) => ({...bar, ref: 'b' + (i + 1), time: bangkok.format(bar.time * 1000)})),
+    indicators: chart.indicators.map((indicator, i) => ({...indicator, drawings: indicator.drawings.map((drawing, j) =>
+      ({...drawing, ref: 'd' + (i + 1) + '.' + (j + 1)}))})),
+  };
   const messages = [{role: 'system', content: prompt}, {role: 'user', content: JSON.stringify(chartForModel)}];
   async function request(provider: Provider) {
     const {url, model} = providers[provider];
@@ -45,7 +52,9 @@ export async function analyzeChart(chart: ChartAnalysis, key: string, primary: P
     const content = data?.choices?.[0]?.message?.content;
     if (typeof content !== 'string' || !content.trim()) throw new Error('Empty OpenCode response');
     const plan = analysisPlanSchema.parse(JSON.parse(content));
-    return {...plan, provider};
+    const markerRefs = Object.fromEntries(verifyChartAnalysisRefs(chart, plan.markerRefs)
+      .map(({ref, mark}) => [mark.kind, ref]));
+    return {...plan, markerRefs, provider};
   }
   if (primary === 'go') {
     try {

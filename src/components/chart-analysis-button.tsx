@@ -1,6 +1,7 @@
-import {useRef, useState, type FormEvent} from 'react';
+import {useEffect, useRef, useState} from 'react';
 import {Sparkles, X} from 'lucide-react';
-import {chartAnalysisResultSchema, type ChartAnalysis, type ChartAnalysisResult} from '../lib/chart-analysis';
+import type {ChartAnalysisLayerContent} from './chart-analysis-layer';
+import {chartAnalysisResultSchema, resolveChartAnalysisMarks, type ChartAnalysis, type ChartAnalysisResult} from '../lib/chart-analysis';
 import './chart-analysis.css';
 
 const formatDate = new Intl.DateTimeFormat('th-TH', {
@@ -10,44 +11,41 @@ const local = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
 const production = location.origin === 'https://basssg.github.io';
 const endpoint = local ? import.meta.env.BASE_URL + 'api/chart-analysis'
   : 'https://xauusd-replay-analysis.bass1135.workers.dev/api/chart-analysis';
-const storageKey = 'xauusd-replay.analysis-access';
 const biasNames = {long: 'ให้น้ำหนักฝั่ง Long', short: 'ให้น้ำหนักฝั่ง Short', wait: 'รอดู'};
 const planFields = [
   ['reason', 'เหตุผลของ Bias'], ['watch', 'โซนเฝ้ารอและจุดสังเกต'],
   ['confirmation', 'เงื่อนไขเข้า'], ['invalidation', 'จุดที่ทำให้แผนใช้ไม่ได้'],
 ] as const;
 
-export default function ChartAnalysisButton({capture, disabled, beforeRun}: {
+export default function ChartAnalysisButton({capture, disabled, beforeRun, onBegin, onPublish}: {
   capture: () => ChartAnalysis | null; disabled?: boolean; beforeRun?: () => void;
+  onBegin: () => void;
+  onPublish: (layer: ChartAnalysisLayerContent) => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const running = useRef(false);
-  const access = useRef('');
+  const activeRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => activeRequest.current?.abort(), []);
   const [snapshot, setSnapshot] = useState<ChartAnalysis>();
   const [loading, setLoading] = useState(false);
   const [answer, setAnswer] = useState<ChartAnalysisResult>();
   const [error, setError] = useState('');
-  const [needsAccess, setNeedsAccess] = useState(false);
 
-  async function request(chart: ChartAnalysis, passcode: string) {
+  async function request(chart: ChartAnalysis) {
     if (running.current) return;
     running.current = true;
+    const controller = new AbortController();
+    activeRequest.current = controller;
     setLoading(true);
-    setNeedsAccess(false);
     setError('');
     try {
       const response = await fetch(endpoint, {
-        method: 'POST', headers: {'Content-Type': 'application/json',
-          ...(passcode ? {Authorization: 'Bearer ' + passcode} : {})}, body: JSON.stringify(chart),
-        signal: AbortSignal.timeout(55000), redirect: 'error',
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(chart),
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(55000)]), redirect: 'error',
       });
       const data = await response.json();
+      if (controller.signal.aborted) return;
       if (!response.ok) {
-        if (production && response.status === 401) {
-          access.current = '';
-          try { sessionStorage.removeItem(storageKey); } catch { /* Browser storage is optional. */ }
-          setNeedsAccess(true);
-        }
         setError(typeof data?.error === 'string' ? data.error : 'บริการวิเคราะห์ไม่พร้อมใช้งาน');
         return;
       }
@@ -55,17 +53,18 @@ export default function ChartAnalysisButton({capture, disabled, beforeRun}: {
       if (!result.success) {
         setError('อ่านผลวิเคราะห์ไม่ได้');
       } else {
-        if (production && passcode) {
-          access.current = passcode;
-          try { sessionStorage.setItem(storageKey, passcode); } catch { /* Keep authorization in memory. */ }
-        }
         setAnswer(result.data);
+        const marks = resolveChartAnalysisMarks(chart, result.data.markerRefs);
+        onPublish({bias: result.data.bias, asOf: chart.asOf, marks,
+          openDetails: () => dialog.current?.showModal()});
+        if (marks.length) dialog.current?.close();
       }
     } catch {
-      setError('ติดต่อบริการวิเคราะห์ไม่ได้ กรุณาลองใหม่');
+      if (!controller.signal.aborted) setError('ติดต่อบริการวิเคราะห์ไม่ได้ กรุณาลองใหม่');
     } finally {
+      activeRequest.current = null;
       running.current = false;
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   }
 
@@ -73,26 +72,13 @@ export default function ChartAnalysisButton({capture, disabled, beforeRun}: {
     if (running.current) return;
     beforeRun?.();
     const chart = capture();
+    if (chart) onBegin();
     setSnapshot(chart ?? undefined);
     setAnswer(undefined);
     setError('');
-    setNeedsAccess(false);
     dialog.current?.showModal();
     if (!chart) { setError('ข้อมูลกราฟยังไม่พร้อม กรุณาลองใหม่'); return; }
-    let passcode = access.current;
-    if (production && !passcode) {
-      try { passcode = sessionStorage.getItem(storageKey) ?? ''; } catch { /* Ask in this dialog. */ }
-    }
-    if (production && !passcode) { setNeedsAccess(true); return; }
-    void request(chart, passcode);
-  }
-
-  function unlock(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const passcode = String(new FormData(event.currentTarget).get('passcode') ?? '').trim();
-    event.currentTarget.reset();
-    if (snapshot && /^[!-~]{16,128}$/.test(passcode)) void request(snapshot, passcode);
-    else setError('รหัสเปิดใช้ต้องมีอย่างน้อย 16 ตัวอักษรภาษาอังกฤษ ตัวเลข หรือสัญลักษณ์ โดยไม่มีช่องว่าง');
+    void request(chart);
   }
 
   if (!local && !production) return null;
@@ -112,12 +98,6 @@ export default function ChartAnalysisButton({capture, disabled, beforeRun}: {
       {snapshot && <p className="muted">{snapshot.indicators.length
         ? snapshot.indicators.map(indicator => indicator.name).join(' · ')
         : 'ข้อมูลแท่งราคา'}</p>}
-      {needsAccess && <form onSubmit={unlock}>
-        <label className="field">รหัสเปิดใช้ AI
-          <input type="password" name="passcode" autoComplete="current-password" required minLength={16} maxLength={128}/>
-        </label>
-        <button className="primary" type="submit">เปิดใช้และวิเคราะห์</button>
-      </form>}
       {loading && <p role="status">กำลังวิเคราะห์…</p>}
       {error && <p className="negative" role="alert">{error}</p>}
       {answer && <section aria-live="polite">

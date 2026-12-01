@@ -29,12 +29,64 @@ export const chartAnalysisSchema = z.object({
   bar.time < chart.asOf && (i === 0 || chart.bars[i - 1].time < bar.time)));
 
 export type ChartAnalysis = z.infer<typeof chartAnalysisSchema>;
+
+const markerKinds = ['watch', 'confirmation', 'invalidation'] as const;
+type MarkerKind = typeof markerKinds[number];
+const markerRef = z.string().max(32).nullish().catch(undefined);
+const markerRefsSchema = z.object({
+  watch: markerRef, confirmation: markerRef, invalidation: markerRef,
+}).nullish().catch(undefined);
+type MarkerRefs = z.infer<typeof markerRefsSchema>;
+
+type ChartAnchor = {time: number; low: number; high: number};
+export type ChartAnalysisMark = ChartAnchor & {kind: MarkerKind};
+
+export function verifyChartAnalysisRefs(chart: ChartAnalysis, refs: MarkerRefs) {
+  if (!refs || !chart.bars.length) return [];
+  const anchors = new Map<string, ChartAnchor>();
+  function add(ref: string, time: number, low: number, high = low) {
+    if (time >= chart.asOf || !Number.isFinite(low) || !Number.isFinite(high) || low > high) return;
+    anchors.set(ref, {time, low, high});
+  }
+  chart.bars.forEach((bar, index) => {
+    const ref = 'b' + (index + 1);
+    for (const field of ['open', 'high', 'low', 'close'] as const) add(ref + '.' + field, bar.time, bar[field]);
+    add(ref + '.range', bar.time, bar.low, bar.high);
+  });
+  const time = chart.bars[chart.bars.length - 1].time;
+  chart.indicators.forEach((indicator, i) => indicator.drawings.forEach((drawing, j) => {
+    const ref = 'd' + (i + 1) + '.' + (j + 1);
+    if (drawing.kind === 'box' && drawing.low !== undefined && drawing.high !== undefined && drawing.low <= drawing.high) {
+      add(ref + '.zone', time, drawing.low, drawing.high);
+      add(ref + '.low', time, drawing.low);
+      add(ref + '.high', time, drawing.high);
+    }
+    if (drawing.kind === 'line' && drawing.fromPrice !== undefined && drawing.fromPrice === drawing.toPrice)
+      add(ref + '.price', time, drawing.fromPrice);
+    if (drawing.kind === 'label' && drawing.price !== undefined) add(ref + '.price', time, drawing.price);
+  }));
+  const verified: {ref: string; mark: ChartAnalysisMark}[] = [];
+  for (const kind of markerKinds) {
+    const ref = refs[kind];
+    const anchor = ref ? anchors.get(ref) : undefined;
+    if (ref && anchor && (kind === 'watch' || anchor.low === anchor.high)) {
+      verified.push({ref, mark: {...anchor, kind}});
+    }
+  }
+  return verified;
+}
+
+export function resolveChartAnalysisMarks(chart: ChartAnalysis, refs: MarkerRefs): ChartAnalysisMark[] {
+  return verifyChartAnalysisRefs(chart, refs).map(item => item.mark);
+}
+
 export const analysisPlanSchema = z.object({
   bias: z.enum(['long', 'short', 'wait']),
   reason: z.string().trim().min(1).max(650),
   watch: z.string().trim().min(1).max(650),
   confirmation: z.string().trim().min(1).max(650),
   invalidation: z.string().trim().min(1).max(650),
+  markerRefs: markerRefsSchema,
 });
 export const chartAnalysisResultSchema = analysisPlanSchema.extend({provider: z.enum(['go', 'free'])});
 export type ChartAnalysisResult = z.infer<typeof chartAnalysisResultSchema>;
