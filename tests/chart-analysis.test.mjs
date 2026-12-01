@@ -132,6 +132,16 @@ test('free-only never calls Go, including when the free model is gone', async ()
   assert.deepEqual(calls, ['deepseek-v4.1-flash-free']);
 });
 
+test('the free-limit message is reserved for the free provider', async () => {
+  const calls = [];
+  await assert.rejects(analyzeChart(chart, 'test-key', 'free', async url => {
+    calls.push(url);
+    return new Response(null, {status: 429});
+  }), /รุ่นฟรีจำกัดการเรียกใช้/);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].includes('/inference/openai/'), true);
+});
+
 test('the Worker app limit is a separate 429 from the model provider', async () => {
   let calls = 0;
   const env = {
