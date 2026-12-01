@@ -16,7 +16,7 @@ globalThis.self={postMessage:value=>{
 }};
 await import('../src/lib/pine.worker.ts');
 const base=Array.from({length:2400},(_,i)=>({time:1700000100+i*60,open:2000+Math.sin(i/8)*3+i/100,high:2004+Math.sin(i/8)*3+i/100,low:1996+Math.sin(i/8)*3+i/100,close:2000.4+Math.sin(i/8)*3+i/100,volume:10+(i%7)}));
-async function run(source,{bars=base,baseBars=bars,seconds=60,baseSeconds=60,scripts,plotLimit,live}={}){return new Promise(resolve=>{callback=resolve;self.onmessage({data:{id:++sequence,source,bars,baseBars,seconds,baseSeconds,calendar:'utc',scripts,plotLimit,live}})});}
+async function run(source,{bars=base,baseBars=bars,seconds=60,baseSeconds=60,scripts,plotLimit,live,calendar='utc'}={}){return new Promise(resolve=>{callback=resolve;self.onmessage({data:{id:++sequence,source,bars,baseBars,seconds,baseSeconds,calendar,scripts,plotLimit,live}})});}
 const assertGood=r=>assert.deepEqual(r.errors,[],r.errors.join(' | '));
 test('Live publishes a finished study before it evaluates the next script',async()=>{
  const events=[];
@@ -335,9 +335,9 @@ test('Focus overrides change the chart window and draw the selected zone and Fib
 });
 
 const focusZoneSource=fs.readFileSync(new URL('../src/indicators/all-indy-ebw-focus.pine',import.meta.url),'utf8');
-async function chartZoneBoxes(bars,inputs={},seconds=60,asOf) {
+async function chartZoneBoxes(bars,inputs={},seconds=60,asOf,calendar='utc') {
  const live=asOf===undefined?undefined:{asOf,minutes:[]};
- const result=await run('',{bars,seconds,baseSeconds:seconds,live,scripts:[{id:'chart-zones',builtinId:'ebw-focus-all-indy',name:'All Indy',
+ const result=await run('',{bars,seconds,baseSeconds:seconds,live,calendar,scripts:[{id:'chart-zones',builtinId:'ebw-focus-all-indy',name:'All Indy',
    source:focusZoneSource,inputs:{scanAll:false,showParent:false,showStruct:false,showLiquidity:false,showStatus:true,...inputs}}]});
  assertGood(result);
  return result.drawings.filter(d=>d.kind==='box');
@@ -389,13 +389,79 @@ test('Focus preserves both timeframe zones at a one-tick overlap and merges thei
    const boxes=await chartZoneBoxes(bars,{showParent:true,sdBoxLimit:8,mergeOverlapPct:threshold});
    const demand=boxes.filter(b=>b.text.includes(' · D ·')).sort((a,b)=>a.bottom-b.bottom);
    assert.ok(demand.every(b=>b.layer==='zone'));
-   assert.equal(demand.filter(b=>b.bgcolor.startsWith('#FFD166')).length,expected.length===1?1:0);
+   // A merged S/D box keeps its Demand colour: gold is reserved for STRUCT zones
+   // that also line up with same-side S/D and carry extra evidence.
+   assert.equal(demand.filter(b=>b.bgcolor.startsWith('#FFD166')).length,0);
+   assert.ok(demand.every(b=>b.bgcolor.startsWith('#22B8A9')));
    assert.deepEqual(demand.map(b=>[b.bottom,b.top]),expected);
    if(demand.length===1){
      assert.equal(demand[0].text,'1m+5m · D · Tested');
      assert.equal(demand[0].left,bars[prefix.length].time*1000);
    }
  }
+});
+
+const focus15mCandle=900;
+function focus15mBars(asOf,count=3000){
+ const root=new URL('../public/',import.meta.url);
+ const {datasets}=JSON.parse(fs.readFileSync(new URL('data/catalog-v2.json',root),'utf8'));
+ const dataset=datasets.find(d=>d.timeframe===focus15mCandle);
+ const from=asOf-count*focus15mCandle;
+ const bars=dataset.chunks.filter(chunk=>chunk.end>=from&&chunk.start<=asOf).flatMap(chunk=>{
+  const data=JSON.parse(gunzipSync(fs.readFileSync(new URL(chunk.file,root))));
+  return data.bars??data;
+ });
+ return bars.filter(bar=>bar.time<=asOf).slice(-count);
+}
+const focus15mInputs={scanAll:true,showSD:true,showStruct:true,showParent:true,scan1:false,scan3:false,scan5:false,scan15:true,scan30:true,scan60:true,
+ scan120:false,scan240:false,scanD:false,scanW:false,parentInput:'',showStatus:false,showLiquidity:false,
+ sdBoxLimit:4,structBoxLimit:4};
+const goldBoxes=boxes=>boxes.filter(box=>box.bgcolor.startsWith('#FFD166'));
+
+test('Focus turns only a STRUCT zone with same-side S/D and extra evidence gold',async()=>{
+ // 2025-03-31 09:15 UTC on the bundled Eightcap 15m history: four merged boxes
+ // were gold before the change. Only the STRUCT zone that also holds a Demand
+ // keeps the gold fill; the merged S/D boxes keep their kind colour.
+ const asOf=Date.parse('2025-03-31T09:15:00Z')/1000;
+ const bars=focus15mBars(asOf);
+ const boxes=await chartZoneBoxes(bars,focus15mInputs,900,undefined,'eightcap');
+ assert.equal(boxes.length,8);
+ assert.deepEqual(goldBoxes(boxes).map(box=>box.text),['15m+30m · SB +D']);
+ const [gold]=goldBoxes(boxes);
+ assert.deepEqual([gold.top,gold.bottom],[3056.28,3054.64]);
+ const demand=boxes.find(box=>box.text==='15m+30m · D');
+ assert.deepEqual([demand.top,demand.bottom],[3062.84,3060.7]);
+ assert.ok(demand.bgcolor.startsWith('#22B8A9'));
+ // Merged across 15m+30m but touching no S/D band: still a plain STRUCT fill.
+ const merged=boxes.find(box=>box.text==='15m+30m · SB');
+ assert.deepEqual([merged.top,merged.bottom],[3028.63,3027.6]);
+ assert.ok(merged.bgcolor.startsWith('#60A5FA'));
+ // Hiding the labels must not change which zone is gold.
+ const hidden=await chartZoneBoxes(bars,{...focus15mInputs,boxText:'ไม่แสดง'},900,undefined,'eightcap');
+ assert.deepEqual(goldBoxes(hidden).map(box=>[box.top,box.bottom]),[[3056.28,3054.64]]);
+});
+
+test('Focus gold stays one per side on a frame with both a buy and a sell key zone',async()=>{
+ const asOf=Date.parse('2025-06-16T17:15:00Z')/1000;
+ const boxes=await chartZoneBoxes(focus15mBars(asOf),focus15mInputs,900,undefined,'eightcap');
+ assert.deepEqual(goldBoxes(boxes).map(box=>box.text).sort(),['15m+30m+1H · SS +S','15m+30m · SB +D'].sort());
+ assert.equal(goldBoxes(boxes).filter(box=>/ · SB/.test(box.text)).length,1);
+ assert.equal(goldBoxes(boxes).filter(box=>/ · SS/.test(box.text)).length,1);
+ assert.ok(goldBoxes(boxes).every(box=>/ \+[SD]$/.test(box.text)),'gold carries the same-side S/D suffix');
+});
+
+test('Focus keeps only the top-ranked gold zone on each side when two qualify',async()=>{
+ // 2025-06-16 00:45 UTC: both STRUCT buys carry a same-side Demand suffix, so
+ // both pass the evidence rule; the cap keeps the higher-ranked one only.
+ const asOf=Date.parse('2025-06-16T00:45:00Z')/1000;
+ const boxes=await chartZoneBoxes(focus15mBars(asOf),focus15mInputs,900,undefined,'eightcap');
+ const structs=boxes.filter(box=>/ · S[BS]/.test(box.text));
+ assert.equal(structs.length,2);
+ assert.ok(structs.every(box=>/ \+D$/.test(box.text)),'both buys line up with Demand');
+ assert.deepEqual(goldBoxes(boxes).map(box=>box.text),['15m · SB +D']);
+ const runnerUp=structs.find(box=>box.text==='15m+30m · SB +D');
+ assert.deepEqual([runnerUp.top,runnerUp.bottom],[3386.36,3382.53]);
+ assert.ok(runnerUp.bgcolor.startsWith('#60A5FA'));
 });
 
 test('Focus STRUCT zones follow the confirmed source swing, its origin and the selected evidence filter',async()=>{
