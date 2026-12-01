@@ -570,3 +570,19 @@ test('verified path text is the pass step and a blocked plan has no pass', () =>
   assert.equal(blocked.pass, '');
   assert.equal(blocked.wait, 'ขั้นยืนยันมีเงื่อนไขสองฝั่ง');
 });
+
+test('the new Worker still accepts an old client request and old results draw nothing', async () => {
+  const legacy = {mode: 'live', timeframeSeconds: 3600, asOf: at('20:00'),
+    bars: [goldClosed, goldForming], indicators: []};
+  assert.equal(chartAnalysisSchema.safeParse(legacy).success, true);
+  const answer = await analyzeChart(legacy, 'test-key', 'free', async () => Response.json({
+    choices: [{message: {content: JSON.stringify({
+      bias: 'wait', reason: 'รอแท่งปิด', watch: 'รอโซน', confirmation: 'รอปิดเหนือ 3,670.09',
+      invalidation: 'หลุด 3,651.85', markerRefs: {},
+    })}}],
+  }));
+  assert.equal(answer.bias, 'wait');
+  assert.equal(answer.blocked, undefined);
+  assert.deepEqual(resolveChartAnalysisMarks(legacy, answer.markerRefs), []);
+  assert.deepEqual(resolveChartAnalysisPath(legacy, answer), []);
+});
