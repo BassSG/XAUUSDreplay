@@ -31,7 +31,7 @@ export async function analyzeChart(chart: ChartAnalysis, key: string, primary: P
   async function request(provider: Provider) {
     const {url, model} = providers[provider];
     const response = await send(url, {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(provider === 'go' ? 30000 : 16000),
+      method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(provider === 'go' ? 30000 : 16000),
       headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + key,
         'User-Agent': 'XAUUSDreplay-chart-analysis/1.0', 'x-opencode-session': session},
       body: JSON.stringify({model, messages, max_tokens: 1800, reasoning_effort: 'none', stream: false,
@@ -50,7 +50,7 @@ export async function analyzeChart(chart: ChartAnalysis, key: string, primary: P
   if (primary === 'go') {
     try {
       const eligibility = await send('https://opencode.ai/inference/go/v1/usage', {
-        redirect: 'error', signal: AbortSignal.timeout(4000),
+        redirect: 'manual', signal: AbortSignal.timeout(4000),
         headers: {Authorization: 'Bearer ' + key, 'User-Agent': 'XAUUSDreplay-chart-analysis/1.0'},
       });
       if (eligibility.ok) {
