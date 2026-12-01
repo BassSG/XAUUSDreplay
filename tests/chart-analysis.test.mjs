@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {analyzeChart, analysisPrompt} from '../server/chart-analysis.ts';
 import {handleChartAnalysis} from '../server/chart-analysis-worker.ts';
-import {captureChartAnalysis, resolveChartAnalysisMarks} from '../src/lib/chart-analysis.ts';
+import {captureChartAnalysis, resolveChartAnalysisMarks, analysisSteps} from '../src/lib/chart-analysis.ts';
 
 const chart = {
   mode: 'replay', timeframeSeconds: 900, asOf: 1743412500,
@@ -97,6 +97,65 @@ test('capture carries the instrument and its currency instead of assuming gold',
   assert.match(gold, /ตลาดโลหะมีค่า/);
   assert.match(gold, /TF 15m/);
   assert.doesNotMatch(gold, /BTCUSDT/);
+});
+
+test('analysis steps spell out what to wait for, what confirms it and what happens next', () => {
+  const marks = [
+    {kind: 'watch', time: 1, low: 3662.16, high: 3665.69},
+    {kind: 'confirmation', time: 1, low: 3665.69, high: 3665.69},
+    {kind: 'invalidation', time: 1, low: 3623.63, high: 3623.63},
+  ];
+  const steps = analysisSteps({
+    bias: 'wait', direction: 'long',
+    action: 'รอแท่ง H1 ปิดก่อนเข้า',
+    trigger: 'ปิดเหนือโซนเฝ้ารอ',
+    triggerSide: 'above', triggerTimeframe: 'H1',
+    onConfirm: 'ผ่านแล้วรอ retest โซนนี้ก่อนประเมิน Long',
+    onFail: 'ปิดกลับใต้โซน ให้ยกเลิกแผนและรอใหม่',
+    reason: 'ราคายังอยู่ใต้โซน', watch: '3662.16–3665.69',
+    confirmation: 'รอ H1 ปิดเหนือ 3665.69', invalidation: 'หลุด 3623.63',
+    markerRefs: {},
+  }, marks, 2);
+  assert.equal(steps.legacy, false);
+  assert.equal(steps.direction, 'long');
+  assert.equal(steps.now, 'รอแท่ง H1 ปิดก่อนเข้า');
+  assert.equal(steps.wait, 'รอ H1 ปิดเหนือ 3,665.69');
+  assert.equal(steps.pass, 'ผ่านแล้วรอ retest โซนนี้ก่อนประเมิน Long');
+  assert.equal(steps.fail, 'ปิดกลับใต้โซน ให้ยกเลิกแผนและรอใหม่');
+});
+
+test('analysis steps keep an older response readable without inventing steps', () => {
+  const steps = analysisSteps({
+    bias: 'wait', reason: 'ข้อมูลเดิม', watch: '3662.16–3665.69',
+    confirmation: 'รอปิดเหนือ 3665.69', invalidation: 'หลุด 3623.63', markerRefs: {},
+  }, [{kind: 'confirmation', time: 1, low: 3665.69, high: 3665.69}], 2);
+  assert.equal(steps.legacy, true);
+  assert.equal(steps.wait, 'รอปิดเหนือ 3665.69');
+  assert.equal(steps.pass, '');
+  assert.equal(steps.fail, 'หลุด 3623.63');
+});
+
+test('analysis steps report missing evidence instead of a made-up plan', () => {
+  const steps = analysisSteps({
+    bias: 'wait', insufficient: 'ไม่มีแท่ง H1 ในข้อมูล และโซนยังไม่ทดสอบ',
+    reason: 'ข้อมูลไม่พอ', watch: 'รอเก็บข้อมูล', confirmation: 'รอข้อมูลเพิ่ม',
+    invalidation: 'ยังสรุปไม่ได้', markerRefs: {},
+  }, [], 2);
+  assert.equal(steps.insufficient, 'ไม่มีแท่ง H1 ในข้อมูล และโซนยังไม่ทดสอบ');
+  assert.equal(steps.pass, '');
+  assert.equal(steps.wait, 'ไม่มีแท่ง H1 ในข้อมูล และโซนยังไม่ทดสอบ');
+  assert.equal(steps.direction, 'none');
+});
+
+test('analysis steps never fabricate a trigger price when the mark is missing', () => {
+  const steps = analysisSteps({
+    bias: 'short', direction: 'short', trigger: 'ปิดใต้แนวรับ', triggerSide: 'below',
+    triggerTimeframe: 'H1', onConfirm: 'รอ retest', onFail: 'ยกเลิก', reason: 'ใต้แนวรับ',
+    watch: 'แนวรับ', confirmation: 'ปิดใต้แนวรับ', invalidation: 'เหนือแนวรับ',
+    markerRefs: {},
+  }, [{kind: 'invalidation', time: 1, low: 3700, high: 3700}], 2);
+  assert.equal(steps.wait, 'ปิดใต้แนวรับ');
+  assert.equal(steps.fail, 'ยกเลิก');
 });
 
 test('capture omits future candles, stale Pine output and unrelated scripts', () => {

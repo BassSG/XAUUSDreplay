@@ -1,11 +1,12 @@
 import {useEffect, useState} from 'react';
 import {Eye, EyeOff} from 'lucide-react';
-import type {ChartAnalysisMark, ChartAnalysisResult} from '../lib/chart-analysis';
+import type {AnalysisSteps, ChartAnalysisMark, ChartAnalysisResult} from '../lib/chart-analysis';
 
 export type ChartAnalysisLayerContent = {
   bias: ChartAnalysisResult['bias'];
   asOf: number;
   marks: ChartAnalysisMark[];
+  steps: AnalysisSteps;
   openDetails: () => void;
 };
 
@@ -36,6 +37,20 @@ const roles = {
 const biasLabels = {long: 'Long', short: 'Short', wait: 'รอดู'};
 const clock = new Intl.DateTimeFormat('th-TH', {timeZone: 'Asia/Bangkok', hour: '2-digit', minute: '2-digit'});
 const prices = new Intl.NumberFormat('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+
+export function ChartAnalysisSummary({layer}: {layer: ChartAnalysisLayer}) {
+  if (layer.hidden) return null;
+  const {steps} = layer;
+  const wait = steps.insufficient ? 'ข้อมูลไม่พอ: ' + steps.insufficient : 'รอ: ' + steps.wait;
+  const pass = steps.pass ? 'ผ่าน: ' + steps.pass
+    : steps.insufficient ? 'ยังไม่สร้างแผนจนมีข้อมูล'
+      : steps.legacy ? 'แผนแบบเดิม: แตะดูรายละเอียด' : '';
+  return <button type="button" className="chart-analysis-summary" data-bias={layer.bias}
+    onClick={layer.openDetails} title="เปิดรายละเอียดแผน AI" aria-label={'สรุปแผน AI · ' + wait + (pass ? ' · ' + pass : '')}>
+    <span className="chart-analysis-summary-wait">{wait}</span>
+    {pass && <span className="chart-analysis-summary-pass">{pass}</span>}
+  </button>;
+}
 
 export function ChartAnalysisBadge({layer, right}: {layer: ChartAnalysisLayer; right: number}) {
   return <div className="chart-analysis-badge" data-bias={layer.bias} style={{right}}>
@@ -93,8 +108,11 @@ export function ChartAnalysisMarks({layer, width, height, rightInset, xAt, yAt}:
       const role = roles[mark.kind];
       const zone = mark.low < mark.high;
       const value = zone ? prices.format(mark.low) + '–' + prices.format(mark.high) : prices.format(mark.low);
+      const verb = mark.kind === 'confirmation'
+        ? layer.steps.triggerSide === 'above' ? 'รอปิดเหนือ' : layer.steps.triggerSide === 'below' ? 'รอปิดใต้' : 'รอยืนยัน'
+        : mark.kind === 'invalidation' ? 'เลิกถ้า' : role.label;
       return <g key={mark.kind} className="chart-analysis-mark" data-mark={mark.kind}>
-        <g role="button" tabIndex={0} aria-label={role.label + ' ' + value + ' · ดูรายละเอียด AI'}
+        <g role="button" tabIndex={0} aria-label={verb + ' ' + value + ' · ดูรายละเอียด AI'}
           cursor="pointer" pointerEvents="all" onClick={layer.openDetails}
           onPointerDown={event => event.stopPropagation()}
           onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') {
@@ -102,9 +120,9 @@ export function ChartAnalysisMarks({layer, width, height, rightInset, xAt, yAt}:
           } }}>
           <rect x={labelX} y={mark.labelY - 11} width={labelWidth} height={22} rx={4} fill={role.fill} stroke={role.color} strokeOpacity={0.8}/>
           <text x={labelX + 6} y={mark.labelY} dominantBaseline="central" fill={role.color} fontSize={11} fontWeight={650}>
-            {compact ? role.label : role.label + ' ' + value}
+            {compact ? (zone ? verb : verb + ' ' + value) : verb + ' ' + value}
           </text>
-          <title>{role.label} {value}</title>
+          <title>{verb} {value}</title>
         </g>
       </g>;
     })}

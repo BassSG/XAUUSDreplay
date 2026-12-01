@@ -1,7 +1,7 @@
 import {useEffect, useRef, useState} from 'react';
 import {Sparkles, X} from 'lucide-react';
 import type {ChartAnalysisLayerContent} from './chart-analysis-layer';
-import {chartAnalysisResultSchema, resolveChartAnalysisMarks, type ChartAnalysis, type ChartAnalysisResult} from '../lib/chart-analysis';
+import {chartAnalysisResultSchema, analysisSteps, resolveChartAnalysisMarks, type ChartAnalysis, type ChartAnalysisResult} from '../lib/chart-analysis';
 import './chart-analysis.css';
 
 const formatDate = new Intl.DateTimeFormat('th-TH', {
@@ -12,10 +12,6 @@ const production = location.origin === 'https://basssg.github.io';
 const endpoint = local ? import.meta.env.BASE_URL + 'api/chart-analysis'
   : 'https://xauusd-replay-analysis.bass1135.workers.dev/api/chart-analysis';
 const biasNames = {long: 'ให้น้ำหนักฝั่ง Long', short: 'ให้น้ำหนักฝั่ง Short', wait: 'รอดู'};
-const planFields = [
-  ['reason', 'เหตุผลของ Bias'], ['watch', 'โซนเฝ้ารอและจุดสังเกต'],
-  ['confirmation', 'เงื่อนไขเข้า'], ['invalidation', 'จุดที่ทำให้แผนใช้ไม่ได้'],
-] as const;
 
 export default function ChartAnalysisButton({capture, disabled, beforeRun, onBegin, onPublish}: {
   capture: () => ChartAnalysis | null; disabled?: boolean; beforeRun?: () => void;
@@ -55,7 +51,8 @@ export default function ChartAnalysisButton({capture, disabled, beforeRun, onBeg
       } else {
         setAnswer(result.data);
         const marks = resolveChartAnalysisMarks(chart, result.data.markerRefs);
-        onPublish({bias: result.data.bias, asOf: chart.asOf, marks,
+        const steps = analysisSteps(result.data, marks, chart.pricePrecision ?? 2);
+        onPublish({bias: result.data.bias, asOf: chart.asOf, marks, steps,
           openDetails: () => dialog.current?.showModal()});
         if (marks.length) dialog.current?.close();
       }
@@ -100,13 +97,23 @@ export default function ChartAnalysisButton({capture, disabled, beforeRun, onBeg
         : 'ข้อมูลแท่งราคา'}</p>}
       {loading && <p role="status">กำลังวิเคราะห์…</p>}
       {error && <p className="negative" role="alert">{error}</p>}
-      {answer && <section aria-live="polite">
-        <p className="chart-analysis-model">{answer.provider === 'free' ? 'DeepSeek V4.1 Flash Free' : 'DeepSeek V4.1 Flash · Go'}</p>
-        <strong className="chart-analysis-bias" data-bias={answer.bias}>Bias · {biasNames[answer.bias]}</strong>
-        <dl className="chart-analysis-plan">
-          {planFields.map(([key, label]) => <div key={key}><dt>{label}</dt><dd>{answer[key]}</dd></div>)}
-        </dl>
-      </section>}
+      {answer && snapshot && (() => {
+        const steps = analysisSteps(answer, resolveChartAnalysisMarks(snapshot, answer.markerRefs),
+          snapshot.pricePrecision ?? 2);
+        return <section aria-live="polite">
+          <p className="chart-analysis-model">{answer.provider === 'free' ? 'DeepSeek V4.1 Flash Free' : 'DeepSeek V4.1 Flash · Go'}</p>
+          <strong className="chart-analysis-bias" data-bias={answer.bias}>Bias · {biasNames[answer.bias]}</strong>
+          <dl className="chart-analysis-plan">
+            <div><dt>1 · ตอนนี้</dt><dd>{steps.now}</dd></div>
+            <div><dt>2 · รอให้เกิด</dt><dd>{steps.wait}</dd></div>
+            <div><dt>3 · ถ้าผ่านแล้ว</dt><dd>{steps.pass || 'ไม่มีข้อมูลขั้นต่อไป'}</dd></div>
+            <div><dt>4 · ถ้าไม่ผ่าน</dt><dd>{steps.fail}</dd></div>
+            <div><dt>เหตุผล</dt><dd>{answer.reason}</dd></div>
+          </dl>
+          {steps.insufficient && <p className="negative">ข้อมูลไม่พอ: {steps.insufficient}</p>}
+          {steps.legacy && <p className="muted">ผลรูปแบบเดิม ไม่มีขั้นตอนหลังยืนยันแยกมาให้</p>}
+        </section>;
+      })()}
     </dialog>
   </>;
 }

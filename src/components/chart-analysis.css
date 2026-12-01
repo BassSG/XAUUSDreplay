@@ -74,3 +74,32 @@
 @media (pointer: coarse) {
   .chart-analysis-badge button { min-height: 34px; }
 }
+
+.chart-analysis-summary {
+  position: absolute;
+  z-index: 6;
+  left: 8px;
+  bottom: 10px;
+  display: grid;
+  gap: 2px;
+  max-width: min(58%, 340px);
+  padding: 6px 8px;
+  border: 1px solid #8d7447;
+  border-radius: 6px;
+  color: #f3d082;
+  background: #151d28f2;
+  text-align: left;
+  font-size: 11px;
+  line-height: 1.35;
+  cursor: pointer;
+}
+.chart-analysis-summary[data-bias="long"] { color: #80dfd5; border-color: #527d78; }
+.chart-analysis-summary[data-bias="short"] { color: #ffa8af; border-color: #975e66; }
+.chart-analysis-summary-wait, .chart-analysis-summary-pass {
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.chart-analysis-summary-pass { color: #bac8da; }
+@media (pointer: coarse) { .chart-analysis-summary { font-size: 12px; max-width: 70%; } }

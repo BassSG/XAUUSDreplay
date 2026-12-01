@@ -92,9 +92,60 @@ export const analysisPlanSchema = z.object({
   confirmation: z.string().trim().min(1).max(650),
   invalidation: z.string().trim().min(1).max(650),
   markerRefs: markerRefsSchema,
+  direction: z.enum(['long', 'short']).optional().catch(undefined),
+  action: z.string().trim().min(1).max(220).optional().catch(undefined),
+  trigger: z.string().trim().min(1).max(220).optional().catch(undefined),
+  onConfirm: z.string().trim().min(1).max(220).optional().catch(undefined),
+  onFail: z.string().trim().min(1).max(220).optional().catch(undefined),
+  triggerSide: z.enum(['above', 'below']).optional().catch(undefined),
+  triggerTimeframe: z.string().trim().min(1).max(8).optional().catch(undefined),
+  insufficient: z.string().trim().min(1).max(220).optional().catch(undefined),
 });
 export const chartAnalysisResultSchema = analysisPlanSchema.extend({provider: z.enum(['go', 'free'])});
 export type ChartAnalysisResult = z.infer<typeof chartAnalysisResultSchema>;
+
+export type AnalysisSteps = {
+  legacy: boolean;
+  direction: 'long' | 'short' | 'none';
+  now: string;
+  wait: string;
+  pass: string;
+  fail: string;
+  insufficient?: string;
+  triggerSide?: 'above' | 'below';
+};
+
+const stepPrice = new Intl.NumberFormat('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+
+// A plan answers four questions in order: what now, what to wait for, what to do
+// when it confirms and what cancels it. Older responses lack the step fields, so
+// their existing sentences are shown as-is instead of inventing a trigger.
+export function analysisSteps(
+  plan: Omit<ChartAnalysisResult, 'provider'>,
+  marks: readonly ChartAnalysisMark[],
+  precision = 2,
+): AnalysisSteps {
+  const direction = plan.direction ?? (plan.bias === 'long' ? 'long' : plan.bias === 'short' ? 'short' : 'none');
+  const confirmation = marks.find(mark => mark.kind === 'confirmation');
+  const price = (value: number) => new Intl.NumberFormat('en-US',
+    {minimumFractionDigits: precision, maximumFractionDigits: precision}).format(value);
+  const trigger = plan.trigger ?? plan.confirmation ?? '';
+  const wait = plan.triggerSide && confirmation
+    ? 'รอ ' + (plan.triggerTimeframe ? plan.triggerTimeframe + ' ' : '') +
+      (plan.triggerSide === 'above' ? 'ปิดเหนือ ' : 'ปิดใต้ ') + price(confirmation.low)
+    : trigger;
+  const legacy = !plan.trigger && !plan.onConfirm && !plan.onFail && !plan.action && !plan.insufficient;
+  const now = plan.action ?? (plan.insufficient ? 'ข้อมูลยังไม่พอ'
+    : plan.bias === 'wait' ? 'ยังไม่เข้า' : direction === 'long' ? 'ให้น้ำหนัก Long' : 'ให้น้ำหนัก Short');
+  return {
+    legacy, direction, now,
+    wait: plan.insufficient ?? wait,
+    pass: plan.onConfirm ?? '',
+    fail: plan.onFail ?? plan.invalidation ?? '',
+    insufficient: plan.insufficient,
+    triggerSide: plan.triggerSide,
+  };
+}
 
 const analysisNames: Readonly<Record<string, 'All Indy' | 'EBW Fibo'>> = {
   'ebw-focus-all-indy': 'All Indy',
