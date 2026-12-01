@@ -1,6 +1,7 @@
-import {build, defineConfig, type Plugin} from 'vite';
+import {build, defineConfig, loadEnv, type Plugin} from 'vite';
 import react from '@vitejs/plugin-react';
 import {liveBridge} from './server/live-bridge';
+import {chartAnalysisBridge} from './server/chart-analysis';
 // The opaque-origin Pine worker takes a standalone bundle in development too.
 function livePineDevBundle(): Plugin {
   return {name: 'live-pine-dev-bundle', apply: 'serve', configureServer(server) {
@@ -17,15 +18,21 @@ function livePineDevBundle(): Plugin {
     });
   }};
 }
-export default defineConfig({
-  base: '/XAUUSDreplay/',
-  plugins: [react(), liveBridge(), livePineDevBundle()],
-  worker: {format: 'iife'},
-  build: {target: 'es2022', sourcemap: false},
-  server: {host: '127.0.0.1', port: 5199, proxy: {
-    '/api/forex-history': {target: 'https://mixed-locally-hobbies-responded.trycloudflare.com', changeOrigin: true,
-      rewrite: path => path.replace(/^\/api\/forex-history/, '/api/bars')},
-    '/api/forex-preview': {target: 'https://mixed-locally-hobbies-responded.trycloudflare.com', changeOrigin: true,
-      rewrite: path => path.replace(/^\/api\/forex-preview/, '/api/bars/all')},
-  }},
+export default defineConfig(({mode}) => {
+  const env = loadEnv(mode, process.cwd(), 'XAU_CHART_ANALYSIS_');
+  return {
+    base: '/XAUUSDreplay/',
+    plugins: [react(), liveBridge(), livePineDevBundle(), chartAnalysisBridge({
+      key: env.XAU_CHART_ANALYSIS_KEY?.trim() ?? '',
+      primary: env.XAU_CHART_ANALYSIS_PRIMARY === 'go' ? 'go' : 'free',
+    })],
+    worker: {format: 'iife'},
+    build: {target: 'es2022', sourcemap: false},
+    server: {host: '127.0.0.1', port: 5199, proxy: {
+      '/api/forex-history': {target: 'https://mixed-locally-hobbies-responded.trycloudflare.com', changeOrigin: true,
+        rewrite: path => path.replace(/^\/api\/forex-history/, '/api/bars')},
+      '/api/forex-preview': {target: 'https://mixed-locally-hobbies-responded.trycloudflare.com', changeOrigin: true,
+        rewrite: path => path.replace(/^\/api\/forex-preview/, '/api/bars/all')},
+    }},
+  };
 });

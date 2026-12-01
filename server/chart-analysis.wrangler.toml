@@ -1,0 +1,15 @@
+name = "xauusd-replay-analysis"
+main = "chart-analysis-worker.ts"
+compatibility_date = "2026-10-01"
+workers_dev = true
+preview_urls = false
+
+[vars]
+ANALYSIS_PRIMARY = "go"
+
+[[ratelimits]]
+name = "ANALYSIS_LIMIT"
+namespace_id = "204928101"
+[ratelimits.simple]
+limit = 8
+period = 60

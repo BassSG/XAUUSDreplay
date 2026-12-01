@@ -139,6 +139,19 @@ npm run preview
 
 ตรวจ TypeScript ก่อน build จากนั้นสร้าง service worker และไฟล์ใน `dist` การ push ไป `main` จะให้ [GitHub Actions](.github/workflows/deploy.yml) ตรวจและเผยแพร่ GitHub Pages ผู้ดูแลต้องตั้ง Pages เป็น **GitHub Actions** ใน Settings → Pages
 
+### วิเคราะห์กราฟด้วย AI
+
+เปิด Live หรือ Replay แล้วกดไอคอน **✨** ในแถบเครื่องมือ ระบบส่งแท่งราคาล่าสุดและผล All Indy / EBW Fibo ที่พร้อม ณ เวลานั้น โดยใช้ข้อมูลเท่าที่เปิดเผยแล้วใน Replay ผลวิเคราะห์แสดง Bias (Long / Short / รอ) โซนเฝ้ารอ เงื่อนไขเข้า และจุดที่แผนใช้ไม่ได้ พร้อมเวลาอ้างอิงและรุ่นโมเดล
+
+เซิร์ฟเวอร์ Vite อ่าน `XAU_CHART_ANALYSIS_KEY` จาก environment ฝั่งเซิร์ฟเวอร์หรือ `.env.local` ที่ไม่อยู่ใน Git ใช้ API key ของ OpenCode workspace และเปิดเว็บจาก loopback (`127.0.0.1` หรือ `localhost`) เท่านั้น บน GitHub Pages ปุ่มเรียก Cloudflare Worker ของโปรเจกต์โดยใช้รหัสเปิดใช้ AI แยกจาก OpenCode API key รหัสเปิดใช้จำเฉพาะในเซสชันเบราว์เซอร์ ส่วน OpenCode API key อยู่ใน secret ของ Worker
+
+| ค่า `XAU_CHART_ANALYSIS_PRIMARY` | พฤติกรรมเมื่อกด |
+| --- | --- |
+| `go` | เรียก DeepSeek V4.1 Flash ผ่าน OpenCode Go เมื่อมีโควตา Go หากแพ็กเกจไม่พร้อม โควตาหมด หรือเรียกไม่สำเร็จ จะลอง DeepSeek V4.1 Flash Free หนึ่งครั้ง |
+| `free` หรือไม่กำหนด | เรียก DeepSeek V4.1 Flash Free เท่านั้น |
+
+สำหรับ Go ให้ปิด Extra Usage ใน OpenCode Console เพื่อใช้เฉพาะโควตาแพ็กเกจ รุ่นฟรีมีให้ใช้ตามช่วงเวลาและข้อจำกัดของ OpenCode ถ้าโมเดลไม่พร้อม ระบบจะแสดงสถานะในหน้าต่างวิเคราะห์ [ข้อกำหนด Go](https://opencode.ai/docs/console/go/#where-can-i-use-it) · [รุ่นฟรี](https://opencode.ai/docs/console/models/#free-models)
+
 ถ้าต้องจัดเตรียมข้อมูลใหม่ ใช้ CSV ต้นฉบับที่มีชื่อทั้งหกไฟล์ตามแหล่งข้อมูล:
 
 ```bash

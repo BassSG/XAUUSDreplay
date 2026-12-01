@@ -3,6 +3,8 @@ import {prepareFocusedIndicators} from '../lib/focused-defaults';
 import {focusHistoryTarget} from '../lib/focused-indicators';
 import InlineReplayControls from './inline-replay-controls';
 import {useInlineReplay} from '../lib/use-inline-replay';
+import ChartAnalysisButton from './chart-analysis-button';
+import {captureChartAnalysis} from '../lib/chart-analysis';
 import {useReplayChartFrames} from '../lib/use-inline-replay-studies';
 import {useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode} from 'react';
 import {
@@ -34,7 +36,7 @@ import {drawingTools} from '../lib/drawing-definitions';
 import {positionMetrics} from '../lib/drawing-geometry';
 import {forwardPlan, forwardQuoteMaxAge, isFreshForwardQuote, matchesForwardPlan, startForwardTest, updateForwardTest} from '../lib/forward-test';
 import type {Drawing, DrawingKind, IndicatorSpec, Trade} from '../lib/engine';
-import {olderPageSize, periods, type Period} from '../lib/live-market';
+import {candleWindow, olderPageSize, periods, type Period} from '../lib/live-market';
 import type {LiveStudy} from '../lib/live-indicators';
 import {useLiveFeed} from '../lib/use-live-market';
 import {useDialog} from '../lib/use-dialog';
@@ -740,6 +742,22 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
         </span>
       </div>
       <div className="live-header-shortcuts">
+        {symbol === 'XAUUSD' && <ChartAnalysisButton
+          disabled={!bars.length || replay.picking || (replaying && replay.loading)}
+          beforeRun={replaying ? () => setPlaying(false) : undefined}
+          capture={() => {
+            const sourceBars = replaying ? bars : historical.length ? historical : market.studyBars;
+            const last = sourceBars.at(-1);
+            if (!last) return null;
+            const asOf = replaying ? replayAsOf : through ??
+              candleWindow(last.time, periods[period], market.calendar).close;
+            if (!asOf) return null;
+            return captureChartAnalysis({mode: replaying ? 'replay' : 'live', source: 'Eightcap MT5',
+              timeframeSeconds: periods[period], asOf}, sourceBars, jobs, {
+              drawings: pine.completed.drawings, tables: pine.completed.tables,
+              studies: pine.completed.studies, current: pine.completed.key === pine.requestedKey,
+            });
+          }}/>}
         <button className="live-mobile-save" type="button" aria-label="บันทึกกราฟตอนนี้" title={saveTitle}
           disabled={saveState === 'saving'} onClick={() => void saveWorkingCopy.current()}><Save size={18}/></button>
         <button className="live-copy-chart" type="button" aria-label="คัดลอกรูปกราฟ" title={snapshot.busy ? 'กำลังสร้างภาพกราฟ…' : 'คัดลอกรูปกราฟ'}
@@ -889,7 +907,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
     <footer className="live-foot">
       <span>{replaying ? 'Eightcap · Replay' : instrument.source + (forex ? ' · Forex' : spot ? ' · Spot' : ' · Bid')}</span>
       <span className="live-foot-status" role="status" title={replaying?'เวลาจำลอง':chartStatus}>{replaying?'เวลาจำลอง · กรุงเทพฯ':chartStatus}</span>
-      <a href="https://www.tradingview.com/" target="_blank" rel="noreferrer">TradingView Lightweight Charts™</a>
+      <a href={import.meta.env.BASE_URL + 'credits.html'} target="_blank" rel="noreferrer">เครดิต</a>
     </footer>
 
     {!spot && !replaying && alerts.notice && <aside className="alerts-toast" role="status" aria-label="ถึงราคาแจ้งเตือน">
