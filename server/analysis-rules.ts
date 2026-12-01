@@ -15,6 +15,10 @@ export type RuleSelection = {
   missing: string[];
 };
 
+const bangkokTime = new Intl.DateTimeFormat('th-TH', {
+  timeZone: 'Asia/Bangkok', dateStyle: 'short', timeStyle: 'medium',
+});
+
 const library: Record<string, AnalysisRule> = {
   'SND-POI': {
     id: 'SND-POI', title: 'รอทดสอบโซน Supply/Demand', source: 'SnD by FXTA', page: '4–6, 8, 10',
@@ -100,7 +104,11 @@ export function selectAnalysisRules(chart: ChartAnalysis): RuleSelection {
   const conflicts: string[] = [];
   const missing: string[] = [];
   const rules = new Set<string>(['RRR-MIN', 'NO-WAVE-COUNT']);
-  evidence.push('แท่งปิดล่าสุด ' + bars.length + ' แท่งก่อน asOf, TF ' + chart.timeframeSeconds + 's');
+  evidence.push('แท่งปิดแล้ว ' + bars.length + ' แท่ง ถึงเวลา ' +
+    (chart.lastClosedAt ? bangkokTime.format(chart.lastClosedAt * 1000) : 'ไม่ทราบ') +
+    ', TF ' + chart.timeframeSeconds + 's');
+  if (chart.livePrice) evidence.push('ราคา ' + chart.livePrice.kind + ' ' + chart.livePrice.value + ' เวลา ' +
+    bangkokTime.format(chart.livePrice.time * 1000) + ' เป็น tick ระหว่างแท่ง ยังไม่ใช่แท่งปิด');
 
   if (!last) {
     missing.push('ไม่มีแท่งปิดก่อน asOf');

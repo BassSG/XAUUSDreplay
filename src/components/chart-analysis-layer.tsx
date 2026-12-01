@@ -101,6 +101,9 @@ function ChartAnalysisPath({layer, width, height, rightInset, lastBarX, xAt, yAt
     labelYs.push(Math.min(height - 5, Math.max(10, y)));
   }
   return <g className="chart-analysis-path" data-analysis-path="true" pointerEvents="none" aria-label="เส้นทางสมมติจากการวิเคราะห์ AI">
+    {points.filter(point => point.kind === 'target').map((point, index) => <line key={'level-' + index}
+      x1={point.x} x2={right} y1={point.y} y2={point.y}
+      stroke="#e8c15a" strokeOpacity={0.38} strokeWidth={1} strokeDasharray="3 6"/>)}
     <polyline points={points.map(point => point.x.toFixed(1) + ',' + point.y.toFixed(1)).join(' ')}
       fill="none" stroke="#e8c15a" strokeWidth={1.6} strokeDasharray="6 5" strokeOpacity={0.95}/>
     {points.slice(1).map((point, index) => <polygon key={'arrow-' + index} points={arrowHead(points[index].x, points[index].y, point.x, point.y)}

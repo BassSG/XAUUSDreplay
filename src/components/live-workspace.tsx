@@ -37,7 +37,7 @@ import {drawingTools} from '../lib/drawing-definitions';
 import {positionMetrics} from '../lib/drawing-geometry';
 import {forwardPlan, forwardQuoteMaxAge, isFreshForwardQuote, matchesForwardPlan, startForwardTest, updateForwardTest} from '../lib/forward-test';
 import type {Drawing, DrawingKind, IndicatorSpec, Trade} from '../lib/engine';
-import {candleWindow, olderPageSize, periods, type Period} from '../lib/live-market';
+import {olderPageSize, periods, type Period} from '../lib/live-market';
 import type {LiveStudy} from '../lib/live-indicators';
 import {useLiveFeed} from '../lib/use-live-market';
 import {useDialog} from '../lib/use-dialog';
@@ -755,13 +755,21 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
             const last = sourceBars.at(-1);
             if (!last) return null;
             if (!replaying && (market.quoteError || !Number.isFinite(market.livePrice))) return null;
-            const asOf = replaying ? replayAsOf : candleWindow(last.time, periods[period], market.calendar).close;
+            // asOf is the real clock. The close of the newest bar is derived
+            // from it, so a still-forming candle can never become the market
+            // reference or be sent as settled evidence.
+            const calendar = replaying ? 'eightcap' : market.calendar;
+            const asOf = replaying ? replayAsOf : market.serverNow();
             if (!asOf || asOf <= last.time) return null;
+            const settledThrough = !replaying && minuteBased && market.minuteTime
+              ? Math.min(asOf, market.minuteTime + 60) : asOf;
+            const livePrice = !replaying && quote && Number.isFinite(quote.bid)
+              ? {value: quote.bid, time: quote.time, kind: 'bid' as const, status: quote.status} : undefined;
             return captureChartAnalysis({mode: replaying ? 'replay' : 'live',
               source: instrument.source, symbol, label: instrument.label,
               market: symbol === 'XAUUSD' ? 'metal' : forex ? 'forex' : 'crypto',
               currency: instrument.currency, pricePrecision: instrument.pricePrecision,
-              timeframeSeconds: periods[period], asOf}, sourceBars, jobs, {
+              timeframeSeconds: periods[period], asOf, calendar, livePrice, settledThrough}, sourceBars, jobs, {
               drawings: pine.completed.drawings, tables: pine.completed.tables,
               studies: pine.completed.studies, current: pine.completed.key === pine.requestedKey,
             });

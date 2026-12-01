@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {analyzeChart, analysisPrompt} from '../server/chart-analysis.ts';
 import {handleChartAnalysis} from '../server/chart-analysis-worker.ts';
-import {captureChartAnalysis, analysisSteps, analysisPathText, resolveChartAnalysisMarks, resolveChartAnalysisPath} from '../src/lib/chart-analysis.ts';
+import {captureChartAnalysis, analysisSteps, analysisPathText, chartAnalysisSchema, resolveChartAnalysisMarks, resolveChartAnalysisPath, reviewAnalysisPlan} from '../src/lib/chart-analysis.ts';
 
 const chart = {
   mode: 'replay', timeframeSeconds: 900, asOf: 1743412500,
@@ -207,6 +207,7 @@ test('path scenario resolves ordered long and short points from captured refs', 
   const long = resolveChartAnalysisPath(pathChart, {
     bias: 'wait', triggerSide: 'above',
     onConfirm: 'แตะแนวแรกแล้วค่อยย่อก่อนไปเป้าถัดไป',
+    markerRefs: {watch: 'd1.1.zone'},
     scenario: {order: 'target-first', points: [
       {kind: 'confirm', ref: 'b4.high', label: 'รอปิดยืนยัน'},
       {kind: 'target', ref: 'b2.high', label: 'เป้าแรก'},
@@ -219,6 +220,7 @@ test('path scenario resolves ordered long and short points from captured refs', 
   const short = resolveChartAnalysisPath(pathChart, {
     bias: 'wait', triggerSide: 'below', direction: 'short',
     onConfirm: 'แตะแนวแรกแล้วค่อยย่อก่อนไปเป้า',
+    markerRefs: {watch: 'd1.5.zone'},
     scenario: {order: 'target-first', points: [
       {kind: 'confirm', ref: 'b4.low', label: 'รอปิดใต้'},
       {kind: 'target', ref: 'b2.low', label: 'เป้าแรก'},
@@ -388,4 +390,183 @@ test('request exposes chart references and drops hallucinated annotations withou
   });
   assert.equal(answer.bias, 'wait');
   assert.deepEqual(answer.markerRefs, {watch: 'd1.1.zone', invalidation: 'b1.low'});
+});
+
+// --- Real Eightcap H1 frame, 2026-12-01 19:32:42 Bangkok -------------------
+// The closed 18:00 bar and the forming 19:00 bar are the real OHLC given for
+// this frame; older bars only position the last 24 slots.
+const at = (hhmmss) => Date.parse('2026-12-01T' + hhmmss + '+07:00') / 1000;
+const goldOlder = Array.from({length: 23}, (_, i) => {
+  const close = 3682 - i * 1.35;
+  return {time: at('18:00') - (23 - i) * 3600, open: close + 0.6, high: close + 2.2, low: close - 2.4, close, volume: 900};
+});
+const goldClosed = {time: at('18:00'), open: 3653.19, high: 3670.09, low: 3651.85, close: 3659.28, volume: 1200};
+const goldForming = {time: at('19:00'), open: 3659.30, high: 3671.13, low: 3655.44, close: 3671.13, volume: 420};
+const goldBars = [...goldOlder, goldClosed, goldForming];
+const goldFrame = {current: true, drawings: [], tables: [], studies: []};
+const goldContext = {mode: 'live', source: 'Eightcap MT5', symbol: 'XAUUSD', label: 'XAUUSD', market: 'metal',
+  currency: 'USD', pricePrecision: 2, timeframeSeconds: 3600, asOf: at('19:32:42'), calendar: 'eightcap'};
+
+test('a still-forming H1 candle never becomes settled evidence', () => {
+  const captured = captureChartAnalysis(goldContext, goldBars, [], goldFrame);
+  assert.equal(captured.asOf, at('19:32:42'));
+  assert.equal(captured.lastClosedTime, at('18:00'));
+  assert.equal(captured.lastClosedAt, at('19:00'));
+  assert.equal(captured.bars.at(-1).time, at('18:00'));
+  assert.ok(captured.bars.every(bar => bar.time < captured.lastClosedAt));
+  assert.ok(!captured.bars.some(bar => bar.low === 3655.44), 'the forming low is not sent');
+  assert.equal(captureChartAnalysis(goldContext, [goldForming], [], goldFrame), null);
+
+  // Even a hand-made request cannot smuggle the forming candle in: its window
+  // closes at 20:00, after the 19:32:42 analysis clock.
+  const bad = chartAnalysisSchema.safeParse({...captured,
+    bars: [...captured.bars, goldForming], lastClosedTime: goldForming.time, lastClosedAt: at('20:00')});
+  assert.equal(bad.success, false);
+});
+
+test('Replay partial, delayed Live and gap frames keep the real analysis clock', () => {
+  const replay = captureChartAnalysis({...goldContext, mode: 'replay', asOf: at('19:31')}, goldBars, [], goldFrame);
+  assert.equal(replay.asOf, at('19:31'));
+  assert.equal(replay.lastClosedAt, at('19:00'));
+  assert.equal(replay.bars.at(-1).time, at('18:00'));
+
+  const delayed = captureChartAnalysis({...goldContext, asOf: at('20:32:42'), settledThrough: at('19:32')},
+    goldBars, [], goldFrame);
+  assert.equal(delayed.bars.at(-1).time, at('18:00'), 'clock passed 20:00 but the minute feed did not');
+  assert.equal(delayed.asOf, at('20:32:42'));
+
+  const gap = captureChartAnalysis({...goldContext, asOf: at('20:32:42')}, [...goldOlder, goldClosed], [], goldFrame);
+  assert.equal(gap.asOf, at('20:32:42'));
+  assert.equal(gap.lastClosedAt, at('19:00'));
+
+  const native = {time: Date.parse('2026-12-01T12:15:00Z') / 1000, open: 100, high: 101, low: 99, close: 100.5, volume: 1};
+  const forming = {...native, time: Date.parse('2026-12-01T12:30:00Z') / 1000};
+  const crypto = captureChartAnalysis({...goldContext, symbol: 'BTCUSDT', label: 'BTC/USDT', market: 'crypto',
+    currency: 'USDT', timeframeSeconds: 900, calendar: 'utc', asOf: Date.parse('2026-12-01T12:32:42Z') / 1000},
+  [native, forming], [], goldFrame);
+  assert.equal(crypto.bars.at(-1).time, native.time);
+  assert.equal(crypto.lastClosedAt, native.time + 900);
+});
+
+test('the screenshot plan becomes WAIT instead of a Long path with a Short branch', async () => {
+  const captured = captureChartAnalysis(goldContext, goldBars, [], goldFrame);
+  const plan = {
+    bias: 'wait', reason: 'โครงสร้าง 1H ยังแกว่งและราคายังไม่ผ่านโซน Supply 1H',
+    watch: 'โซนเฝ้ารอ 3,670.09', confirmation: 'รอ H1 ปิดเหนือ 3,670.09', invalidation: 'เลิกถ้า 3,655.44',
+    direction: 'long', action: 'รอการปิดแท่ง 1H ที่ผ่านแนว 3,670.09 หรือ 3,655.44 ก่อน ยังไม่เข้าตอนนี้',
+    trigger: 'H1 ปิดเหนือ 3,670.09', triggerSide: 'above', triggerTimeframe: 'H1',
+    onConfirm: 'ถ้าปิดเหนือ 3670.09 ให้รอ retest โซน 3655.44-3665.89 แล้วประเมิน Long ตาม SnD; ถ้าปิดใต้ 3655.44 ให้รอ retest โซน 3665.89-3670.09 แล้วประเมิน Short',
+    onFail: 'ถ้าแท่ง 1H ไม่ปิดผ่านแนวใด ให้ยกเลิกแผนชั่วคราวและรอการทดสอบซ้ำ 3611.92-3621.80 หรือ 3703.33-3717.48',
+    markerRefs: {watch: 'b23.high', confirmation: 'b23.high', invalidation: 'b24.low'},
+  };
+  const answer = await analyzeChart(captured, 'test-key', 'free', async () => Response.json({
+    choices: [{message: {content: JSON.stringify(plan)}}],
+  }));
+  assert.equal(answer.bias, 'wait');
+  assert.equal(answer.trigger, undefined);
+  assert.equal(answer.triggerSide, undefined);
+  assert.equal(answer.onConfirm, undefined);
+  assert.equal(answer.scenario, undefined);
+  assert.match(answer.blocked, /สองฝั่ง/);
+  assert.deepEqual(answer.markerRefs, {}, 'duplicate watch, stale confirmation and forming-bar invalidation are gone');
+  assert.ok(answer.notes.some(note => note.includes('โซนเฝ้ารอ')));
+  assert.ok(answer.notes.some(note => note.includes('จุดยืนยัน')));
+  assert.ok(answer.notes.some(note => note.includes('จุดยกเลิก')));
+  const steps = analysisSteps(answer, [], 2);
+  assert.equal(steps.direction, 'none');
+  assert.equal(steps.pass, '');
+  assert.equal(steps.pathText, '');
+  assert.match(steps.wait, /สองฝั่ง/);
+});
+
+test('verified long, short and WAIT plans keep one source for text and line', () => {
+  const marks = {watch: 'd1.3.zone', confirmation: 'b4.high', invalidation: 'b2.low'};
+  const long = reviewAnalysisPlan(pathChart, {
+    bias: 'wait', reason: 'รอปิดก่อน', watch: 'โซน 103.50–104.20',
+    confirmation: 'รอปิดเหนือ 104.00', invalidation: 'หลุด 100.00',
+    direction: 'long', trigger: 'H1 ปิดเหนือ 104.00', triggerSide: 'above', onConfirm: 'รอ retest โซนก่อนเป้าแรก',
+    markerRefs: marks,
+    scenario: {order: 'retest-first', points: [
+      {kind: 'confirm', ref: 'b4.high', label: 'ปิดเหนือ'},
+      {kind: 'retest', ref: 'd1.4.price', label: 'ย่อในโซน'},
+      {kind: 'target', ref: 'b2.high', label: 'เป้า'},
+    ]},
+  });
+  assert.equal(long.blocked, undefined);
+  assert.deepEqual(long.notes, []);
+  assert.equal(long.plan.scenario?.order, 'retest-first');
+
+  const short = reviewAnalysisPlan(pathChart, {
+    bias: 'short', reason: 'ใต้แนวรับ', watch: 'โซน 100.80–101.40',
+    confirmation: 'รอปิดใต้ 101.00', invalidation: 'หลุด 108.00',
+    direction: 'short', trigger: 'H1 ปิดใต้ 101.00', triggerSide: 'below', onConfirm: 'รอ retest โซนก่อนเป้าแรก',
+    markerRefs: {watch: 'd1.5.zone', confirmation: 'b4.low', invalidation: 'b1.high'},
+    scenario: {order: 'retest-first', points: [
+      {kind: 'confirm', ref: 'b4.low', label: 'ปิดใต้'},
+      {kind: 'retest', ref: 'd1.6.price', label: 'ย่อในโซน'},
+      {kind: 'target', ref: 'b2.low', label: 'เป้า'},
+    ]},
+  });
+  assert.equal(short.blocked, undefined);
+  assert.ok(short.plan.scenario);
+
+  const wait = reviewAnalysisPlan(pathChart, {
+    bias: 'wait', reason: 'ยังไม่ปิด', watch: 'โซน 103.50–104.20',
+    confirmation: 'รอปิดเหนือ 104.00', invalidation: 'หลุด 100.00',
+    markerRefs: marks,
+  });
+  assert.equal(wait.blocked, undefined);
+  assert.deepEqual(wait.notes, []);
+});
+
+test('review removes the duplicate watch, wrong-side invalidation and unproven retest', () => {
+  const duplicate = reviewAnalysisPlan(pathChart, {
+    bias: 'wait', reason: 'รอ', watch: 'โซน 104.00', confirmation: 'รอปิดเหนือ 104.00', invalidation: 'หลุด 100.00',
+    markerRefs: {watch: 'b4.high', confirmation: 'b4.high', invalidation: 'b2.low'},
+  });
+  assert.equal(duplicate.plan.markerRefs.watch, undefined);
+  assert.ok(duplicate.notes.some(note => note.includes('โซนเฝ้ารอ')));
+  assert.equal(resolveChartAnalysisPath(pathChart, {...duplicate.plan,
+    scenario: {order: 'retest-first', points: [
+      {kind: 'confirm', ref: 'b4.high', label: 'ปิดเหนือ'},
+      {kind: 'retest', ref: 'b4.open', label: 'ย่อ'},
+      {kind: 'target', ref: 'd1.1.high', label: 'เป้า'},
+    ]}}).length, 0, 'a single watch level is not a retest zone');
+
+  const wrongSide = reviewAnalysisPlan(pathChart, {
+    bias: 'long', direction: 'long', reason: 'รอ', watch: 'โซน 103.50–104.20',
+    confirmation: 'รอปิดเหนือ 104.00', invalidation: 'หลุด 108.00',
+    markerRefs: {watch: 'd1.3.zone', confirmation: 'b4.high', invalidation: 'b1.high'},
+  });
+  assert.equal(wrongSide.plan.markerRefs.invalidation, undefined);
+  assert.ok(wrongSide.notes.some(note => note.includes('ผิดฝั่ง')));
+
+  const outside = reviewAnalysisPlan(pathChart, {
+    bias: 'wait', reason: 'รอ', watch: 'โซน 104.50–105.00',
+    confirmation: 'รอปิดเหนือ 104.00', invalidation: 'หลุด 100.00',
+    markerRefs: {watch: 'd1.1.zone', confirmation: 'b4.high', invalidation: 'b2.low'},
+    scenario: {order: 'retest-first', points: [
+      {kind: 'confirm', ref: 'b4.high', label: 'ปิดเหนือ'},
+      {kind: 'retest', ref: 'd1.4.price', label: 'ย่อ'},
+      {kind: 'target', ref: 'b2.high', label: 'เป้า'},
+    ]},
+  });
+  assert.equal(outside.plan.scenario, undefined);
+  assert.ok(outside.notes.some(note => note.includes('เส้นทาง')));
+});
+
+test('verified path text is the pass step and a blocked plan has no pass', () => {
+  const points = [
+    {kind: 'confirm', price: 104, label: 'ปิดเหนือ'},
+    {kind: 'retest', price: 103.8, label: 'ย่อในโซน'},
+    {kind: 'target', price: 106, label: 'เป้า'},
+  ];
+  const plan = {bias: 'wait', reason: 'รอ', watch: 'โซน', confirmation: 'รอปิดเหนือ 104.00',
+    invalidation: 'หลุด 100.00', markerRefs: {}, onConfirm: 'ข้อความยาวที่อาจไม่ตรงลำดับ'};
+  const steps = analysisSteps(plan, [], 2, points);
+  assert.match(steps.pathText, /ปิดเหนือ 104\.00 → ย่อในโซน 103\.80 → เป้า 106\.00/);
+  const blocked = analysisSteps({...plan, blocked: 'ขั้นยืนยันมีเงื่อนไขสองฝั่ง'}, [], 2, points);
+  assert.equal(blocked.pathText, '');
+  assert.equal(blocked.pass, '');
+  assert.equal(blocked.wait, 'ขั้นยืนยันมีเงื่อนไขสองฝั่ง');
 });

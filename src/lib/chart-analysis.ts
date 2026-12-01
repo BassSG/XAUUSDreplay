@@ -1,6 +1,7 @@
 import {z} from 'zod';
 import type {PineDrawing, PineTable} from '../components/replay-chart';
-import type {Bar, IndicatorSpec} from './engine';
+import type {Bar, CandleCalendar, IndicatorSpec} from './engine';
+import {candleWindow} from './live-market.ts';
 import type {StudyStatus} from './pine-fallback';
 
 const price = z.number().finite();
@@ -27,13 +28,47 @@ export const chartAnalysisSchema = z.object({
   currency: z.string().trim().min(2).max(8).optional(),
   pricePrecision: z.number().int().min(0).max(8).optional(),
   timeframeSeconds: z.number().int().min(1).max(604800),
+  // asOf is the real analysis clock (live capture time or Replay cut), never
+  // the close of a bar that is still forming. lastClosedAt is the market
+  // reference: the close time of the newest bar that is actually settled.
   asOf: time,
+  calendar: z.enum(['utc', 'eightcap']).optional(),
+  lastClosedTime: time.optional(),
+  lastClosedAt: time.optional(),
+  livePrice: z.object({
+    value: price, time, kind: z.enum(['bid', 'last']),
+    status: z.enum(['live', 'stale', 'closed']),
+  }).optional(),
   bars: z.array(barSchema).min(1).max(24),
   indicators: z.array(indicatorSchema).max(2),
 }).refine(chart => chart.bars.every((bar, i) =>
-  bar.time < chart.asOf && (i === 0 || chart.bars[i - 1].time < bar.time)));
+  bar.time < chart.asOf && (i === 0 || chart.bars[i - 1].time < bar.time)))
+  // A bar is evidence only when its complete candle window closed before the
+  // analysis clock. Old clients omit the new fields and keep the old contract.
+  .refine(chart => chart.lastClosedAt === undefined || (
+    chart.lastClosedTime !== undefined &&
+    chart.lastClosedAt === candleClose(chart.lastClosedTime, chart.timeframeSeconds, chart.calendar ?? 'eightcap') &&
+    chart.bars.at(-1)?.time === chart.lastClosedTime &&
+    chart.lastClosedAt <= chart.asOf &&
+    chart.bars.every(bar => {
+      const close = candleClose(bar.time, chart.timeframeSeconds, chart.calendar ?? 'eightcap');
+      return close !== undefined && close <= chart.asOf;
+    })));
 
 export type ChartAnalysis = z.infer<typeof chartAnalysisSchema>;
+
+// The broker DST handover has no candle; an unverifiable bar is not evidence.
+function candleClose(time: number, seconds: number, calendar: CandleCalendar) {
+  try { return candleWindow(time, seconds, calendar).close; } catch { return undefined; }
+}
+
+export function closedCandleWindow(
+  chart: Pick<ChartAnalysis, 'asOf' | 'timeframeSeconds' | 'calendar'>,
+  bar: Pick<Bar, 'time'>,
+) {
+  const close = candleClose(bar.time, chart.timeframeSeconds, chart.calendar ?? 'eightcap');
+  return bar.time < chart.asOf && close !== undefined && close <= chart.asOf;
+}
 
 const markerKinds = ['watch', 'confirmation', 'invalidation'] as const;
 type MarkerKind = typeof markerKinds[number];
@@ -42,6 +77,7 @@ const markerRefsSchema = z.object({
   watch: markerRef, confirmation: markerRef, invalidation: markerRef,
 }).nullish().catch(undefined);
 type MarkerRefs = z.infer<typeof markerRefsSchema>;
+type MarkerRefsObject = {watch?: string | null; confirmation?: string | null; invalidation?: string | null};
 
 type ChartAnchor = {time: number; low: number; high: number};
 export type ChartAnalysisMark = ChartAnchor & {kind: MarkerKind};
@@ -118,9 +154,15 @@ export const analysisPlanSchema = z.object({
   insufficient: z.string().trim().min(1).max(220).optional().catch(undefined),
   scenario: scenarioSchema,
 });
+export type AnalysisPlan = z.infer<typeof analysisPlanSchema>;
+
 export const chartAnalysisResultSchema = analysisPlanSchema.extend({
   provider: z.enum(['go', 'free']),
   rules: z.array(z.object({id: z.string(), title: z.string(), source: z.string(), page: z.string()})).max(8).optional(),
+  // Filled by the verifier, never by the model: why the pass branch was
+  // stopped and which contradictory marks were removed.
+  blocked: z.string().trim().min(1).max(160).optional().catch(undefined),
+  notes: z.array(z.string().trim().min(1).max(160)).max(4).optional().catch(undefined),
 });
 export type ChartAnalysisResult = z.infer<typeof chartAnalysisResultSchema>;
 
@@ -131,6 +173,7 @@ export type AnalysisSteps = {
   wait: string;
   pass: string;
   fail: string;
+  pathText: string;
   insufficient?: string;
   triggerSide?: 'above' | 'below';
 };
@@ -144,8 +187,10 @@ export function analysisSteps(
   plan: Omit<ChartAnalysisResult, 'provider'>,
   marks: readonly ChartAnalysisMark[],
   precision = 2,
+  path: readonly AnalysisPathPoint[] = [],
 ): AnalysisSteps {
-  const direction = plan.direction ?? (plan.bias === 'long' ? 'long' : plan.bias === 'short' ? 'short' : 'none');
+  const direction = plan.blocked ? 'none'
+    : plan.direction ?? (plan.bias === 'long' ? 'long' : plan.bias === 'short' ? 'short' : 'none');
   const confirmation = marks.find(mark => mark.kind === 'confirmation');
   const price = (value: number) => new Intl.NumberFormat('en-US',
     {minimumFractionDigits: precision, maximumFractionDigits: precision}).format(value);
@@ -154,16 +199,19 @@ export function analysisSteps(
     ? 'รอ ' + (plan.triggerTimeframe ? plan.triggerTimeframe + ' ' : '') +
       (plan.triggerSide === 'above' ? 'ปิดเหนือ ' : 'ปิดใต้ ') + price(confirmation.low)
     : trigger;
-  const legacy = !plan.trigger && !plan.onConfirm && !plan.onFail && !plan.action && !plan.insufficient;
-  const now = plan.action ?? (plan.insufficient ? 'ข้อมูลยังไม่พอ'
-    : plan.bias === 'wait' ? 'ยังไม่เข้า' : direction === 'long' ? 'ให้น้ำหนัก Long' : 'ให้น้ำหนัก Short');
+  const blocked = plan.blocked !== undefined;
+  const legacy = !blocked && !plan.trigger && !plan.onConfirm && !plan.onFail && !plan.action && !plan.insufficient;
+  const now = blocked ? 'ยังไม่เข้า'
+    : plan.action ?? (plan.insufficient ? 'ข้อมูลยังไม่พอ'
+      : plan.bias === 'wait' ? 'ยังไม่เข้า' : direction === 'long' ? 'ให้น้ำหนัก Long' : 'ให้น้ำหนัก Short');
   return {
     legacy, direction, now,
-    wait: plan.insufficient ?? wait,
-    pass: plan.onConfirm ?? '',
+    wait: plan.blocked ?? plan.insufficient ?? wait,
+    pass: blocked ? '' : plan.onConfirm ?? '',
     fail: plan.onFail ?? plan.invalidation ?? '',
+    pathText: blocked ? '' : analysisPathText(path, precision),
     insufficient: plan.insufficient,
-    triggerSide: plan.triggerSide,
+    triggerSide: blocked ? undefined : plan.triggerSide,
   };
 }
 
@@ -226,19 +274,119 @@ export function resolveChartAnalysisPath(
   }
   const watch = mark('watch');
   const invalidation = mark('invalidation');
+  if (confirmation && invalidation && (invalidation.low - confirmation.low) * sign >= 0) return [];
+  if (watch && watch.low !== watch.high && invalidation &&
+      (sign > 0 ? watch.low < invalidation.low : watch.high > invalidation.low)) return [];
   for (const retest of resolved.filter(point => point.kind === 'retest')) {
-    const inWatch = Boolean(watch && retest.price >= watch.low && retest.price <= watch.high);
-    // A pullback may cross the confirmation level when it stays inside the
-    // validated watch zone; otherwise it must stay on the entry side.
-    if (!inWatch && (retest.price - first.price) * sign < 0) return [];
+    // A retest must sit inside a verified zone. A single watch level, or the
+    // trigger level reused as a "zone", is not a retest zone.
+    if (!watch || watch.low === watch.high) return [];
+    if (retest.price < watch.low || retest.price > watch.high) return [];
+    if (retest.price === first.price) return [];
     if (invalidation && (sign > 0 ? retest.price <= invalidation.low : retest.price >= invalidation.low)) return [];
     const before = targets.filter(target => resolved.indexOf(target) < resolved.indexOf(retest)).at(-1);
     if (before && (retest.price - before.price) * sign > 0) return [];
   }
+  if (watch && watch.low !== watch.high &&
+      (sign > 0 ? watch.low >= targets[0].price : watch.high <= targets[0].price)) return [];
   for (let index = 1; index < resolved.length; index += 1) {
     if (resolved[index].price === resolved[index - 1].price) return [];
   }
   return resolved;
+}
+
+const planPricePattern = /(?<![\d.,])(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?![\d])/g;
+const planPriceToken = (text: string) => [...text.matchAll(planPricePattern)]
+  .map(match => Number(match[1].replaceAll(',', ''))).filter(Number.isFinite);
+
+// The visible text and the drawn line must quote one level. The tolerance
+// only covers price rounding, not a different bar.
+function textKeepsLevel(text: string | undefined, level: number) {
+  if (!text) return true;
+  const prices = planPriceToken(text);
+  if (!prices.length) return true;
+  const tolerance = Math.max(0.005, Math.abs(level) * 1e-5);
+  return prices.some(value => Math.abs(value - level) <= tolerance);
+}
+
+function planSides(text: string) {
+  const sides = new Set<'long' | 'short'>();
+  if (/\b(long|buy)\b/i.test(text) || /ฝั่งซื้อ/.test(text)) sides.add('long');
+  if (/\b(short|sell)\b/i.test(text) || /ฝั่งขาย/.test(text)) sides.add('short');
+  return sides;
+}
+
+export type AnalysisPlanReview = {plan: AnalysisPlan; blocked?: string; notes: string[]};
+
+// The model returns free text plus a few structured refs. Before either the
+// Worker or the chart accepts a plan, the text, the direction and the levels
+// must agree. A contradiction removes the pass branch and falls back to WAIT
+// instead of drawing a half-long, half-short path.
+export function reviewAnalysisPlan(chart: ChartAnalysis, input: AnalysisPlan): AnalysisPlanReview {
+  const notes: string[] = [];
+  const markerRefs: MarkerRefsObject = {...input.markerRefs};
+  const plan: AnalysisPlan = {...input, markerRefs};
+  let blocked: string | undefined;
+  const block = (reason: string) => { blocked ??= reason; };
+  const marks = verifyChartAnalysisRefs(chart, markerRefs);
+  const mark = (kind: MarkerKind) => marks.find(item => item.mark.kind === kind)?.mark;
+  const confirmation = mark('confirmation');
+
+  if ((plan.bias === 'long' && plan.direction === 'short') || (plan.bias === 'short' && plan.direction === 'long'))
+    block('Bias กับทิศทางแผนไม่ตรงกัน');
+  const direction = plan.bias === 'long' ? 'long' : plan.bias === 'short' ? 'short' : plan.direction;
+  const expected = direction ?? (plan.triggerSide === 'above' ? 'long' : plan.triggerSide === 'below' ? 'short' : undefined);
+  if (plan.triggerSide && expected && plan.triggerSide !== (expected === 'long' ? 'above' : 'below'))
+    block('เงื่อนไขยืนยันขัดกับฝั่งของแผน');
+  if (plan.trigger && plan.triggerSide && /ปิด(?:เหนือ|ใต้)/.test(plan.trigger)) {
+    const above = /ปิดเหนือ/.test(plan.trigger);
+    if ((plan.triggerSide === 'above') !== above) block('เงื่อนไขยืนยันขัดกับฝั่งของแผน');
+  }
+  const branch = [plan.action, plan.trigger, plan.onConfirm].filter(Boolean).join(' ');
+  const sides = planSides(branch);
+  if (sides.size > 1) block('ขั้นยืนยันมีเงื่อนไขสองฝั่ง');
+  else if (sides.size === 1 && expected && !sides.has(expected)) block('ขั้นยืนยันพูดถึงอีกฝั่ง');
+  if (confirmation && !textKeepsLevel(plan.confirmation, confirmation.low)) {
+    block('ราคายืนยันในข้อความไม่ตรงกับเส้นที่อ้าง');
+    delete markerRefs.confirmation;
+    notes.push('ตัดจุดยืนยันที่ราคาในข้อความไม่ตรงกับเส้น');
+  }
+
+  const watch = mark('watch');
+  const invalidation = mark('invalidation');
+  if (watch && confirmation && watch.low === watch.high && watch.low === confirmation.low) {
+    delete markerRefs.watch;
+    notes.push('ตัด «โซนเฝ้ารอ» ที่ใช้ระดับเดียวกับจุดยืนยัน');
+  }
+  if (invalidation && confirmation && direction) {
+    const wrong = direction === 'long' ? invalidation.low >= confirmation.low : invalidation.low <= confirmation.low;
+    if (wrong) {
+      delete markerRefs.invalidation;
+      plan.invalidation = 'ยังไม่มีจุดยกเลิกที่ตรวจได้';
+      notes.push('ตัดจุดยกเลิกที่อยู่ผิดฝั่งของจุดยืนยัน');
+    }
+  }
+  if (invalidation && !textKeepsLevel(plan.invalidation, invalidation.low)) {
+    delete markerRefs.invalidation;
+    plan.invalidation = 'ยังไม่มีจุดยกเลิกที่ตรวจได้';
+    notes.push('ตัดจุดยกเลิกที่ราคาในข้อความไม่ตรงกับเส้น');
+  }
+
+  if (blocked) {
+    plan.bias = 'wait';
+    plan.direction = undefined;
+    if (sides.size > 1) plan.action = undefined;
+    plan.trigger = undefined;
+    plan.triggerSide = undefined;
+    plan.triggerTimeframe = undefined;
+    plan.onConfirm = undefined;
+    plan.scenario = undefined;
+  }
+  if (plan.scenario && !resolveChartAnalysisPath(chart, plan).length) {
+    plan.scenario = undefined;
+    notes.push('ตัดเส้นทางที่ระดับหรือลำดับไม่ตรงกับหลักฐาน');
+  }
+  return {plan, blocked, notes};
 }
 
 const analysisNames: Readonly<Record<string, 'All Indy' | 'EBW Fibo'>> = {
@@ -261,12 +409,27 @@ function readDrawing(drawing: PineDrawing): ChartAnalysis['indicators'][number][
 }
 
 export function captureChartAnalysis(
-  context: Pick<ChartAnalysis, 'mode' | 'source' | 'symbol' | 'label' | 'market' | 'currency' | 'pricePrecision' | 'timeframeSeconds' | 'asOf'>,
+  context: Pick<ChartAnalysis, 'mode' | 'source' | 'symbol' | 'label' | 'market' | 'currency' | 'pricePrecision' | 'timeframeSeconds' | 'asOf'> & {
+    calendar?: CandleCalendar;
+    livePrice?: ChartAnalysis['livePrice'];
+    // For Live aggregation the newest settled minute proves how far the source
+    // actually reaches. A clock that passed the bar close is not enough when
+    // the minute stream is delayed or has a gap.
+    settledThrough?: number;
+  },
   bars: readonly Bar[],
   jobs: readonly Pick<IndicatorSpec, 'id' | 'builtinId'>[],
   frame: {drawings: PineDrawing[]; tables: PineTable[]; studies: StudyStatus[]; current: boolean},
 ): ChartAnalysis | null {
-  const candles = bars.filter(bar => bar.time < context.asOf).slice(-24)
+  // A forming candle is not evidence: keep only bars whose full window closed
+  // before the capture clock, and let the newest settled bar define the market
+  // reference time. This covers Live aggregation, Replay cuts and native feeds.
+  const calendar = context.calendar ?? 'eightcap';
+  const settled = Math.min(context.asOf, context.settledThrough ?? context.asOf);
+  const closed = bars.filter(bar => closedCandleWindow({...context, calendar, asOf: settled}, bar));
+  const last = closed.at(-1);
+  if (!last) return null;
+  const candles = closed.slice(-24)
     .map(({time, open, high, low, close}) => ({time, open, high, low, close}));
   const indicators: ChartAnalysis['indicators'] = [];
   if (frame.current) {
@@ -281,6 +444,8 @@ export function captureChartAnalysis(
       indicators.push({name, drawings, rows});
     }
   }
-  const result = chartAnalysisSchema.safeParse({...context, bars: candles, indicators});
+  const result = chartAnalysisSchema.safeParse({...context, calendar,
+    lastClosedTime: last.time, lastClosedAt: candleWindow(last.time, context.timeframeSeconds, calendar).close,
+    bars: candles, indicators});
   return result.success ? result.data : null;
 }
