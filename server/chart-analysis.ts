@@ -68,6 +68,47 @@ export function analysisPrompt(chart: ChartAnalysis) {
   ].join(' ');
 }
 
+const planTextLimits = {
+  reason: 650, watch: 650, confirmation: 650, invalidation: 650,
+  action: 220, trigger: 220, onConfirm: 220, onFail: 220, insufficient: 220,
+} as const;
+
+// The Go model occasionally returns a zone object where the prompt asks for
+// text. Keep the plan validator, but give it a readable string instead of
+// rejecting the whole response and falling through to another provider.
+function planText(value: unknown): string | undefined {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  if (Array.isArray(value)) {
+    const parts = value.map(planText).filter((part): part is string => Boolean(part));
+    return parts.length ? parts.join(' · ') : undefined;
+  }
+  if (value && typeof value === 'object') {
+    const row = value as Record<string, unknown>;
+    const low = [row.low, row.bottom, row.from].find(item => typeof item === 'number');
+    const high = [row.high, row.top, row.to].find(item => typeof item === 'number');
+    if (typeof low === 'number' && typeof high === 'number') return 'โซน ' + low + '–' + high;
+    if (typeof row.price === 'number') return String(row.price);
+    if (typeof row.text === 'string') return row.text;
+    if (typeof row.label === 'string') return row.label;
+    try { return JSON.stringify(value); } catch { return undefined; }
+  }
+  return undefined;
+}
+
+function normalizePlan(value: unknown) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+  const plan = {...(value as Record<string, unknown>)};
+  for (const [key, max] of Object.entries(planTextLimits)) {
+    const text = planText(plan[key]);
+    if (text !== undefined) plan[key] = text.slice(0, max);
+  }
+  for (const key of ['bias', 'direction', 'triggerSide']) {
+    if (typeof plan[key] === 'string') plan[key] = (plan[key] as string).toLowerCase();
+  }
+  return plan;
+}
+
 export async function analyzeChart(chart: ChartAnalysis, key: string, primary: Provider,
   send: typeof fetch = fetch): Promise<ChartAnalysisResult> {
   const session = crypto.randomUUID();
@@ -103,7 +144,18 @@ export async function analyzeChart(chart: ChartAnalysis, key: string, primary: P
     const data = await response.json();
     const content = data?.choices?.[0]?.message?.content;
     if (typeof content !== 'string' || !content.trim()) throw new Error('Empty OpenCode response');
-    const plan = analysisPlanSchema.parse(JSON.parse(content));
+    let plan;
+    try {
+      plan = analysisPlanSchema.parse(normalizePlan(JSON.parse(content)));
+    } catch (error) {
+      const issues = error && typeof error === 'object' && Array.isArray((error as {issues?: unknown[]}).issues)
+        ? (error as {issues: {path: (string | number)[]; code: string; message: string}[]}).issues
+          .map(issue => [issue.path.join('.'), issue.code, issue.message])
+        : [];
+      console.warn('Chart analysis parse', provider, response.status, content.length,
+        error instanceof Error ? error.name : 'Error', JSON.stringify(issues).slice(0, 600));
+      throw new Error('OpenCode response unreadable', {cause: 'parse'});
+    }
     const review = reviewAnalysisPlan(chart, plan);
     const verified = review.plan;
     const markerRefs = Object.fromEntries(verifyChartAnalysisRefs(chart, verified.markerRefs)
@@ -118,28 +170,73 @@ export async function analyzeChart(chart: ChartAnalysis, key: string, primary: P
       ...(review.notes.length ? {notes: review.notes} : {}),
       provider};
   }
+
   if (primary === 'go') {
     try {
-      const eligibility = await send('https://opencode.ai/inference/go/v1/usage', {
-        redirect: 'manual', signal: AbortSignal.timeout(4000),
-        headers: {Authorization: 'Bearer ' + key, 'User-Agent': 'XAUUSDreplay-chart-analysis/1.0'},
-      });
-      if (eligibility.ok) {
-        const {usage} = await eligibility.json();
-        if (['rolling', 'weekly', 'monthly'].every(period => usage?.[period]?.status === 'ok'))
-          return await request('go');
-      } else {
-        await eligibility.body?.cancel();
-      }
-    } catch { /* Use the fixed free model for this same request. */ }
+      // Go is the configured provider. Never hide a Go entitlement or quota
+      // failure behind a Free request: the client must see which layer stopped.
+      return await request('go');
+    } catch (error) {
+      throw new Error(await goFailure(error, key, send));
+    }
   }
   try { return await request('free'); }
   catch (error) {
     if (error instanceof Error && error.cause === 429)
       throw new Error('DeepSeek รุ่นฟรีจำกัดการเรียกใช้งาน กรุณาลองใหม่ภายหลัง');
-    throw new Error(primary === 'go'
-      ? 'OpenCode Go และ DeepSeek รุ่นฟรีไม่พร้อมใช้งาน'
-      : 'DeepSeek รุ่นฟรีไม่พร้อมใช้งาน');
+    throw new Error('DeepSeek รุ่นฟรีไม่พร้อมใช้งาน');
+  }
+}
+
+const usageLabels: Record<string, string> = {
+  rolling: '5 ชั่วโมง', weekly: 'รายสัปดาห์', monthly: 'รายเดือน',
+};
+
+// A Go 429 can be a five-hour / weekly / monthly limit or a short provider
+// rate limit. Read the usage endpoint (no inference) only to name the layer
+// and its reset time; do not expose any account or key data.
+async function goFailure(error: unknown, key: string, send: typeof fetch) {
+  const cause = error instanceof Error ? error.cause : undefined;
+  const status = typeof cause === 'number' ? cause : 0;
+  if (cause === 'parse') return 'OpenCode Go ส่งผลลัพธ์ที่อ่านไม่ได้ กรุณาลองใหม่';
+  if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError'))
+    return 'OpenCode Go ใช้เวลานานเกินไป กรุณาลองใหม่';
+  if (status === 401) return 'คีย์ OpenCode Go ไม่ถูกต้องหรือหมดอายุ กรุณาตรวจสอบคีย์ของ Worker';
+  if (status === 403) return 'คีย์ OpenCode Go ไม่มีสิทธิ์ใช้งานหรือแบบจำลองนี้ถูกปิดตามการตั้งค่า workspace';
+  const limited = status === 429 ? await goLimit(key, send) : undefined;
+  if (limited) return 'โควตา OpenCode Go ถูกจำกัดที่ ' + usageLabels[limited.period] + ' จะรีเซ็ต ' +
+    limited.reset + ' กรุณาลองใหม่';
+  if (status === 429) return 'OpenCode Go จำกัดการเรียกใช้ชั่วคราว (HTTP 429) กรุณาลองใหม่';
+  console.warn('Chart analysis Go failure', status,
+    error instanceof Error ? error.name : typeof error,
+    error instanceof Error ? error.message.slice(0, 80) : '');
+  return 'OpenCode Go เชื่อมต่อไม่ได้ กรุณาลองใหม่' + (status ? ' (HTTP ' + status + ')' : '');
+}
+
+async function goLimit(key: string, send: typeof fetch) {
+  try {
+    const response = await send('https://opencode.ai/inference/go/v1/usage', {
+      redirect: 'manual', signal: AbortSignal.timeout(4000),
+      headers: {Authorization: 'Bearer ' + key, 'User-Agent': 'XAUUSDreplay-chart-analysis/1.0'},
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      return undefined;
+    }
+    const {usage} = await response.json();
+    const limited = (['rolling', 'weekly', 'monthly'] as const).flatMap(period => {
+      const meter = usage?.[period];
+      if (meter?.status === 'ok' || typeof meter?.resetsAt !== 'string') return [];
+      const time = Date.parse(meter.resetsAt);
+      return Number.isFinite(time) ? [{period, time}] : [];
+    }).sort((a, b) => a.time - b.time)[0];
+    if (!limited) return undefined;
+    const reset = new Intl.DateTimeFormat('th-TH', {
+      timeZone: 'Asia/Bangkok', dateStyle: 'short', timeStyle: 'short',
+    }).format(limited.time);
+    return {period: limited.period, reset};
+  } catch {
+    return undefined;
   }
 }
 

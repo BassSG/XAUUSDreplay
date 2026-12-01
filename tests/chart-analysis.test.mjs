@@ -35,20 +35,92 @@ const result = () => Response.json({choices: [{message: {content: JSON.stringify
   confirmation: 'รอ M15 ปิด', invalidation: 'หลุดโซน 3048',
 })}}]});
 
-test('Go subscription failure uses only the free model for the same chart', async () => {
+test('Go uses the Go endpoint and model ID with no Free fallback', async () => {
   const calls = [];
   const answer = await analyzeChart(chart, 'test-key', 'go', async (url, init) => {
-    if (url === usageURL) return eligible();
     calls.push({url, body: JSON.parse(init.body), session: init.headers['x-opencode-session']});
-    return calls.length === 1 ? new Response(null, {status: 402}) : result();
+    return result();
   });
-  assert.deepEqual(calls.map(call => [call.url, call.body.model]), [
-    ['https://opencode.ai/inference/go/openai/v1/chat/completions', 'deepseek-v4.1-flash'],
-    ['https://opencode.ai/inference/openai/v1/chat/completions', 'deepseek-v4.1-flash-free'],
-  ]);
-  assert.equal(calls[0].session, calls[1].session);
-  assert.deepEqual(calls[0].body.messages, calls[1].body.messages);
-  assert.equal(answer.provider, 'free');
+  assert.deepEqual(calls.map(call => [call.url, call.body.model]), [[
+    'https://opencode.ai/inference/go/openai/v1/chat/completions', 'deepseek-v4.1-flash',
+  ]]);
+  assert.equal(calls.length, 1, 'no usage or Free request on the happy path');
+  assert.equal(answer.provider, 'go');
+});
+
+test('a Go 429 reports the limited window and reset without trying Free', async () => {
+  const calls = [];
+  const goChat = 'https://opencode.ai/inference/go/openai/v1/chat/completions';
+  await assert.rejects(analyzeChart(chart, 'test-key', 'go', async url => {
+    calls.push(url);
+    if (url === goChat) return new Response(null, {status: 429});
+    if (url === usageURL) return Response.json({usage: {
+      rolling: {status: 'rate-limited', percent: 100, resetsAt: '2026-12-01T17:21:46.000Z'},
+      weekly: {status: 'ok'}, monthly: {status: 'ok'},
+    }});
+    throw Error('unexpected ' + url);
+  }), /โควตา OpenCode Go ถูกจำกัดที่ 5 ชั่วโมง/);
+  assert.deepEqual(calls, [goChat, usageURL]);
+  assert.equal(calls.some(url => url.includes('/inference/openai/')), false, 'Free was not called');
+});
+
+test('a Go 429 with healthy usage is a short rate limit, not an exhausted quota', async () => {
+  const goChat = 'https://opencode.ai/inference/go/openai/v1/chat/completions';
+  await assert.rejects(analyzeChart(chart, 'test-key', 'go', async url => {
+    if (url === goChat) return new Response(null, {status: 429});
+    if (url === usageURL) return eligible();
+    throw Error('unexpected ' + url);
+  }), /OpenCode Go จำกัดการเรียกใช้ชั่วคราว \(HTTP 429\)/);
+});
+
+test('Go key and entitlement failures are surfaced instead of hidden by Free', async () => {
+  for (const [status, pattern] of [[401, /คีย์ OpenCode Go ไม่ถูกต้อง/], [403, /ไม่มีสิทธิ์/]]) {
+    const calls = [];
+    await assert.rejects(analyzeChart(chart, 'test-key', 'go', async url => {
+      calls.push(url);
+      return new Response(null, {status});
+    }), pattern);
+    assert.equal(calls.length, 1, 'no Free request after HTTP ' + status);
+    assert.equal(calls[0].includes('/inference/go/'), true);
+  }
+});
+
+test('a Go zone object and verbose reason are normalized instead of rejected', async () => {
+  const calls = [];
+  const answer = await analyzeChart(chart, 'test-key', 'go', async url => {
+    calls.push(url);
+    return Response.json({choices: [{message: {content: JSON.stringify({
+      bias: 'WAIT', reason: 'x'.repeat(700), watch: {low: 3048, high: 3050},
+      confirmation: 'รอปิด', invalidation: 'หลุด', markerRefs: {},
+    })}}]});
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(answer.provider, 'go');
+  assert.equal(answer.bias, 'wait');
+  assert.equal(answer.watch, 'โซน 3048–3050');
+  assert.equal(answer.reason.length, 650);
+});
+
+test('a genuinely incomplete Go plan is still a parse error, not Free', async () => {
+  const calls = [];
+  await assert.rejects(analyzeChart(chart, 'test-key', 'go', async url => {
+    calls.push(url);
+    return Response.json({choices: [{message: {content: JSON.stringify({
+      bias: 'wait', reason: 'มีข้อมูล', confirmation: 'รอปิด', invalidation: 'หลุด',
+    })}}]});
+  }), /อ่านไม่ได้/);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].includes('/inference/go/'), true);
+});
+
+test('a Go transport error is not turned into Free', async () => {
+  const calls = [];
+  await assert.rejects(analyzeChart(chart, 'test-key', 'go', async url => {
+    calls.push(url);
+    throw new TypeError('fetch failed');
+  }), /เชื่อมต่อไม่ได้/);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].includes('/inference/go/'), true);
 });
 
 test('free-only never calls Go, including when the free model is gone', async () => {
@@ -60,10 +132,25 @@ test('free-only never calls Go, including when the free model is gone', async ()
   assert.deepEqual(calls, ['deepseek-v4.1-flash-free']);
 });
 
-test('a working Go response does not consume a fallback call', async () => {
+test('the Worker app limit is a separate 429 from the model provider', async () => {
   let calls = 0;
-  const answer = await analyzeChart(chart, 'test-key', 'go', async url => {
-    if (url === usageURL) return eligible();
+  const env = {
+    XAU_CHART_ANALYSIS_KEY: 'test-key', ANALYSIS_PRIMARY: 'go',
+    ANALYSIS_LIMIT: {limit: async () => ({success: false})},
+  };
+  const request = new Request('https://analysis.example/api/chart-analysis', {
+    method: 'POST', headers: {Origin: 'https://basssg.github.io', 'Content-Type': 'application/json'},
+    body: JSON.stringify(chart),
+  });
+  const response = await handleChartAnalysis(request, env, async () => { calls++; return result(); });
+  assert.equal(response.status, 429);
+  assert.match((await response.json()).error, /ถี่เกินไป/);
+  assert.equal(calls, 0);
+});
+
+test('a working Go response returns its plan and provider', async () => {
+  let calls = 0;
+  const answer = await analyzeChart(chart, 'test-key', 'go', async () => {
     calls++;
     return result();
   });
@@ -72,23 +159,6 @@ test('a working Go response does not consume a fallback call', async () => {
   assert.equal(answer.bias, 'wait');
   assert.equal(answer.watch, '3048–3050');
   assert.equal(answer.invalidation, 'หลุดโซน 3048');
-});
-
-
-test('an inactive or exhausted subscription skips billable inference', async () => {
-  for (const noAllowance of [
-    () => new Response(null, {status: 403}),
-    () => Response.json({usage: {rolling: {status: 'ok'}, weekly: {status: 'ok'}, monthly: {status: 'rate-limited'}}}),
-  ]) {
-    const calls = [];
-    const answer = await analyzeChart(chart, 'test-key', 'go', async (url, init) => {
-      if (url === usageURL) return noAllowance();
-      calls.push(JSON.parse(init.body).model);
-      return result();
-    });
-    assert.equal(answer.provider, 'free');
-    assert.deepEqual(calls, ['deepseek-v4.1-flash-free']);
-  }
 });
 
 test('capture carries the instrument and its currency instead of assuming gold', () => {
