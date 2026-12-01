@@ -92,6 +92,7 @@ export const analysisPlanSchema = z.object({
   confirmation: z.string().trim().min(1).max(650),
   invalidation: z.string().trim().min(1).max(650),
   markerRefs: markerRefsSchema,
+  ruleRefs: z.array(z.string().trim().min(2).max(24)).max(8).nullish().catch(undefined),
   direction: z.enum(['long', 'short']).optional().catch(undefined),
   action: z.string().trim().min(1).max(220).optional().catch(undefined),
   trigger: z.string().trim().min(1).max(220).optional().catch(undefined),
@@ -101,7 +102,10 @@ export const analysisPlanSchema = z.object({
   triggerTimeframe: z.string().trim().min(1).max(8).optional().catch(undefined),
   insufficient: z.string().trim().min(1).max(220).optional().catch(undefined),
 });
-export const chartAnalysisResultSchema = analysisPlanSchema.extend({provider: z.enum(['go', 'free'])});
+export const chartAnalysisResultSchema = analysisPlanSchema.extend({
+  provider: z.enum(['go', 'free']),
+  rules: z.array(z.object({id: z.string(), title: z.string(), source: z.string(), page: z.string()})).max(8).optional(),
+});
 export type ChartAnalysisResult = z.infer<typeof chartAnalysisResultSchema>;
 
 export type AnalysisSteps = {

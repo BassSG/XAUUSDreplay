@@ -112,6 +112,8 @@ export default function ChartAnalysisButton({capture, disabled, beforeRun, onBeg
           </dl>
           {steps.insufficient && <p className="negative">ข้อมูลไม่พอ: {steps.insufficient}</p>}
           {steps.legacy && <p className="muted">ผลรูปแบบเดิม ไม่มีขั้นตอนหลังยืนยันแยกมาให้</p>}
+          {answer.rules?.length ? <p className="muted">หลักที่ใช้: {answer.rules.map(rule =>
+            rule.id + ' · ' + rule.source + ' p.' + rule.page).join(' | ')}</p> : null}
         </section>;
       })()}
     </dialog>

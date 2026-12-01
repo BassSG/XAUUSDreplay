@@ -158,6 +158,34 @@ test('analysis steps never fabricate a trigger price when the mark is missing', 
   assert.equal(steps.fail, 'ยกเลิก');
 });
 
+test('analysis sends only evidence rules and keeps the cited ids', async () => {
+  const zones = {
+    mode: 'live', timeframeSeconds: 900, asOf: 1743412500,
+    bars: [
+      {time: 1743411600, open: 3050, high: 3056, low: 3048, close: 3054},
+      {time: 1743412200, open: 3054, high: 3056.5, low: 3051, close: 3052},
+    ],
+    indicators: [{name: 'All Indy', drawings: [{kind: 'box', low: 3050, high: 3056, label: '15m · D'}]}],
+  };
+  let body;
+  const answer = await analyzeChart(zones, 'test-key', 'free', async (url, init) => {
+    body = JSON.parse(init.body);
+    return Response.json({choices: [{message: {content: JSON.stringify({
+      bias: 'wait', reason: 'โซน', watch: 'โซน', confirmation: 'รอปิด', invalidation: 'หลุด',
+      markerRefs: {}, ruleRefs: ['SND-POI', 'FAKE-RULE'],
+    })}}]});
+  });
+  const sent = JSON.parse(body.messages[1].content);
+  assert.ok(body.messages[1].content.includes('SND-POI'));
+  assert.ok(body.messages[1].content.includes('ruleBook'));
+  assert.ok(Array.isArray(sent.observation) && sent.observation.length);
+  assert.ok(sent.observation.some(text => text.includes('ทิศทางเบื้องต้น')));
+  assert.ok(sent.observation.every(text => !/ยืนยัน HH\/HL(?!\))/.test(text)));
+  assert.ok(!analysisPrompt(zones).includes('ถ้า conflicts หรือ missing ไม่ว่าง'));
+  assert.ok(analysisPrompt(zones).includes('ไม่ใช่กฎสากล'));
+  assert.deepEqual(answer.rules.map(rule => rule.id), ['SND-POI']);
+});
+
 test('capture omits future candles, stale Pine output and unrelated scripts', () => {
   const bar = chart.bars[0];
   const context = {mode: 'replay', timeframeSeconds: 900, asOf: 1743412500};

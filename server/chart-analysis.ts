@@ -1,5 +1,6 @@
 import type {Connect, Plugin} from 'vite';
 import {analysisPlanSchema, chartAnalysisSchema, verifyChartAnalysisRefs, type ChartAnalysis, type ChartAnalysisResult} from '../src/lib/chart-analysis.ts';
+import {selectAnalysisRules, selectRuleRefs} from './analysis-rules.ts';
 
 const providers = {
   go: {url: 'https://opencode.ai/inference/go/openai/v1/chat/completions', model: 'deepseek-v4.1-flash'},
@@ -43,6 +44,11 @@ export function analysisPrompt(chart: ChartAnalysis) {
     'invalidation ระบุราคาหรือเงื่อนไขที่ทำให้แผนหมดอายุและต้องหยุดรอ หากข้อมูลไม่พอให้บอกตรง ๆ',
     'ห้ามแต่งราคา เป้า SL/TP ค่า RR ข่าว คำสั่งซื้อขาย หรืออ้างราคาในอนาคต เขียนแต่ละช่องไม่เกิน 2 ประโยค',
     'ห้ามสมมติว่าเป็นทองคำหรือตลาดใดตลาดหนึ่ง ใช้ชื่อสินทรัพย์ หน่วยเงิน และ TF ที่ให้ใน JSON นี้เท่านั้น',
+    'ใช้หลักใน ruleBook เฉพาะที่ตรงกับหลักฐานในกราฟเท่านั้น ห้ามอ้างกฎที่ไม่มีใน ruleBook และใส่ ruleRefs เป็น id ของกฎที่ใช้จริง (สูงสุด 8)',
+    'observation คือข้อสังเกตเชิงกลไกจากแท่ง เช่นทิศทางเบื้องต้นจาก extrema สองครึ่ง ยังไม่ใช่การยืนยัน ห้ามอ้างเป็น HH/HL, double top หรือโครงสร้างที่ observation ไม่ได้ระบุ',
+    'ถ้า missing มีข้อที่เป็นหลักฐานจำเป็นต่อแผนที่กำลังประเมิน (โซน/โครงสร้าง/การยืนยันตามหลักที่เลือก) ให้บอกว่าขาดอะไรแล้วรอ; ข้อที่ไม่เกี่ยวกับแผนนั้นไม่ต้องหยุดแผนทั้งแผน',
+    'ถ้า conflicts ไม่ว่าง ให้บอกว่าข้อมูลขัดกันและต้องรอยืนยัน ห้ามสรุปฝั่งที่ยังขัดกัน',
+    'RRR 1:3 เป็นแนวทางจากหลัก SnD ที่ให้มา ไม่ใช่กฎสากล ห้ามแต่งเป้าหมายหรือราคาเพื่อให้ครบ RRR',
     'เพิ่ม markerRefs เป็น object เลือก key watch, confirmation, invalidation ที่วาดได้อย่างละหนึ่งจุด ค่าคือ ref จากข้อมูลตามด้วย suffix',
     'แท่ง b1 ใช้ .open, .high, .low, .close หรือ .range เช่น b1.high ส่วน box d1.1 ใช้ .zone, .low หรือ .high',
     'ใช้ .price กับ label หรือเส้นแนวนอนที่ fromPrice เท่ากับ toPrice เท่านั้น confirmation และ invalidation ต้องเป็นราคาเดียว',
@@ -62,6 +68,11 @@ export async function analyzeChart(chart: ChartAnalysis, key: string, primary: P
       ({...drawing, ref: 'd' + (i + 1) + '.' + (j + 1)}))})),
   };
   const messages = [{role: 'system', content: analysisPrompt(chart)}, {role: 'user', content: JSON.stringify(chartForModel)}];
+  const selection = selectAnalysisRules(chart);
+  const ruleBook = selection.rules.map(({id, title, source, page, text}) => ({id, title, source, page, text}));
+  const ruleIds = ruleBook.map(rule => rule.id);
+  messages[1].content = JSON.stringify({...chartForModel, ruleBook, observation: selection.evidence,
+    conflicts: selection.conflicts, missing: selection.missing});
   async function request(provider: Provider) {
     const {url, model} = providers[provider];
     const response = await send(url, {
@@ -81,7 +92,10 @@ export async function analyzeChart(chart: ChartAnalysis, key: string, primary: P
     const plan = analysisPlanSchema.parse(JSON.parse(content));
     const markerRefs = Object.fromEntries(verifyChartAnalysisRefs(chart, plan.markerRefs)
       .map(({ref, mark}) => [mark.kind, ref]));
-    return {...plan, markerRefs, provider};
+    const usedRules = selectRuleRefs(ruleIds, plan.ruleRefs);
+    return {...plan, markerRefs, ruleRefs: usedRules,
+      rules: ruleBook.filter(rule => usedRules.includes(rule.id)).map(({id, title, source, page}) => ({id, title, source, page})),
+      provider};
   }
   if (primary === 'go') {
     try {
