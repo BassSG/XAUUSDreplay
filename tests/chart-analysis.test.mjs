@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {analyzeChart} from '../server/chart-analysis.ts';
+import {analyzeChart, analysisPrompt} from '../server/chart-analysis.ts';
 import {handleChartAnalysis} from '../server/chart-analysis-worker.ts';
 import {captureChartAnalysis, resolveChartAnalysisMarks} from '../src/lib/chart-analysis.ts';
 
@@ -72,6 +72,31 @@ test('an inactive or exhausted subscription skips billable inference', async () 
     assert.equal(answer.provider, 'free');
     assert.deepEqual(calls, ['deepseek-v4.1-flash-free']);
   }
+});
+
+test('capture carries the instrument and its currency instead of assuming gold', () => {
+  const bar = chart.bars[0];
+  const context = {mode: 'live', source: 'Binance TH', symbol: 'BTCUSDT', label: 'BTC/USDT',
+    market: 'crypto', currency: 'USDT', pricePrecision: 2, timeframeSeconds: 300, asOf: 1743412500};
+  const captured = captureChartAnalysis(context, [bar], [], {current: false, drawings: [], tables: [], studies: []});
+  assert.deepEqual(
+    [captured.symbol, captured.label, captured.market, captured.currency, captured.pricePrecision, captured.source],
+    ['BTCUSDT', 'BTC/USDT', 'crypto', 'USDT', 2, 'Binance TH']);
+
+  const prompt = analysisPrompt(captured);
+  assert.match(prompt, /BTCUSDT/);
+  assert.match(prompt, /BTC\/USDT/);
+  assert.match(prompt, /USDT/);
+  assert.match(prompt, /ตลาดคริปโต/);
+  assert.match(prompt, /TF 5m/);
+  assert.doesNotMatch(prompt, /XAU|ทองคำ คือ|M15 เป็น setup/);
+
+  const gold = analysisPrompt({...chart, symbol: 'XAUUSD', label: 'XAU/USD', market: 'metal',
+    currency: 'USD', timeframeSeconds: 900, source: 'Eightcap MT5'});
+  assert.match(gold, /XAUUSD/);
+  assert.match(gold, /ตลาดโลหะมีค่า/);
+  assert.match(gold, /TF 15m/);
+  assert.doesNotMatch(gold, /BTCUSDT/);
 });
 
 test('capture omits future candles, stale Pine output and unrelated scripts', () => {

@@ -91,7 +91,7 @@ export default function ChartAnalysisButton({capture, disabled, beforeRun, onBeg
         <h2>วิเคราะห์กราฟ</h2>
         <form method="dialog"><button type="submit" className="icon-button" aria-label="ปิด"><X size={20}/></button></form>
       </header>
-      {snapshot && <p className="muted">XAU/USD · {snapshot.mode === 'live' ? 'Live' : 'Replay'} · TF&nbsp;
+      {snapshot && <p className="muted">{snapshot.label ?? snapshot.symbol ?? 'สินทรัพย์'} · {snapshot.mode === 'live' ? 'Live' : 'Replay'} · TF&nbsp;
         {snapshot.timeframeSeconds >= 86400 ? snapshot.timeframeSeconds / 86400 + 'D' :
           snapshot.timeframeSeconds >= 3600 ? snapshot.timeframeSeconds / 3600 + 'H' : snapshot.timeframeSeconds / 60 + 'm'}
         {' · '}{formatDate.format(snapshot.asOf * 1000)} น.</p>}

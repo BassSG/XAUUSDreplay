@@ -182,6 +182,7 @@ export default function ReplayApp({onLive}: {onLive: () => void}){
           const last = revealedBase.at(-1);
           if (!last || !session) return null;
           return captureChartAnalysis({mode: 'replay', source: ds?.id.startsWith('eightcap-') ? 'Eightcap MT5' : 'Replay dataset',
+            symbol: 'XAUUSD', label: 'XAU/USD', market: 'metal', currency: 'USD', pricePrecision: 2,
             timeframeSeconds: session.timeframe, asOf: candleWindow(last.time, baseTf, ds?.calendar ?? 'utc').close},
           visible, activeIndicators, {drawings: pineCompleted.drawings, tables: pineCompleted.tables,
             studies: pineCompleted.studies, current: pineCompleted.key === pineRequestedKey});

@@ -746,22 +746,26 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
         </span>
       </div>
       <div className="live-header-shortcuts">
-        {symbol === 'XAUUSD' && <ChartAnalysisButton key={analysisScope} onBegin={analysis.clear} onPublish={analysis.publish}
-          disabled={!bars.length || replay.picking || (replaying && replay.loading)}
+        <ChartAnalysisButton key={analysisScope} onBegin={analysis.clear} onPublish={analysis.publish}
+          disabled={!(replaying ? bars.length : market.studyBars.length) || (!replaying && (market.quoteError || !Number.isFinite(market.livePrice)))
+            || replay.picking || (replaying && replay.loading)}
           beforeRun={replaying ? () => setPlaying(false) : undefined}
           capture={() => {
-            const sourceBars = replaying ? bars : historical.length ? historical : market.studyBars;
+            const sourceBars = replaying ? bars : market.studyBars;
             const last = sourceBars.at(-1);
             if (!last) return null;
-            const asOf = replaying ? replayAsOf : through ??
-              candleWindow(last.time, periods[period], market.calendar).close;
-            if (!asOf) return null;
-            return captureChartAnalysis({mode: replaying ? 'replay' : 'live', source: 'Eightcap MT5',
+            if (!replaying && (market.quoteError || !Number.isFinite(market.livePrice))) return null;
+            const asOf = replaying ? replayAsOf : candleWindow(last.time, periods[period], market.calendar).close;
+            if (!asOf || asOf <= last.time) return null;
+            return captureChartAnalysis({mode: replaying ? 'replay' : 'live',
+              source: instrument.source, symbol, label: instrument.label,
+              market: symbol === 'XAUUSD' ? 'metal' : forex ? 'forex' : 'crypto',
+              currency: instrument.currency, pricePrecision: instrument.pricePrecision,
               timeframeSeconds: periods[period], asOf}, sourceBars, jobs, {
               drawings: pine.completed.drawings, tables: pine.completed.tables,
               studies: pine.completed.studies, current: pine.completed.key === pine.requestedKey,
             });
-          }}/>}
+          }}/>
         <button className="live-mobile-save" type="button" aria-label="บันทึกกราฟตอนนี้" title={saveTitle}
           disabled={saveState === 'saving'} onClick={() => void saveWorkingCopy.current()}><Save size={18}/></button>
         <button className="live-copy-chart" type="button" aria-label="คัดลอกรูปกราฟ" title={snapshot.busy ? 'กำลังสร้างภาพกราฟ…' : 'คัดลอกรูปกราฟ'}

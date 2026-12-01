@@ -20,7 +20,12 @@ const indicatorSchema = z.object({
 });
 export const chartAnalysisSchema = z.object({
   mode: z.enum(['live', 'replay']),
-  source: z.enum(['Eightcap MT5', 'Replay dataset']).optional(),
+  source: z.string().trim().min(1).max(40).optional(),
+  symbol: z.string().trim().min(2).max(24).optional(),
+  label: z.string().trim().min(1).max(24).optional(),
+  market: z.enum(['metal', 'crypto', 'forex', 'other']).optional(),
+  currency: z.string().trim().min(2).max(8).optional(),
+  pricePrecision: z.number().int().min(0).max(8).optional(),
   timeframeSeconds: z.number().int().min(1).max(604800),
   asOf: time,
   bars: z.array(barSchema).min(1).max(24),
@@ -108,7 +113,7 @@ function readDrawing(drawing: PineDrawing): ChartAnalysis['indicators'][number][
 }
 
 export function captureChartAnalysis(
-  context: Pick<ChartAnalysis, 'mode' | 'source' | 'timeframeSeconds' | 'asOf'>,
+  context: Pick<ChartAnalysis, 'mode' | 'source' | 'symbol' | 'label' | 'market' | 'currency' | 'pricePrecision' | 'timeframeSeconds' | 'asOf'>,
   bars: readonly Bar[],
   jobs: readonly Pick<IndicatorSpec, 'id' | 'builtinId'>[],
   frame: {drawings: PineDrawing[]; tables: PineTable[]; studies: StudyStatus[]; current: boolean},
