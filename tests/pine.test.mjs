@@ -327,7 +327,7 @@ test('Focus overrides change the chart window and draw the selected zone and Fib
  assert.equal(result.plots.find(plot=>plot.name==='RSI').data.length,850);
  const boxes=result.drawings.filter(drawing=>drawing.kind==='box');
  assert.deepEqual(boxes.map(box=>box.indicatorId),['zones-options']);
- assert.match(boxes[0].text,/ · [DS]$/);
+ assert.match(boxes[0].text,/ · [DS] · [AB]$/);
  const targets=result.drawings.filter(drawing=>drawing.kind==='label'&&drawing.indicatorId==='fibo-options'&&/[↑↓].+%/.test(drawing.text));
  assert.ok(targets.length>0);
  assert.ok(targets.every(target=>!target.text.includes('161.8%')));
@@ -395,10 +395,34 @@ test('Focus preserves both timeframe zones at a one-tick overlap and merges thei
    assert.ok(demand.every(b=>b.bgcolor.startsWith('#22B8A9')));
    assert.deepEqual(demand.map(b=>[b.bottom,b.top]),expected);
    if(demand.length===1){
-     assert.equal(demand[0].text,'1m+5m · D · Tested');
+     assert.equal(demand[0].text,'1m+5m · D · A · Tested');
      assert.equal(demand[0].left,bars[prefix.length].time*1000);
    }
  }
+});
+
+test('Focus grades S/D from departure, base and freshness, and hides below B before quota',async()=>{
+  const warm=Array.from({length:40},()=>[99,101,99,100.8]);
+  const base=[[99.4,100.8,99.2,100.0],[99.6,100.7,99.3,99.9]];
+  const mk=rows=>rows.map(([open,high,low,close],i)=>({time:1700000100+i*60,volume:10,open,high,low,close}));
+  // Ratio 1.2/1.6 = 0.75, body share 1.6/2.6, base 0.8 ATR, fresh: 22+5+5+30 = 62 -> B.
+  const bBars=mk([...warm,...base,[100.4,102,99.4,102]]);
+  const [b]=await chartZoneBoxes(bBars,{showStatus:false});
+  assert.ok(b,'a B zone is drawn');
+  assert.match(b.text,/ · D · B$/);
+  assert.equal((await chartZoneBoxes(bBars,{boxText:'ไม่แสดง',focusVisual:false,showStatus:false})).length,1,'hiding text or colour must not remove a B zone');
+  // Same zone after the first visit: freshness drops 30 -> 12, score 44 -> hidden.
+  const visited=mk([...warm,...base,[100.4,102,99.4,102],[101.4,101.9,99.8,101.2]]);
+  assert.equal((await chartZoneBoxes(visited,{showStatus:false})).length,0,'a demoted zone must not fill the quota');
+  // Weaker departure: 10+5+5+30 = 50, hidden from the start.
+  const cBars=mk([...warm,...base,[99.8,102,99.4,101.4]]);
+  assert.equal((await chartZoneBoxes(cBars,{showStatus:false})).length,0,'a below-B zone is not drawn');
+});
+
+test('Focus labels every drawn box with its A/B evidence grade',async()=>{
+  const boxes=await chartZoneBoxes(focus15mBars(Date.parse('2025-03-31T09:15:00Z')/1000),focus15mInputs,900,undefined,'eightcap');
+  assert.ok(boxes.length>0);
+  assert.ok(boxes.every(box=>/ · (?:S|D|SB|SS)(?: \+[SD])? · [AB]$/.test(box.text)),boxes.map(box=>box.text).join(' | '));
 });
 
 const focus15mCandle=900;
@@ -426,14 +450,14 @@ test('Focus turns only a STRUCT zone with same-side S/D and extra evidence gold'
  const bars=focus15mBars(asOf);
  const boxes=await chartZoneBoxes(bars,focus15mInputs,900,undefined,'eightcap');
  assert.equal(boxes.length,8);
- assert.deepEqual(goldBoxes(boxes).map(box=>box.text),['15m+30m · SB +D']);
+ assert.deepEqual(goldBoxes(boxes).map(box=>box.text),['15m+30m · SB +D · A']);
  const [gold]=goldBoxes(boxes);
  assert.deepEqual([gold.top,gold.bottom],[3056.28,3054.64]);
- const demand=boxes.find(box=>box.text==='15m+30m · D');
+ const demand=boxes.find(box=>box.text==='15m+30m · D · A');
  assert.deepEqual([demand.top,demand.bottom],[3062.84,3060.7]);
  assert.ok(demand.bgcolor.startsWith('#22B8A9'));
  // Merged across 15m+30m but touching no S/D band: still a plain STRUCT fill.
- const merged=boxes.find(box=>box.text==='15m+30m · SB');
+ const merged=boxes.find(box=>box.text==='15m+30m · SB · A');
  assert.deepEqual([merged.top,merged.bottom],[3028.63,3027.6]);
  assert.ok(merged.bgcolor.startsWith('#60A5FA'));
  // Hiding the labels must not change which zone is gold.
@@ -441,13 +465,14 @@ test('Focus turns only a STRUCT zone with same-side S/D and extra evidence gold'
  assert.deepEqual(goldBoxes(hidden).map(box=>[box.top,box.bottom]),[[3056.28,3054.64]]);
 });
 
-test('Focus gold stays one per side on a frame with both a buy and a sell key zone',async()=>{
+test('Focus keeps at most one gold zone per side; a B buy stays its kind colour',async()=>{
  const asOf=Date.parse('2025-06-16T17:15:00Z')/1000;
  const boxes=await chartZoneBoxes(focus15mBars(asOf),focus15mInputs,900,undefined,'eightcap');
- assert.deepEqual(goldBoxes(boxes).map(box=>box.text).sort(),['15m+30m+1H · SS +S','15m+30m · SB +D'].sort());
- assert.equal(goldBoxes(boxes).filter(box=>/ · SB/.test(box.text)).length,1);
+ assert.deepEqual(goldBoxes(boxes).map(box=>box.text).sort(),['15m+30m · SS +S · B'].sort());
+ assert.equal(goldBoxes(boxes).filter(box=>/ · SB/.test(box.text)).length,0);
+ assert.ok(boxes.some(box=>box.text==='15m · SB +D · B'));
  assert.equal(goldBoxes(boxes).filter(box=>/ · SS/.test(box.text)).length,1);
- assert.ok(goldBoxes(boxes).every(box=>/ \+[SD]$/.test(box.text)),'gold carries the same-side S/D suffix');
+ assert.ok(goldBoxes(boxes).every(box=>/ \+[SD] · [AB]$/.test(box.text)),'gold carries the same-side S/D suffix and grade');
 });
 
 test('Focus keeps only the top-ranked gold zone on each side when two qualify',async()=>{
@@ -457,9 +482,9 @@ test('Focus keeps only the top-ranked gold zone on each side when two qualify',a
  const boxes=await chartZoneBoxes(focus15mBars(asOf),focus15mInputs,900,undefined,'eightcap');
  const structs=boxes.filter(box=>/ · S[BS]/.test(box.text));
  assert.equal(structs.length,2);
- assert.ok(structs.every(box=>/ \+D$/.test(box.text)),'both buys line up with Demand');
- assert.deepEqual(goldBoxes(boxes).map(box=>box.text),['15m · SB +D']);
- const runnerUp=structs.find(box=>box.text==='15m+30m · SB +D');
+ assert.ok(structs.every(box=>/ \+D · [AB]$/.test(box.text)),'both buys line up with Demand');
+ assert.deepEqual(goldBoxes(boxes).map(box=>box.text),['15m · SB +D · A']);
+ const runnerUp=structs.find(box=>box.text==='15m+30m · SB +D · A');
  assert.deepEqual([runnerUp.top,runnerUp.bottom],[3386.36,3382.53]);
  assert.ok(runnerUp.bgcolor.startsWith('#60A5FA'));
 });
@@ -483,14 +508,16 @@ test('Focus STRUCT zones follow the confirmed source swing, its origin and the s
    const [zone]=await boxes(departure,'สวิงหลัก + FVG');
    assert.ok(zone);
    assert.deepEqual([zone.left,zone.top,zone.bottom],[(1700000100+36*300)*1000,buy?104.45:220-103.7,buy?103.7:220-104.45]);
-   assert.equal(zone.text,`5m · ${buy?'SB':'SS'} · Fresh`);
+   assert.equal(zone.text,`5m · ${buy?'SB':'SS'} · B · Fresh`);
    assert.match((await boxes([...departure,...visits.slice(0,2)]))[0]?.text??'',/Tested$/);
    assert.match((await boxes([...departure,...visits.slice(0,3)]))[0]?.text??'',/Defended$/);
    assert.equal((await boxes([...departure,...visits])).length,0);
    assert.equal((await boxes(noGap,'สวิงหลัก')).length,1);
    assert.equal((await boxes(noGap,'สวิงหลัก + FVG')).length,0,'a close through the swing alone is insufficient for this filter');
+   // The close stays inside the ATR break buffer, but the touch demotes this B
+   // zone below the display cut, so it is hidden here without being retired as broken.
    const changedSwing=[...departure,[107.2,107.3,103.62,103.65]];
-   assert.equal((await boxes(changedSwing)).length,1,'zone remains inside its ATR break tolerance');
+   assert.equal((await boxes(changedSwing)).length,0,'a touched B zone is hidden by grade');
    assert.equal((await boxes(changedSwing,'สวิงหลัก')).length,0,'the original protected swing has reversed');
  }
 });

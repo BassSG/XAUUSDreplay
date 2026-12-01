@@ -1,6 +1,6 @@
 //@version=6
-// EBW Focus · All-Indy-1.4.20 → All-Indy-1.4.33 Basic
-indicator("All Indy 1.4.33 · Basic · EBW Focus", "ALL INDY · EBW", overlay=false, calc_bars_count=3000, max_boxes_count=12, max_lines_count=2, max_labels_count=2, dynamic_requests=true)
+// EBW Focus · All-Indy-1.4.20 → All-Indy-1.4.34 Basic
+indicator("All Indy 1.4.34 · Basic · EBW Focus", "ALL INDY · EBW", overlay=false, calc_bars_count=3000, max_boxes_count=12, max_lines_count=2, max_labels_count=2, dynamic_requests=true)
 
 const string G_ZONES = "01 · กล่อง S/D และ STRUCT"
 const string G_SOURCES = "02 · ไทม์เฟรมต้นทาง"
@@ -9,7 +9,7 @@ const string G_OSC = "04 · Stochastic และ RSI"
 const string G_RULES = "05 · อายุโซนและตัวกรอง"
 
 // Preserve the order of the original EBW Focus inputs for saved layouts.
-string boxText = input.string("ตัวย่อ", "ข้อความบนกล่อง", options=["ไม่แสดง", "ตัวย่อ", "เต็ม"], group=G_STYLE, tooltip="D = Demand, S = Supply, SB = STRUCT BUY, SS = STRUCT SELL")
+string boxText = input.string("ตัวย่อ", "ข้อความบนกล่อง", options=["ไม่แสดง", "ตัวย่อ", "เต็ม"], group=G_STYLE, tooltip="D = Demand, S = Supply, SB = STRUCT BUY, SS = STRUCT SELL · A/B = ระดับหลักฐาน ไม่ใช่โอกาสชนะ")
 bool showSD = input.bool(true, "แสดง Supply / Demand", group=G_ZONES)
 bool showStruct = input.bool(true, "แสดง STRUCT Buy / Sell", group=G_ZONES)
 bool showParent = input.bool(true, "เพิ่ม TF อ้างอิง", group=G_SOURCES, tooltip="ใช้ TF ถัดไปหากไม่ได้เลือก TF อ้างอิงเอง การสแกน TF อื่นยังตั้งได้แยกกัน")
@@ -75,9 +75,11 @@ type Zone
     int born
     int side
     float buffer
-    float strength
     int tests = 0
     bool touching = false
+    float bodyShare = 0.0
+    float departureRatio = 0.0
+    float widthAtr = 0.0
 
 f_stepZones(array<Zone> zones, simple int lag) =>
     float atr = ta.atr(14)
@@ -121,8 +123,8 @@ f_stepZones(array<Zone> zones, simple int lag) =>
             origin := time[back]
         float departure = body > 0 ? srcClose - hi : lo - srcClose
         if count > 0 and count <= sdBaseLimit and hi > lo and departure > 0
-            float strength = math.min(3.0, departure / (hi - lo)) + bodyShare
-            zones.push(Zone.new(lo, hi, origin, bar_index, body > 0 ? 1 : -1, priorAtr * 0.12, strength))
+            zones.push(Zone.new(lo, hi, origin, bar_index, body > 0 ? 1 : -1, priorAtr * 0.12,
+              bodyShare=bodyShare, departureRatio=departure / (hi - lo), widthAtr=(hi - lo) / priorAtr))
             if zones.size() > 16
                 zones.shift()
     true
@@ -157,13 +159,14 @@ type VisibleBand
     int minSourceTicks
     string names = ""
     string members = ""
+    string grade = ""
 
 var array<VisibleBand> candidates = array.new<VisibleBand>()
 
-f_offer(float lo, float hi, int origin, int right, int kind, string tf, bool tested, bool defended, int emphasis, float priority) =>
+f_offer(float lo, float hi, int origin, int right, int kind, string tf, bool tested, bool defended, int emphasis, float priority, string grade = "") =>
     if not na(origin) and hi > lo
         int ticks = math.max(1, math.round((hi - lo) / syminfo.mintick))
-        candidates.push(VisibleBand.new(lo, hi, origin, right, kind, tf, tested, defended, emphasis, priority, ticks))
+        candidates.push(VisibleBand.new(lo, hi, origin, right, kind, tf, tested, defended, emphasis, priority, ticks, grade=grade))
     true
 
 f_shared(float aLo, float aHi, float bLo, float bHi) =>
@@ -608,6 +611,20 @@ f_book_focusScore(nz_Zone zone, int parentTrend) =>
     score += zone.tests == 0 ? 10.0 : zone.defended ? 4.0 : 0.0
     score
 
+// S/D evidence score, NOT a win probability. Maximum = 100 points.
+// Departure out of the base 40; departure body 15; compact base vs ATR 15;
+// Fresh 30 (one visit 12, more visits 0).
+f_sdScore(Zone zone) =>
+    float departurePts = zone.departureRatio >= 1.5 ? 40.0 : zone.departureRatio >= 1.0 ? 32.0 : zone.departureRatio >= 0.7 ? 22.0 : 10.0
+    float bodyPts = zone.bodyShare >= 0.8 ? 15.0 : zone.bodyShare >= 0.65 ? 10.0 : 5.0
+    float basePts = zone.widthAtr <= 0.45 ? 15.0 : zone.widthAtr <= 0.70 ? 10.0 : 5.0
+    float freshPts = zone.tests == 0 ? 30.0 : zone.tests == 1 ? 12.0 : 0.0
+    departurePts + bodyPts + basePts + freshPts
+
+// A/B are evidence tiers. A zone below B is not offered at all, before merge and quota.
+f_grade(float score) =>
+    score >= 75 ? "A" : score >= 60 ? "B" : ""
+
 
 // Separate source state from the chart's display quota.
 type ScanMap
@@ -641,9 +658,13 @@ f_parentData() =>
 f_offerSD(array<Zone> records, string tf, int rightT, float reference, float atr) =>
     if not na(records)
         for zone in records
-            float gap = math.max(0, math.max(zone.lo - reference, reference - zone.hi))
-            float rank = zone.strength - gap / math.max(atr, syminfo.mintick) - zone.tests * 1.5
-            f_offer(zone.lo, zone.hi, zone.origin, rightT, zone.side, tf, zone.tests > 0, false, 1, rank)
+            float score = f_sdScore(zone)
+            string grade = f_grade(score)
+            if grade != ""
+                float gap = math.max(0, math.max(zone.lo - reference, reference - zone.hi))
+                // Gap only orders the display; it never contributes to the grade.
+                float rank = score - gap / math.max(atr, syminfo.mintick) - zone.tests * 1.5
+                f_offer(zone.lo, zone.hi, zone.origin, rightT, zone.side, tf, zone.tests > 0, false, grade == "A" ? 2 : 1, rank, grade)
     true
 
 f_offerStruct(array<nz_Zone> records, int epoch, int rightT, float reference) =>
@@ -651,11 +672,12 @@ f_offerStruct(array<nz_Zone> records, int epoch, int rightT, float reference) =>
         for zone in records
             int trend = f_nz_parentTrend(zone, epoch)
             if f_book_eligible(zone, trend)
-                float gap = math.max(0, math.max(zone.lo - reference, reference - zone.hi))
                 float evidence = f_book_focusScore(zone, trend)
-                float rank = evidence - math.min(25, gap / math.max(nz(zone.sourceAtr, 0), syminfo.mintick))
-                int emphasis = not focusVisual ? 1 : evidence >= 75 ? 2 : evidence >= 60 ? 1 : 0
-                f_offer(zone.lo, zone.hi, zone.origin, rightT, 2 * zone.side, zone.tf, zone.tests > 0, zone.defended, emphasis, rank)
+                string grade = f_grade(evidence)
+                if grade != ""
+                    float gap = math.max(0, math.max(zone.lo - reference, reference - zone.hi))
+                    float rank = evidence - math.min(25, gap / math.max(nz(zone.sourceAtr, 0), syminfo.mintick))
+                    f_offer(zone.lo, zone.hi, zone.origin, rightT, 2 * zone.side, zone.tf, zone.tests > 0, zone.defended, grade == "A" ? 2 : 1, rank, grade)
     true
 
 float chartATR = ta.atr(14)
@@ -739,6 +761,8 @@ if drawNow
             match.defended := match.defended and item.defended
             match.priority := math.max(match.priority, item.priority)
             match.emphasis := math.max(match.emphasis, item.emphasis)
+            // Merging keeps the best grade already earned, never upgrades it.
+            match.grade := item.grade == "A" ? "A" : match.grade == "" ? item.grade : match.grade
         match.names := match.names == "" ? name : match.names + "+" + name
         match.members += token
 
@@ -780,6 +804,7 @@ if drawNow
                 caption := g.names + " · " + kindName
                 if structure and sameSideSD
                     caption += g.kind == 2 ? " +D" : " +S"
+                caption += " · " + g.grade
                 if showStatus
                     caption += g.defended ? " · Defended" : g.tested ? " · Tested" : " · Fresh"
             color tint = g.kind == 2 ? structBuyColor : g.kind == -2 ? structSellColor : g.kind == 1 ? demandColor : supplyColor
