@@ -77,6 +77,7 @@
 .chart-analysis-bias[data-bias="long"] { background: #16382f; color: #69ddbe; }
 .chart-analysis-bias[data-bias="short"] { background: #3c232c; color: #ffa9b0; }
 .chart-analysis-plan { display: grid; gap: 10px; margin: 0; line-height: 1.55; }
+.chart-analysis-blocked-wait { margin: 0; color: #c9b27a; line-height: 1.55; }
 .chart-analysis-plan dt { font-weight: 650; }
 .chart-analysis-plan dd { margin: 1px 0 0; color: #bac8da; }
 

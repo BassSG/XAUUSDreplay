@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {analyzeChart, analysisPrompt} from '../server/chart-analysis.ts';
 import {handleChartAnalysis} from '../server/chart-analysis-worker.ts';
-import {captureChartAnalysis, analysisSteps, analysisPathText, chartAnalysisSchema, resolveChartAnalysisMarks, resolveChartAnalysisPath, reviewAnalysisPlan} from '../src/lib/chart-analysis.ts';
+import {captureChartAnalysis, analysisSteps, analysisPathText, chartAnalysisSchema, analysisPlanSchema, resolveChartAnalysisMarks, resolveChartAnalysisPath, reviewAnalysisPlan} from '../src/lib/chart-analysis.ts';
 
 const chart = {
   mode: 'replay', timeframeSeconds: 900, asOf: 1743412500,
@@ -466,17 +466,53 @@ test('the screenshot plan becomes WAIT instead of a Long path with a Short branc
   assert.equal(answer.trigger, undefined);
   assert.equal(answer.triggerSide, undefined);
   assert.equal(answer.onConfirm, undefined);
+  assert.equal(answer.onFail, undefined);
+  assert.equal(answer.action, undefined);
+  assert.equal(answer.insufficient, undefined);
+  assert.equal(answer.direction, undefined);
   assert.equal(answer.scenario, undefined);
   assert.match(answer.blocked, /สองฝั่ง/);
   assert.deepEqual(answer.markerRefs, {}, 'duplicate watch, stale confirmation and forming-bar invalidation are gone');
-  assert.ok(answer.notes.some(note => note.includes('โซนเฝ้ารอ')));
-  assert.ok(answer.notes.some(note => note.includes('จุดยืนยัน')));
-  assert.ok(answer.notes.some(note => note.includes('จุดยกเลิก')));
+  assert.deepEqual(answer.ruleRefs, []);
+  assert.deepEqual(answer.rules, []);
+  assert.equal(answer.notes, undefined);
+  assert.equal(answer.watch, 'รอประเมินใหม่เมื่อแท่งปิด');
+  assert.equal(answer.confirmation, 'รอประเมินใหม่เมื่อแท่งปิด');
+  assert.equal(answer.invalidation, 'รอประเมินใหม่เมื่อแท่งปิด');
+  assert.match(answer.reason, /สองฝั่ง/);
+  assert.match(answer.reason, /รอประเมินใหม่เมื่อแท่งปิด/);
+  const serialized = JSON.stringify(answer);
+  for (const stale of ['3611.92', '3621.80', '3703.33', '3717.48', 'Supply 1H', 'Long', 'Short',
+    '3,670.09', '3655.44', '3651.85']) {
+    assert.equal(serialized.includes(stale), false, 'stopped plan leaked ' + stale);
+  }
+  assert.equal(analysisPlanSchema.safeParse(answer).success, true, 'the older schema can still read the response');
   const steps = analysisSteps(answer, [], 2);
   assert.equal(steps.direction, 'none');
   assert.equal(steps.pass, '');
   assert.equal(steps.pathText, '');
   assert.match(steps.wait, /สองฝั่ง/);
+});
+
+test('a normal WAIT with complete evidence keeps its reason, step 4 and markers', async () => {
+  const captured = captureChartAnalysis(goldContext, goldBars, [], goldFrame);
+  const plan = {
+    bias: 'wait', reason: 'แท่ง H1 ปิดล่าสุด 18:00–19:00 ยังไม่ผ่าน 3,670.09',
+    watch: 'โซน 3,651.85–3,670.09 ของแท่งที่ปิดแล้ว', confirmation: 'รอ H1 ปิดเหนือ 3,670.09',
+    invalidation: 'หลุด 3,651.85', onFail: 'หลุด 3,651.85 ให้ยกเลิกแผนและรอใหม่',
+    markerRefs: {watch: 'b24.range', confirmation: 'b24.high', invalidation: 'b24.low'},
+  };
+  const answer = await analyzeChart(captured, 'test-key', 'free', async () => Response.json({
+    choices: [{message: {content: JSON.stringify(plan)}}],
+  }));
+  assert.equal(answer.blocked, undefined);
+  assert.equal(answer.reason, plan.reason);
+  assert.equal(answer.onFail, plan.onFail);
+  assert.equal(answer.watch, plan.watch);
+  assert.deepEqual(answer.markerRefs, plan.markerRefs);
+  const steps = analysisSteps(answer, resolveChartAnalysisMarks(captured, answer.markerRefs), 2);
+  assert.equal(steps.wait, 'รอ H1 ปิดเหนือ 3,670.09');
+  assert.equal(steps.fail, plan.onFail);
 });
 
 test('verified long, short and WAIT plans keep one source for text and line', () => {

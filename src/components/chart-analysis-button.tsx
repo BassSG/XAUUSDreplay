@@ -82,7 +82,8 @@ export default function ChartAnalysisButton({capture, disabled, beforeRun, onBeg
         const review = reviewAnalysisPlan(chart, result.data);
         const verified: ChartAnalysisResult = {...result.data, ...review.plan,
           blocked: review.blocked ?? result.data.blocked,
-          notes: review.notes.length ? review.notes : result.data.notes};
+          notes: review.notes.length ? review.notes : result.data.notes,
+          rules: review.blocked ? [] : result.data.rules};
         setAnswer(verified);
         const marks = resolveChartAnalysisMarks(chart, verified.markerRefs);
         const path = resolveChartAnalysisPath(chart, verified);
@@ -149,19 +150,23 @@ export default function ChartAnalysisButton({capture, disabled, beforeRun, onBeg
         return <section aria-live="polite">
           <p className="chart-analysis-model">{answer.provider === 'free' ? 'DeepSeek V4.1 Flash Free' : 'DeepSeek V4.1 Flash · Go'}</p>
           <strong className="chart-analysis-bias" data-bias={answer.bias}>Bias · {biasNames[answer.bias]}</strong>
-          {answer.blocked && <p className="negative" role="status">หยุดแผน: {answer.blocked}</p>}
-          <dl className="chart-analysis-plan">
-            <div><dt>1 · ตอนนี้</dt><dd>{steps.now}</dd></div>
-            <div><dt>2 · รอให้เกิด</dt><dd>{steps.wait}</dd></div>
-            <div><dt>3 · ถ้าผ่านแล้ว</dt><dd>{steps.pathText || steps.pass || 'รอประเมินใหม่หลังแท่งปิด'}</dd></div>
-            <div><dt>4 · ถ้าไม่ผ่าน</dt><dd>{steps.fail || 'ยังไม่มีจุดยกเลิกที่ตรวจได้'}</dd></div>
-            <div><dt>เหตุผล</dt><dd>{answer.reason}</dd></div>
-          </dl>
-          {answer.notes?.map(note => <p key={note} className="muted">{note}</p>)}
-          {steps.insufficient && <p className="negative">ข้อมูลไม่พอ: {steps.insufficient}</p>}
-          {steps.legacy && <p className="muted">ผลรูปแบบเดิม ไม่มีขั้นตอนหลังยืนยันแยกมาให้</p>}
-          {answer.rules?.length ? <p className="muted">หลักที่ใช้: {answer.rules.map(rule =>
-            rule.id + ' · ' + rule.source + ' p.' + rule.page).join(' | ')}</p> : null}
+          {answer.blocked ? <>
+            <p className="negative" role="status">หยุดแผน: {answer.blocked}</p>
+            <p className="chart-analysis-blocked-wait">รอประเมินใหม่เมื่อแท่งปิด</p>
+          </> : <>
+            <dl className="chart-analysis-plan">
+              <div><dt>1 · ตอนนี้</dt><dd>{steps.now}</dd></div>
+              <div><dt>2 · รอให้เกิด</dt><dd>{steps.wait}</dd></div>
+              <div><dt>3 · ถ้าผ่านแล้ว</dt><dd>{steps.pathText || steps.pass || 'รอประเมินใหม่หลังแท่งปิด'}</dd></div>
+              <div><dt>4 · ถ้าไม่ผ่าน</dt><dd>{steps.fail || 'ยังไม่มีจุดยกเลิกที่ตรวจได้'}</dd></div>
+              <div><dt>เหตุผล</dt><dd>{answer.reason}</dd></div>
+            </dl>
+            {answer.notes?.map(note => <p key={note} className="muted">{note}</p>)}
+            {steps.insufficient && <p className="negative">ข้อมูลไม่พอ: {steps.insufficient}</p>}
+            {steps.legacy && <p className="muted">ผลรูปแบบเดิม ไม่มีขั้นตอนหลังยืนยันแยกมาให้</p>}
+            {answer.rules?.length ? <p className="muted">หลักที่ใช้: {answer.rules.map(rule =>
+              rule.id + ' · ' + rule.source + ' p.' + rule.page).join(' | ')}</p> : null}
+          </>}
         </section>;
       })()}
     </dialog>

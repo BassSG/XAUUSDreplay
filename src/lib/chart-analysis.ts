@@ -373,14 +373,27 @@ export function reviewAnalysisPlan(chart: ChartAnalysis, input: AnalysisPlan): A
   }
 
   if (blocked) {
+    // A stopped plan must not leak any actionable branch, level or reason.
+    // The older schema still requires these text fields, so every one is
+    // replaced with the same short WAIT instead of an old plan sentence.
+    const wait = 'รอประเมินใหม่เมื่อแท่งปิด';
     plan.bias = 'wait';
+    plan.reason = blocked + ' จึง' + wait;
+    plan.watch = wait;
+    plan.confirmation = wait;
+    plan.invalidation = wait;
     plan.direction = undefined;
-    if (sides.size > 1) plan.action = undefined;
+    plan.action = undefined;
     plan.trigger = undefined;
     plan.triggerSide = undefined;
     plan.triggerTimeframe = undefined;
     plan.onConfirm = undefined;
+    plan.onFail = undefined;
+    plan.insufficient = undefined;
+    plan.ruleRefs = undefined;
+    plan.markerRefs = {};
     plan.scenario = undefined;
+    notes.length = 0;
   }
   if (plan.scenario && !resolveChartAnalysisPath(chart, plan).length) {
     plan.scenario = undefined;
