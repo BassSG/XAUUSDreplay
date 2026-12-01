@@ -7,6 +7,44 @@
   padding: 0;
 }
 
+.chart-analysis-trigger {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  inline-size: 36px;
+  block-size: 36px;
+}
+.chart-analysis-trigger .chart-analysis-icon { inline-size: 100%; block-size: 100%; }
+.chart-analysis-spinner { animation: chart-analysis-spin .9s linear infinite; }
+@keyframes chart-analysis-spin { to { transform: rotate(360deg); } }
+.chart-analysis-loading, .chart-analysis-load-error {
+  position: absolute;
+  z-index: 9;
+  top: calc(100% + 5px);
+  right: 0;
+  padding: 3px 7px;
+  border: 1px solid #8d7447;
+  border-radius: 5px;
+  color: #f3d082;
+  background: #151d28f2;
+  font-size: 11px;
+  line-height: 1.35;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.chart-analysis-load-error {
+  width: max-content;
+  max-width: min(260px, 70vw);
+  color: #ffa8af;
+  border-color: #975e66;
+  background: #2a151a;
+  white-space: normal;
+  text-align: right;
+}
+@media (prefers-reduced-motion: reduce) {
+  .chart-analysis-spinner { animation: none; }
+}
+
 .live-header-shortcuts .chart-analysis-icon { color: var(--live-gold); }
 
 .chart-analysis-dialog {

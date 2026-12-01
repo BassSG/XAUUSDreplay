@@ -1,5 +1,5 @@
 import {useEffect, useRef, useState} from 'react';
-import {Sparkles, X} from 'lucide-react';
+import {Loader2, Sparkles, X} from 'lucide-react';
 import type {ChartAnalysisLayerContent} from './chart-analysis-layer';
 import {chartAnalysisResultSchema, analysisSteps, resolveChartAnalysisMarks, type ChartAnalysis, type ChartAnalysisResult} from '../lib/chart-analysis';
 import './chart-analysis.css';
@@ -54,7 +54,8 @@ export default function ChartAnalysisButton({capture, disabled, beforeRun, onBeg
         const steps = analysisSteps(result.data, marks, chart.pricePrecision ?? 2);
         onPublish({bias: result.data.bias, asOf: chart.asOf, marks, steps,
           openDetails: () => dialog.current?.showModal()});
-        if (marks.length) dialog.current?.close();
+        // The chart stays open after loading; the plan label/summary is the way
+        // back into the details instead of an automatic dialog.
       }
     } catch {
       if (!controller.signal.aborted) setError('ติดต่อบริการวิเคราะห์ไม่ได้ กรุณาลองใหม่');
@@ -66,23 +67,29 @@ export default function ChartAnalysisButton({capture, disabled, beforeRun, onBeg
   }
 
   function open() {
-    if (running.current) return;
+    if (running.current || loading) return;
     beforeRun?.();
     const chart = capture();
-    if (chart) onBegin();
-    setSnapshot(chart ?? undefined);
+    if (!chart) { setError('ข้อมูลกราฟยังไม่พร้อม กรุณาลองใหม่'); return; }
+    onBegin();
+    setSnapshot(chart);
     setAnswer(undefined);
     setError('');
-    dialog.current?.showModal();
-    if (!chart) { setError('ข้อมูลกราฟยังไม่พร้อม กรุณาลองใหม่'); return; }
     void request(chart);
   }
 
   if (!local && !production) return null;
 
   return <>
-    <button type="button" className="chart-analysis-icon" aria-label="วิเคราะห์กราฟ" title="วิเคราะห์กราฟ"
-      aria-haspopup="dialog" disabled={disabled || loading} onClick={open}><Sparkles size={18} aria-hidden="true"/></button>
+    <span className="chart-analysis-trigger" data-loading={loading || undefined}>
+      <button type="button" className="chart-analysis-icon" aria-label={loading ? 'กำลังวิเคราะห์กราฟ' : 'วิเคราะห์กราฟ'}
+        aria-busy={loading} title={loading ? 'กำลังวิเคราะห์' : 'วิเคราะห์กราฟ'}
+        disabled={disabled || loading} onClick={open}>
+        {loading ? <Loader2 className="chart-analysis-spinner" size={18} aria-hidden="true"/> : <Sparkles size={18} aria-hidden="true"/>}
+      </button>
+      {loading && <span className="chart-analysis-loading" role="status" aria-live="polite">กำลังวิเคราะห์</span>}
+      {error && !loading && <span className="chart-analysis-load-error" role="alert">{error}</span>}
+    </span>
     <dialog ref={dialog} className="modal chart-analysis-dialog" aria-label="วิเคราะห์กราฟ" aria-modal="true">
       <header className="modal-head">
         <h2>วิเคราะห์กราฟ</h2>
