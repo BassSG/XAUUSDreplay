@@ -119,6 +119,23 @@ test('touch on the right price axis scales only that pane and stops autoScale', 
   unbind();
 });
 
+test('axis jitter under five pixels does not change range or autoScale', () => {
+  const {host, chart, ranges, auto, calls} = harness();
+  bindPriceAxisTouch(host, chart);
+  host.emit('touchstart', touchEvent([touch(1, 360, 300)]));
+  const jitter = touchEvent([touch(1, 360, 297)]);
+  host.emit('touchmove', jitter);
+  assert.equal(jitter.prevented, 1);
+  assert.equal(calls.length, 0);
+  assert.equal(auto.get(0), true);
+  assert.deepEqual(ranges.get(0), range);
+
+  host.emit('touchmove', touchEvent([touch(1, 360, 292)]));
+  assert.equal(calls.filter(call => call[0] === 'range').length, 1);
+  assert.equal(auto.get(0), false);
+  host.emit('touchend', touchEvent([]));
+});
+
 test('touch in the plot, on the time axis, or off-axis is left to the chart', () => {
   const {host, chart, calls} = harness();
   bindPriceAxisTouch(host, chart);

@@ -56,7 +56,7 @@ type AxisHit = {
 // Touches outside that strip are left to the chart, so pan, pinch and the time
 // axis keep their native behavior; mouse events are untouched.
 export function bindPriceAxisTouch(host: HTMLElement, chart: PriceAxisChart) {
-  let gesture: {identifier: number; startY: number; range: PriceRange; hit: AxisHit} | null = null;
+  let gesture: {identifier: number; startY: number; range: PriceRange; hit: AxisHit; moved: boolean} | null = null;
 
   const hitAt = (clientX: number, clientY: number): AxisHit | null => {
     for (const pane of chart.panes()) {
@@ -81,7 +81,7 @@ export function bindPriceAxisTouch(host: HTMLElement, chart: PriceAxisChart) {
     if (!hit || !(hit.height > 0)) return;
     const range = hit.scale.getVisibleRange();
     if (!range || !(range.to > range.from)) return;
-    gesture = {identifier: touch.identifier, startY: touch.clientY - hit.top, range, hit};
+    gesture = {identifier: touch.identifier, startY: touch.clientY - hit.top, range, hit, moved: false};
     event.preventDefault();
     event.stopPropagation();
   };
@@ -95,6 +95,16 @@ export function bindPriceAxisTouch(host: HTMLElement, chart: PriceAxisChart) {
     const touch = Array.from(event.touches).find(item => item.identifier === gesture!.identifier)
       ?? event.touches[0];
     const y = touch.clientY - gesture.hit.top;
+    if (!gesture.moved) {
+      // Match the desktop mouse gesture: a tap or a few pixels of jitter must
+      // not switch the scale off autoScale.
+      if (Math.abs(y - gesture.startY) < 5) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
+      gesture.moved = true;
+    }
     gesture.hit.scale.setVisibleRange(
       scalePriceRange(gesture.range, gesture.startY, y, gesture.hit.height));
     event.preventDefault();
