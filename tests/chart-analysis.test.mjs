@@ -3,6 +3,7 @@ import http from 'node:http';
 import {test} from 'node:test';
 import {analyzeChart, analysisPrompt} from '../server/chart-analysis.ts';
 import {handleChartAnalysis} from '../server/chart-analysis-worker.ts';
+import {replayAnalysisContext} from '../src/lib/chart-analysis-context.ts';
 import {captureChartAnalysis, analysisSteps, analysisPathText, chartAnalysisSchema, analysisPlanSchema, CHART_ANALYSIS_TIMEOUTS, resolveChartAnalysisMarks, resolveChartAnalysisPath, resolveAnalysisPath, resolveConditionalPath, reviewAnalysisPlan} from '../src/lib/chart-analysis.ts';
 import {buildMiniDiagram, analysisPathPresentation, placeMiniDiagram, buildAnalysisGuidance, estimateTextWidth, fitGuidanceText, splitGuidanceText} from '../src/lib/chart-analysis-diagram.ts';
 
@@ -1193,4 +1194,74 @@ test('the new Worker still accepts an old client request and old results draw no
   assert.equal(answer.blocked, undefined);
   assert.deepEqual(resolveChartAnalysisMarks(legacy, answer.markerRefs), []);
   assert.deepEqual(resolveChartAnalysisPath(legacy, answer), []);
+});
+
+test('the Magic Button sends closed higher-timeframe evidence through the Worker to the model', async () => {
+  const asOf = Date.parse('2026-12-02T13:15:00Z') / 1000;
+  const bar = (iso, high) => ({time: Date.parse(iso) / 1000, open: 3500, high, low: 3490, close: 3510, volume: 42});
+  const h4 = [
+    bar('2026-12-01T20:00:00Z', 3540), bar('2026-12-02T00:00:00Z', 3550),
+    bar('2026-12-02T04:00:00Z', 3570), bar('2026-12-02T08:00:00Z', 3590),
+    bar('2026-12-02T12:00:00Z', 3999),
+  ];
+  const focus = [bar('2026-12-02T13:00:00Z', 3520)];
+  const snapshot = captureChartAnalysis({mode: 'replay', calendar: 'utc', timeframeSeconds: 900, asOf},
+    focus, [], {drawings: [], tables: [], studies: [], current: true},
+    [{timeframeSeconds: 14400, bars: h4}]);
+  assert.deepEqual(snapshot.contextFrames?.map(frame => frame.timeframeSeconds), [14400]);
+
+  const request = new Request('https://worker.example/api/chart-analysis', {
+    method: 'POST', headers: {Origin: 'https://basssg.github.io', 'Content-Type': 'application/json'},
+    body: JSON.stringify(snapshot),
+  });
+  const env = {XAU_CHART_ANALYSIS_KEY: 'fixture-key', ANALYSIS_PRIMARY: 'go',
+    ANALYSIS_LIMIT: {limit: async () => ({success: true})}};
+  let calls = 0;
+  const response = await handleChartAnalysis(request, env, async (_url, init) => {
+    calls++;
+    const {messages} = JSON.parse(init.body);
+    const evidence = JSON.parse(messages[1].content);
+    assert.deepEqual(evidence.contextFrames.map(frame => frame.bars.map(item => item.high)), [[3540, 3550, 3570, 3590]]);
+    assert.equal(evidence.bars[0].ref, 'b1');
+    assert.equal(evidence.contextFrames[0].bars[0].ref, undefined);
+    assert.deepEqual(evidence.missingContextTimeframes, ['1D', '1H']);
+    assert.match(messages[0].content, /ภาพกว้าง/);
+    return result();
+  });
+  assert.equal(response.status, 200);
+  assert.equal(calls, 1);
+});
+
+
+test('Replay context excludes incomplete buckets, gaps, and rows after the Replay clock', () => {
+  const start = Date.parse('2026-12-02T08:00:00Z') / 1000;
+  const row = (i) => ({time: start + i * 900, open: 3500, high: i >= 24 ? 9999 : 3510 + i,
+    low: 3490, close: 3505, volume: 1});
+  const base = Array.from({length: 28}, (_, i) => row(i)).filter(bar => ![start, start + 9 * 900].includes(bar.time));
+  const asOf = start + 25 * 900;
+  const sources = replayAnalysisContext(base, 900, 900, asOf, 'utc');
+  const hourly = sources.find(frame => frame.timeframeSeconds === 3600).bars;
+  assert.deepEqual(hourly.map(bar => [bar.time, bar.high]),
+    [[start + 3600, 3517], [start + 10800, 3525], [start + 14400, 3529], [start + 18000, 3533]]);
+  assert.equal(sources.find(frame => frame.timeframeSeconds === 14400).bars.length, 0);
+  assert.equal(sources.find(frame => frame.timeframeSeconds === 86400).bars.length, 0);
+});
+
+test('Worker input rejects a forming, misplaced or duplicated context candle or a frame from the active TF', () => {
+  const asOf = Date.parse('2026-12-02T13:15:00Z') / 1000;
+  const bar = time => ({time, open: 3500, high: 3510, low: 3490, close: 3505});
+  const noon = Date.parse('2026-12-02T12:00:00Z') / 1000;
+  const active = {timeframeSeconds: 900, calendar: 'utc', asOf, mode: 'replay', bars: [bar(asOf - 900)], indicators: []};
+  const closed = [4, 3, 2, 1].map(hour => bar(noon - hour * 3600));
+  const frame = {timeframeSeconds: 3600, bars: closed};
+  assert.equal(chartAnalysisSchema.safeParse({...active, contextFrames: [frame]}).success, true);
+  for (const contextFrames of [
+    [{...frame, bars: [...closed, bar(noon + 3600)]}],
+    [{...frame, bars: [...closed, bar(noon + 60)]}],
+    [{...frame, bars: [...closed, closed.at(-1)]}],
+    [frame, frame],
+    [{...frame, timeframeSeconds: 900}],
+  ]) {
+    assert.equal(chartAnalysisSchema.safeParse({...active, contextFrames}).success, false);
+  }
 });

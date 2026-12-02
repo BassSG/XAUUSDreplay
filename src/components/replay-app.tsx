@@ -24,10 +24,11 @@ import {pineExamples} from '../lib/pine-examples';
 import {usePine} from '../lib/use-pine';
 import ChartAnalysisButton from './chart-analysis-button';
 import {useChartAnalysisLayer} from './chart-analysis-layer';
-import {captureChartAnalysis} from '../lib/chart-analysis';
-import {candleWindow} from '../lib/live-market';
+import {captureChartAnalysis, maxContextBars} from '../lib/chart-analysis';
+import {replayAnalysisContext} from '../lib/chart-analysis-context';
+import {candleWindow, periods} from '../lib/live-market';
 import {useDialog} from '../lib/use-dialog';
-import {bestDataset,loadBefore,loadWindow} from '../lib/history';
+import {bestDataset,historyCatalog,loadBefore,loadWindow} from '../lib/history';
 import {builtinIndicators,loadBuiltinIndicator,upgradeBundledIndicators} from '../lib/builtin-indicators';
 const tfOptions=[[60,'1m'],[300,'5m'],[900,'15m'],[3600,'1h'],[14400,'4h'],[86400,'1d']] as const;
 const number=(n:number,d=2)=>new Intl.NumberFormat('en-US',{minimumFractionDigits:d,maximumFractionDigits:d}).format(n===0?0:n);
@@ -178,14 +179,28 @@ export default function ReplayApp({onLive}: {onLive: () => void}){
   <header className="topbar"><a className="brand" href={import.meta.env.BASE_URL} aria-label="EBW · Gold Replay"><img className="brand-icon" src={import.meta.env.BASE_URL+'icons/ebw-mark.png'} alt="" width={66} height={18}/><span>Gold Replay</span></a><nav><button className="nav" onClick={()=>void openLive()} disabled={!!busy}><Activity size={17}/>Live</button><button className={view==='replay'?'nav active':'nav'} onClick={()=>{setView('replay');setMobileTrade(false)}}><ChartCandlestick size={17}/>Replay</button><button className={view==='journal'?'nav active':'nav'} onClick={()=>{setView('journal');setMobileTrade(false);setPlaying(false)}}><BookOpen size={17}/>Journal</button><button className="nav" onClick={()=>{setModal('data');setPlaying(false);void catalog().catch(e=>setError(e.message))}}><Database size={17}/>Data</button></nav><div className="top-actions">
       {view !== 'journal' && <ChartAnalysisButton key={analysisScope} onBegin={analysis.clear} onPublish={analysis.publish} disabled={!session || !visible.length || Boolean(busy)}
         beforeRun={() => setPlaying(false)}
+        loadContext={ds?.id.startsWith('eightcap-') ? async (tf, snapshot, signal) => {
+          const catalog = await historyCatalog();
+          if (!catalog.some(dataset => dataset.id === ds.id && dataset.calendar === 'eightcap')) return [];
+          const seconds = periods[tf];
+          const before = candleWindow(snapshot.asOf, seconds, snapshot.calendar).open;
+          const source = catalog.find(dataset => dataset.id.startsWith('eightcap-') &&
+            dataset.calendar === 'eightcap' && dataset.timeframe === seconds &&
+            dataset.start < before && dataset.end + seconds >= before);
+          signal.throwIfAborted();
+          return source ? loadBefore(source.id, before, maxContextBars) : [];
+        } : undefined}
         capture={() => {
           const last = revealedBase.at(-1);
           if (!last || !session) return null;
+          const calendar = ds?.calendar ?? 'utc';
+          const asOf = candleWindow(last.time, baseTf, calendar).close;
           return captureChartAnalysis({mode: 'replay', source: ds?.id.startsWith('eightcap-') ? 'Eightcap MT5' : 'Replay dataset',
             symbol: 'XAUUSD', label: 'XAU/USD', market: 'metal', currency: 'USD', pricePrecision: 2,
-            timeframeSeconds: session.timeframe, asOf: candleWindow(last.time, baseTf, ds?.calendar ?? 'utc').close},
+            timeframeSeconds: session.timeframe, calendar, asOf},
           visible, activeIndicators, {drawings: pineCompleted.drawings, tables: pineCompleted.tables,
-            studies: pineCompleted.studies, current: pineCompleted.key === pineRequestedKey});
+            studies: pineCompleted.studies, current: pineCompleted.key === pineRequestedKey},
+          replayAnalysisContext(revealedBase, baseTf, session.timeframe, asOf, calendar));
         }}/>}
     <span className={'save-state '+(saveError?'negative':'')}>{saved==='บันทึกแล้ว'?<CheckCircle2 size={14}/>:<Save size={14}/>} {saved||'บันทึกในเครื่อง'}</span><AppTools beforeAction={async()=>{setPlaying(false);await flush()}} makeBackup={()=>exportBackup(current.current?{...current.current,revision:revisions.current[current.current.id]??current.current.revision}:undefined)} onRestore={async()=>{await catalog();tell('นำเข้ารอบฝึกแล้ว เลือกรอบได้จากรายการด้านบน')}} onError={setError}/><button className="new-button" onClick={()=>{setModal('new');setPlaying(false);void catalog().catch(e=>setError(e.message))}}><Plus size={16}/>รอบใหม่</button></div></header>
   {error&&<div className="notice error" role="alert"><Info size={17}/><span>{error}</span>{saveConflict?<button onClick={()=>void recoverLatest()}>สำรองแล้วโหลดล่าสุด</button>:saveError&&<button onClick={()=>void flush().then(()=>setError('')).catch(()=>{})}>ลองบันทึกอีกครั้ง</button>}<button aria-label="ปิดข้อความ" className="icon-button" onClick={()=>setError('')}><X size={16}/></button></div>}

@@ -1,7 +1,8 @@
 import {useEffect, useRef, useState} from 'react';
 import {Loader2, Sparkles, X} from 'lucide-react';
 import type {ChartAnalysisLayerContent} from './chart-analysis-layer';
-import {chartAnalysisResultSchema, analysisSteps, resolveChartAnalysisMarks, resolveAnalysisPath, reviewAnalysisPlan, CHART_ANALYSIS_TIMEOUTS, type ChartAnalysis, type ChartAnalysisResult} from '../lib/chart-analysis';
+import {chartAnalysisResultSchema, analysisSteps, chartAnalysisContextPeriods, resolveChartAnalysisMarks, resolveAnalysisPath, reviewAnalysisPlan, withChartAnalysisContext, CHART_ANALYSIS_TIMEOUTS, type ChartAnalysis, type ChartAnalysisContextSource, type ChartAnalysisResult} from '../lib/chart-analysis';
+import {periods, type Period} from '../lib/live-market';
 import './chart-analysis.css';
 
 const formatDate = new Intl.DateTimeFormat('th-TH', {
@@ -17,6 +18,7 @@ const day = new Intl.DateTimeFormat('en-CA', {timeZone: 'Asia/Bangkok'});
 const priceText = (value: number, precision: number) => new Intl.NumberFormat('en-US',
   {minimumFractionDigits: precision, maximumFractionDigits: precision}).format(value);
 const priceStatus = {live: 'live', stale: 'ล่าช้า', closed: 'ตลาดปิด'} as const;
+const contextNames: Partial<Record<Period, string>> = {'15m': 'M15', '1h': 'H1', '4h': 'H4', '1d': 'D1'};
 
 function marketReference(snapshot: ChartAnalysis) {
   const precision = snapshot.pricePrecision ?? 2;
@@ -41,8 +43,9 @@ const endpoint = local ? import.meta.env.BASE_URL + 'api/chart-analysis'
   : 'https://xauusd-replay-analysis.bass1135.workers.dev/api/chart-analysis';
 const biasNames = {long: 'ให้น้ำหนักฝั่ง Long', short: 'ให้น้ำหนักฝั่ง Short', wait: 'รอดู'};
 
-export default function ChartAnalysisButton({capture, disabled, beforeRun, onBegin, onPublish}: {
+export default function ChartAnalysisButton({capture, loadContext, disabled, beforeRun, onBegin, onPublish}: {
   capture: () => ChartAnalysis | null; disabled?: boolean; beforeRun?: () => void;
+  loadContext?: (period: Period, chart: ChartAnalysis, signal: AbortSignal) => Promise<ChartAnalysisContextSource['bars']>;
   onBegin: () => void;
   onPublish: (layer: ChartAnalysisLayerContent) => void;
 }) {
@@ -55,7 +58,7 @@ export default function ChartAnalysisButton({capture, disabled, beforeRun, onBeg
   const [answer, setAnswer] = useState<ChartAnalysisResult>();
   const [error, setError] = useState('');
 
-  async function request(chart: ChartAnalysis) {
+  async function request(captured: ChartAnalysis) {
     if (running.current) return;
     running.current = true;
     const controller = new AbortController();
@@ -63,6 +66,20 @@ export default function ChartAnalysisButton({capture, disabled, beforeRun, onBeg
     setLoading(true);
     setError('');
     try {
+      let chart = captured;
+      const contextPeriods = chartAnalysisContextPeriods(captured.timeframeSeconds);
+      if (loadContext && contextPeriods.length) {
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(7500)]);
+        const deadline = new Promise<ChartAnalysisContextSource['bars']>(resolve =>
+          signal.addEventListener('abort', () => resolve([]), {once: true}));
+        const sources = await Promise.all(contextPeriods.map(async period => ({
+          timeframeSeconds: periods[period],
+          bars: await Promise.race([loadContext(period, captured, signal).catch(() => []), deadline]),
+        })));
+        chart = withChartAnalysisContext(captured, sources);
+      }
+      if (controller.signal.aborted) return;
+      setSnapshot(chart);
       const response = await fetch(endpoint, {
         method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(chart),
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(CHART_ANALYSIS_TIMEOUTS.clientMs)]), redirect: 'error',
@@ -141,6 +158,16 @@ export default function ChartAnalysisButton({capture, disabled, beforeRun, onBeg
       {snapshot && <p className="muted">{snapshot.indicators.length
         ? snapshot.indicators.map(indicator => indicator.name).join(' · ')
         : 'ข้อมูลแท่งราคา'}</p>}
+      {snapshot && (() => {
+        const expected = chartAnalysisContextPeriods(snapshot.timeframeSeconds);
+        if (!expected.length) return null;
+        const available = expected.filter(period => snapshot.contextFrames?.some(frame => frame.timeframeSeconds === periods[period]));
+        const missing = expected.filter(period => !available.includes(period));
+        return <p className="muted">
+          ภาพกว้าง: {available.length ? available.map(period => contextNames[period]).join(' · ') : 'ใช้ประวัติกรอบที่เปิด'}
+          {missing.length ? ' · ไม่มีข้อมูลพอ: ' + missing.map(period => contextNames[period]).join(', ') : ''}
+        </p>;
+      })()}
       {loading && <p role="status">กำลังวิเคราะห์…</p>}
       {error && <p className="negative" role="alert">{error}</p>}
       {answer && snapshot && (() => {
@@ -150,6 +177,7 @@ export default function ChartAnalysisButton({capture, disabled, beforeRun, onBeg
         return <section aria-live="polite">
           <p className="chart-analysis-model">{answer.provider === 'free' ? 'DeepSeek V4.1 Flash Free' : 'DeepSeek V4.1 Flash · Go'}</p>
           <strong className="chart-analysis-bias" data-bias={answer.bias}>Bias · {biasNames[answer.bias]}</strong>
+          {answer.overview && <p><strong>ภาพรวม</strong> {answer.overview}</p>}
           {answer.blocked ? <>
             <p className="negative" role="status">หยุดแผน: {answer.blocked}</p>
             <p className="chart-analysis-blocked-wait">รอประเมินใหม่เมื่อแท่งปิด</p>

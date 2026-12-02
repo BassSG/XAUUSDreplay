@@ -1,7 +1,7 @@
 import {z} from 'zod';
 import type {PineDrawing, PineTable} from '../components/replay-chart';
 import type {Bar, CandleCalendar, IndicatorSpec} from './engine';
-import {candleWindow} from './live-market.ts';
+import {candleWindow, periods} from './live-market.ts';
 import type {StudyStatus} from './pine-fallback';
 
 /** The browser waits longer than the server budget so the Worker's own timeout
@@ -25,6 +25,16 @@ const indicatorSchema = z.object({
   drawings: z.array(drawingSchema).max(16),
   rows: z.array(z.array(z.string().max(120)).max(6)).max(16).optional(),
 });
+const contextPeriods = ['1d', '4h', '1h', '15m'] as const;
+const minContextBars = 4;
+export const maxContextBars = 16;
+
+export function chartAnalysisContextPeriods(timeframeSeconds: number) {
+  return contextPeriods.filter(period => periods[period] > timeframeSeconds);
+}
+
+export type ChartAnalysisContextSource = {timeframeSeconds: number; bars: readonly z.infer<typeof barSchema>[]};
+
 export const chartAnalysisSchema = z.object({
   mode: z.enum(['live', 'replay']),
   source: z.string().trim().min(1).max(40).optional(),
@@ -47,6 +57,10 @@ export const chartAnalysisSchema = z.object({
   }).optional(),
   bars: z.array(barSchema).min(1).max(24),
   indicators: z.array(indicatorSchema).max(2),
+  contextFrames: z.array(z.object({
+    timeframeSeconds: z.number().int(),
+    bars: z.array(barSchema).min(minContextBars).max(maxContextBars),
+  })).max(contextPeriods.length).optional(),
 }).refine(chart => chart.bars.every((bar, i) =>
   bar.time < chart.asOf && (i === 0 || chart.bars[i - 1].time < bar.time)))
   // A bar is evidence only when its complete candle window closed before the
@@ -59,13 +73,25 @@ export const chartAnalysisSchema = z.object({
     chart.bars.every(bar => {
       const close = candleClose(bar.time, chart.timeframeSeconds, chart.calendar ?? 'eightcap');
       return close !== undefined && close <= chart.asOf;
-    })));
+    })))
+  .refine(chart => chart.contextFrames?.every((frame, i, frames) =>
+    chartAnalysisContextPeriods(chart.timeframeSeconds).some(period => periods[period] === frame.timeframeSeconds) &&
+    (i === 0 || frames[i - 1].timeframeSeconds > frame.timeframeSeconds) &&
+    frame.bars.every((bar, j) => {
+      const window = analysisCandleWindow(bar.time, frame.timeframeSeconds, chart.calendar ?? 'eightcap');
+      return window?.open === bar.time && window.close <= chart.asOf &&
+        (j === 0 || frame.bars[j - 1].time < bar.time);
+    })) ?? true);
 
 export type ChartAnalysis = z.infer<typeof chartAnalysisSchema>;
 
 // The broker DST handover has no candle; an unverifiable bar is not evidence.
+function analysisCandleWindow(time: number, seconds: number, calendar: CandleCalendar) {
+  try { return candleWindow(time, seconds, calendar); } catch { return undefined; }
+}
+
 function candleClose(time: number, seconds: number, calendar: CandleCalendar) {
-  try { return candleWindow(time, seconds, calendar).close; } catch { return undefined; }
+  return analysisCandleWindow(time, seconds, calendar)?.close;
 }
 
 export function closedCandleWindow(
@@ -74,6 +100,23 @@ export function closedCandleWindow(
 ) {
   const close = candleClose(bar.time, chart.timeframeSeconds, chart.calendar ?? 'eightcap');
   return bar.time < chart.asOf && close !== undefined && close <= chart.asOf;
+}
+
+export function withChartAnalysisContext(chart: ChartAnalysis, sources: readonly ChartAnalysisContextSource[]): ChartAnalysis {
+  const calendar = chart.calendar ?? 'eightcap';
+  const contextFrames = chartAnalysisContextPeriods(chart.timeframeSeconds).flatMap(period => {
+    const timeframeSeconds = periods[period];
+    const source = sources.find(candidate => candidate.timeframeSeconds === timeframeSeconds);
+    const bars = source?.bars.filter(bar => {
+      const window = analysisCandleWindow(bar.time, timeframeSeconds, calendar);
+      return window?.open === bar.time && window.close <= chart.asOf;
+    }).slice(-maxContextBars).map(({time, open, high, low, close}) => ({time, open, high, low, close}));
+    if (bars && bars.length >= minContextBars) return [{timeframeSeconds, bars}];
+    const existing = chart.contextFrames?.find(frame => frame.timeframeSeconds === timeframeSeconds);
+    return existing ? [existing] : [];
+  });
+  const result = chartAnalysisSchema.safeParse({...chart, contextFrames});
+  return result.success ? result.data : {...chart, contextFrames: []};
 }
 
 const markerKinds = ['watch', 'confirmation', 'invalidation'] as const;
@@ -152,6 +195,7 @@ const scenarioSchema = z.object({
 export const analysisPlanSchema = z.object({
   bias: z.enum(['long', 'short', 'wait']),
   reason: z.string().trim().min(1).max(650),
+  overview: z.string().trim().min(1).max(420).optional().catch(undefined),
   watch: z.string().trim().min(1).max(650),
   confirmation: z.string().trim().min(1).max(650),
   invalidation: z.string().trim().min(1).max(650),
@@ -528,6 +572,7 @@ export function captureChartAnalysis(
   bars: readonly Bar[],
   jobs: readonly Pick<IndicatorSpec, 'id' | 'builtinId'>[],
   frame: {drawings: PineDrawing[]; tables: PineTable[]; studies: StudyStatus[]; current: boolean},
+  contextSources?: readonly ChartAnalysisContextSource[],
 ): ChartAnalysis | null {
   // A forming candle is not evidence: keep only bars whose full window closed
   // before the capture clock, and let the newest settled bar define the market
@@ -555,5 +600,6 @@ export function captureChartAnalysis(
   const result = chartAnalysisSchema.safeParse({...context, calendar,
     lastClosedTime: last.time, lastClosedAt: candleWindow(last.time, context.timeframeSeconds, calendar).close,
     bars: candles, indicators});
-  return result.success ? result.data : null;
+  if (!result.success) return null;
+  return contextSources ? withChartAnalysisContext(result.data, contextSources) : result.data;
 }

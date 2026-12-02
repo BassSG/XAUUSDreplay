@@ -5,7 +5,10 @@ import InlineReplayControls from './inline-replay-controls';
 import {useInlineReplay} from '../lib/use-inline-replay';
 import ChartAnalysisButton from './chart-analysis-button';
 import {useChartAnalysisLayer} from './chart-analysis-layer';
-import {captureChartAnalysis} from '../lib/chart-analysis';
+import {captureChartAnalysis, closedCandleWindow, maxContextBars} from '../lib/chart-analysis';
+import {replayAnalysisContext} from '../lib/chart-analysis-context';
+import {createPineHistoryLoader, requestMarket} from '../lib/live-feed';
+import {forexSnapshot} from '../lib/forex-feed';
 import {useReplayChartFrames} from '../lib/use-inline-replay-studies';
 import {useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode} from 'react';
 import {
@@ -29,7 +32,7 @@ import LiveLayoutPanel, {type ActiveLayout} from './live-layout-panel';
 import LivePineEditor, {newScriptDraft, type ScriptDraft} from './live-pine-editor';
 import {defaultChartView, loadLiveWorkspace, makeLayoutFile, periodList, readChartView, workspaceStorageKey} from '../lib/live-layouts';
 import {defaultMarketSymbol, formatMarketPrice, isCryptoSymbol, isForexSymbol, isMarketSymbol, marketInfoFor, type MarketSymbol, type SpotMarket} from '../lib/market-symbol';
-import {loadSpotMarkets} from '../lib/binance-spot';
+import {loadSpotMarkets, spotSnapshot} from '../lib/binance-spot';
 import {saveLiveAutoSave, saveLiveLayout, type SavedLayout} from '../lib/storage';
 import {useLiveTimeframes} from '../lib/use-live-timeframes';
 import {replayBatch,type LiveViewport} from '../lib/chart-tools';
@@ -37,7 +40,7 @@ import {drawingTools} from '../lib/drawing-definitions';
 import {positionMetrics} from '../lib/drawing-geometry';
 import {forwardPlan, forwardQuoteMaxAge, isFreshForwardQuote, matchesForwardPlan, startForwardTest, updateForwardTest} from '../lib/forward-test';
 import type {Drawing, DrawingKind, IndicatorSpec, Trade} from '../lib/engine';
-import {olderPageSize, periods, type Period} from '../lib/live-market';
+import {candleWindow, olderPageSize, periods, readBars, type Period} from '../lib/live-market';
 import type {LiveStudy} from '../lib/live-indicators';
 import {useLiveFeed} from '../lib/use-live-market';
 import {useDialog} from '../lib/use-dialog';
@@ -291,6 +294,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
   const timeframes = useLiveTimeframes({period:replaying?livePeriod:period, anchor:viewport?.time ?? null, retry, feed, grid:sixCharts&&!replaying,
     studies,lengths,jobs,testingScript:Boolean(trial),replay:replaying});
   const replayFrames=useReplayChartFrames({replay,period,grid:sixCharts,studies,lengths,jobs,testing:Boolean(trial)});
+  const analysisHistory = useMemo(() => createPineHistoryLoader(symbol), [symbol]);
   const liveFrame = timeframes[period];
   const {market,historical,needsBackup,backupFailed,through,minuteBased}=liveFrame;
   const {bars,pine,plots,badges}=replaying?replayFrames[period]:liveFrame;
@@ -750,6 +754,34 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
           disabled={!(replaying ? bars.length : market.studyBars.length) || (!replaying && (market.quoteError || !Number.isFinite(market.livePrice)))
             || replay.picking || (replaying && replay.loading)}
           beforeRun={replaying ? () => setPlaying(false) : undefined}
+          loadContext={async (tf, snapshot, signal) => {
+            const seconds = periods[tf];
+            const cutoff = {asOf: snapshot.asOf, calendar: snapshot.calendar, timeframeSeconds: seconds};
+            if (replaying || market.archive) {
+              const before = candleWindow(snapshot.asOf, seconds, snapshot.calendar).open;
+              const archiveSignal = AbortSignal.any([signal, AbortSignal.timeout(5500)]);
+              const native = await analysisHistory({period: tf, before, limit: maxContextBars},
+                snapshot.asOf, archiveSignal, true).catch(() => []);
+              const closed = native.filter(bar => closedCandleWindow(cutoff, bar));
+              if (!replaying || closed.length >= maxContextBars) return closed;
+              const local = replay.frames[period]?.revealed ?? [];
+              const derived = replayAnalysisContext(local, periods[replay.base ?? period],
+                snapshot.timeframeSeconds, snapshot.asOf, 'eightcap').find(frame => frame.timeframeSeconds === seconds)?.bars ?? [];
+              const merged = new Map(derived.map(bar => [bar.time, bar]));
+              for (const bar of closed) merged.set(bar.time, bar);
+              return [...merged.values()].sort((a, b) => a.time - b.time);
+            }
+            const frame = timeframes[tf].market;
+            const cached = frame.archive || frame.findingWindow ? [] :
+              frame.closed.filter(bar => closedCandleWindow(cutoff, bar));
+            const last = cached.at(-1);
+            const now = quote?.status === 'closed' ? Math.min(quote.time, snapshot.asOf) : snapshot.asOf;
+            if (!frame.barError && cached.length >= maxContextBars && last &&
+              now - candleWindow(last.time, seconds, snapshot.calendar).close < seconds) return cached;
+            if (forex) return forexSnapshot(symbol, tf, signal);
+            if (spot) return (await spotSnapshot(symbol, tf, signal, () => snapshot.asOf, maxContextBars + 1)).closed;
+            return readBars(await requestMarket('bars/' + tf, signal, {limit: maxContextBars + 1}), seconds, snapshot.asOf);
+          }}
           capture={() => {
             const sourceBars = replaying ? bars : market.studyBars;
             const last = sourceBars.at(-1);
@@ -759,11 +791,13 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
             // from it, so a still-forming candle can never become the market
             // reference or be sent as settled evidence.
             const calendar = replaying ? 'eightcap' : market.calendar;
-            const asOf = replaying ? replayAsOf : market.serverNow();
+            const now = market.serverNow();
+            const asOf = replaying ? replayAsOf : market.archive
+              ? Math.min(now, candleWindow(last.time, periods[period], calendar).close) : now;
             if (!asOf || asOf <= last.time) return null;
-            const settledThrough = !replaying && minuteBased && market.minuteTime
+            const settledThrough = !replaying && !market.archive && minuteBased && market.minuteTime
               ? Math.min(asOf, market.minuteTime + 60) : asOf;
-            const livePrice = !replaying && quote && Number.isFinite(quote.bid)
+            const livePrice = !replaying && !market.archive && quote && Number.isFinite(quote.bid)
               ? {value: quote.bid, time: quote.time, kind: 'bid' as const, status: quote.status} : undefined;
             return captureChartAnalysis({mode: replaying ? 'replay' : 'live',
               source: instrument.source, symbol, label: instrument.label,
