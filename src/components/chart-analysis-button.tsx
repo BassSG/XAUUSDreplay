@@ -2,6 +2,8 @@ import {useEffect, useRef, useState} from 'react';
 import {Loader2, Sparkles, X} from 'lucide-react';
 import type {ChartAnalysisLayerContent} from './chart-analysis-layer';
 import {chartAnalysisResultSchema, analysisSteps, resolveChartAnalysisMarks, resolveAnalysisPath, reviewAnalysisPlan, CHART_ANALYSIS_TIMEOUTS, type ChartAnalysis, type ChartAnalysisResult} from '../lib/chart-analysis';
+import {chartEvidence, type DeskChartEvidence} from '../lib/desk-chart-evidence';
+import {registerAnalysisForecast, type DeskRecord} from '../lib/desk-register';
 import './chart-analysis.css';
 
 const formatDate = new Intl.DateTimeFormat('th-TH', {
@@ -17,6 +19,8 @@ const day = new Intl.DateTimeFormat('en-CA', {timeZone: 'Asia/Bangkok'});
 const priceText = (value: number, precision: number) => new Intl.NumberFormat('en-US',
   {minimumFractionDigits: precision, maximumFractionDigits: precision}).format(value);
 const priceStatus = {live: 'live', stale: 'ล่าช้า', closed: 'ตลาดปิด'} as const;
+const timeframeLabel = (seconds: number) => seconds >= 86400 ? seconds / 86400 + 'D'
+  : seconds >= 3600 ? seconds / 3600 + 'H' : seconds / 60 + 'm';
 
 function marketReference(snapshot: ChartAnalysis) {
   const precision = snapshot.pricePrecision ?? 2;
@@ -54,6 +58,20 @@ export default function ChartAnalysisButton({capture, disabled, beforeRun, onBeg
   const [loading, setLoading] = useState(false);
   const [answer, setAnswer] = useState<ChartAnalysisResult>();
   const [error, setError] = useState('');
+  const [readiness, setReadiness] = useState<DeskChartEvidence>();
+  const [register, setRegister] = useState<DeskRecord>();
+  const [registerError, setRegisterError] = useState('');
+
+  useEffect(() => {
+    let current = true;
+    if (!snapshot) { setReadiness(undefined); return () => { current = false; }; }
+    chartEvidence(snapshot).then(evidence => {
+      if (current) setReadiness(evidence);
+    }).catch(() => {
+      if (current) setReadiness(undefined);
+    });
+    return () => { current = false; };
+  }, [snapshot]);
 
   async function request(chart: ChartAnalysis) {
     if (running.current) return;
@@ -92,6 +110,16 @@ export default function ChartAnalysisButton({capture, disabled, beforeRun, onBeg
           lastBarTime: chart.bars.at(-1)?.time ?? chart.asOf,
           pricePrecision: chart.pricePrecision ?? 2,
           openDetails: () => dialog.current?.showModal()});
+        try {
+          const evidence = await chartEvidence(chart);
+          const record = await registerAnalysisForecast({chart, result: verified, marks, path, evidence});
+          if (!controller.signal.aborted) {
+            setRegister(record);
+            setRegisterError('');
+          }
+        } catch {
+          if (!controller.signal.aborted) setRegisterError('บันทึก Register ในเครื่องไม่ได้');
+        }
         // The chart stays open after loading; the plan label/summary is the way
         // back into the details instead of an automatic dialog.
       }
@@ -113,6 +141,8 @@ export default function ChartAnalysisButton({capture, disabled, beforeRun, onBeg
     setSnapshot(chart);
     setAnswer(undefined);
     setError('');
+    setRegister(undefined);
+    setRegisterError('');
     void request(chart);
   }
 
@@ -120,17 +150,17 @@ export default function ChartAnalysisButton({capture, disabled, beforeRun, onBeg
 
   return <>
     <span className="chart-analysis-trigger" data-loading={loading || undefined}>
-      <button type="button" className="chart-analysis-icon" aria-label={loading ? 'กำลังวิเคราะห์กราฟ' : 'วิเคราะห์กราฟ'}
-        aria-busy={loading} title={loading ? 'กำลังวิเคราะห์' : 'วิเคราะห์กราฟ'}
+      <button type="button" className="chart-analysis-icon" aria-label={loading ? 'กำลังวิเคราะห์กราฟ' : 'ปุ่มวิเศษ · วิเคราะห์กราฟ'}
+        aria-busy={loading} title={loading ? 'กำลังวิเคราะห์' : 'ปุ่มวิเศษ · วิเคราะห์กราฟ'}
         disabled={disabled || loading} onClick={open}>
         {loading ? <Loader2 className="chart-analysis-spinner" size={18} aria-hidden="true"/> : <Sparkles size={18} aria-hidden="true"/>}
       </button>
       {loading && <span className="chart-analysis-loading" role="status" aria-live="polite">กำลังวิเคราะห์</span>}
       {error && !loading && <span className="chart-analysis-load-error" role="alert">{error}</span>}
     </span>
-    <dialog ref={dialog} className="modal chart-analysis-dialog" aria-label="วิเคราะห์กราฟ" aria-modal="true">
+    <dialog ref={dialog} className="modal chart-analysis-dialog" aria-label="ปุ่มวิเศษ · วิเคราะห์กราฟ" aria-modal="true">
       <header className="modal-head">
-        <h2>วิเคราะห์กราฟ</h2>
+        <h2>ปุ่มวิเศษ</h2>
         <form method="dialog"><button type="submit" className="icon-button" aria-label="ปิด"><X size={20}/></button></form>
       </header>
       {snapshot && <p className="muted">{snapshot.label ?? snapshot.symbol ?? 'สินทรัพย์'} · {snapshot.mode === 'live' ? 'Live' : 'Replay'} · TF&nbsp;
@@ -141,6 +171,20 @@ export default function ChartAnalysisButton({capture, disabled, beforeRun, onBeg
       {snapshot && <p className="muted">{snapshot.indicators.length
         ? snapshot.indicators.map(indicator => indicator.name).join(' · ')
         : 'ข้อมูลแท่งราคา'}</p>}
+      {snapshot && readiness && <p className="muted" data-desk-readiness={readiness.readinessSummary.core}>
+        ข้อมูลส่งจริง · {readiness.sourceAvailable ? readiness.source : 'ไม่ระบุ source'} · TF {timeframeLabel(snapshot.timeframeSeconds)}
+        {' · '}แท่งปิด {readiness.barCount} · {readiness.freshness === 'fresh' ? 'สด'
+          : readiness.freshness === 'aging' ? 'ใกล้เก่า' : readiness.freshness === 'stale' ? 'เก่า' : 'ไม่ระบุเวลา'}
+        {' · '}ส่ง: แท่งราคา{readiness.indicatorNames.length ? ' + ' + readiness.indicatorNames.join(' + ') : ' (ไม่มี indicator)'}
+        {' · '}พร้อม {readiness.readinessSummary.ready} · รอ {readiness.readinessSummary.pending}
+        {' · '}ขาด {readiness.readinessSummary.missing}
+      </p>}
+      {register && <p className="muted" data-desk-register={register.setupId}>
+        Register · {register.setupId} · {register.decisions.at(-1)?.decision ?? 'WAIT'}
+        {register.decisions.at(-1)?.reasons.length
+          ? ' · ' + (register.decisions.at(-1)?.reasons ?? []).join(', ') : ''}
+      </p>}
+      {registerError && <p className="muted" data-desk-register-error>{registerError}</p>}
       {loading && <p role="status">กำลังวิเคราะห์…</p>}
       {error && <p className="negative" role="alert">{error}</p>}
       {answer && snapshot && (() => {

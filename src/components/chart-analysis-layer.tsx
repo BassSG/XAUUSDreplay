@@ -58,6 +58,7 @@ export function ChartAnalysisSummary({layer}: {layer: ChartAnalysisLayer}) {
   return <button type="button" className="chart-analysis-summary" data-bias={layer.bias}
     onClick={layer.openDetails} title="เปิดรายละเอียดแผน AI" aria-label={'สรุปแผน AI · ' + wait + (pass ? ' · ' + pass : '')}>
     <span className="chart-analysis-summary-wait">{wait}</span>
+    {' '}
     {pass && <span className="chart-analysis-summary-pass">{pass}</span>}
   </button>;
 }

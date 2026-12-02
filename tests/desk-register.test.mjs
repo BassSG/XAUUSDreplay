@@ -1,0 +1,367 @@
+﻿import 'fake-indexeddb/auto';
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {
+  addDecision,
+  addExecution,
+  addOutcome,
+  addTrigger,
+  appendDeskRecord,
+  clearDeskRegister,
+  closeDeskRegister,
+  compareAppendOnly,
+  computeForecastHash,
+  deskRecordSchema,
+  evaluateDecision,
+  exportDeskRegister,
+  getDeskRecord,
+  importDeskRegister,
+  listDeskRecords,
+  netRewardRisk,
+  newDeskRecordFromAnalysis,
+  registerAnalysisForecast,
+  reviseDeskForecast,
+  saveDeskRecord,
+  setupIdFor,
+  validateDeskRecord,
+} from '../src/lib/desk-register.ts';
+import {chartEvidence, computeInputHash, computeSnapshotHash, sha256Hex} from '../src/lib/desk-chart-evidence.ts';
+
+const lastClosedTime = Date.parse('2026-12-01T21:00:00+07:00') / 1000;
+const lastClosedAt = lastClosedTime + 3600;
+const asOf = lastClosedAt + 1200;
+const bars = Array.from({length: 24}, (_, index) => {
+  const time = lastClosedTime - (23 - index) * 3600;
+  const open = 3600 + index;
+  return {time, open, high: open + 2, low: open - 2, close: open + 1};
+});
+const chart = {
+  mode: 'live', source: 'Eightcap MT5', symbol: 'XAUUSD', label: 'XAU/USD', market: 'metal',
+  currency: 'USD', pricePrecision: 2, timeframeSeconds: 3600, asOf, calendar: 'eightcap',
+  lastClosedTime, lastClosedAt,
+  livePrice: {value: 3597.97, time: asOf, kind: 'bid', status: 'live'},
+  bars,
+  indicators: [
+    {name: 'All Indy', drawings: [], rows: []},
+    {name: 'EBW Fibo', drawings: [], rows: []},
+  ],
+};
+const result = {
+  provider: 'go', bias: 'long', direction: 'long', triggerSide: 'above', triggerTimeframe: 'H1',
+  action: 'รอ H1 ปิดเหนือ 3,588.29', trigger: 'รอ H1 ปิดเหนือ 3,588.29',
+  confirmation: 'รอ H1 ปิดเหนือ 3,588.29', watch: 'รอปิดที่ 3,570.77',
+  invalidation: 'เลิกถ้า 3,570.77', onConfirm: 'ถ้าผ่าน รอย่อทดสอบ', onFail: 'เลิกถ้า 3,570.77',
+  reason: 'รอแท่งปิดยืนยันก่อน', markerRefs: {},
+};
+const marks = [
+  {kind: 'confirmation', time: lastClosedTime, low: 3588.29, high: 3588.29},
+  {kind: 'invalidation', time: lastClosedTime, low: 3570.77, high: 3570.77},
+];
+
+async function fresh() {
+  await clearDeskRegister();
+}
+async function record(extra = {}) {
+  return newDeskRecordFromAnalysis({chart, result, marks, setupId: 'XAU-20261201-NY-F01', ...extra});
+}
+function readyCosts(evidence) {
+  return {...evidence, readiness: evidence.readiness.map(item => item.id === 'costs'
+    ? {...item, status: 'ready', detail: 'explicit fixture costs'} : item)};
+}
+
+test('atomic creation allocates unique IDs and never overwrites the first plan', async () => {
+  await fresh();
+  const [first, second] = await Promise.all([
+    registerAnalysisForecast({chart, result, marks}),
+    registerAnalysisForecast({chart, result, marks}),
+  ]);
+  assert.deepEqual(new Set([first.setupId, second.setupId]).size, 2);
+  assert.match(first.setupId, /^XAU-20261201-NY-F0[12]$/);
+  assert.equal((await listDeskRecords()).length, 2);
+  assert.notEqual(first.setupId, second.setupId);
+});
+
+test('save is add-only and append rejects a rewritten original', async () => {
+  await fresh();
+  const original = await record();
+  await saveDeskRecord(original);
+  await assert.rejects(() => saveDeskRecord({...original, updatedAt: original.updatedAt + 1}),
+    /already exists/);
+
+  const forged = structuredClone(original);
+  forged.forecasts[0].plan.reason = 'rewritten original';
+  const {forecastHash: _oldHash, ...payload} = forged.forecasts[0];
+  forged.forecasts[0].forecastHash = await computeForecastHash(payload);
+  forged.updatedAt = original.updatedAt + 100;
+  assert.equal(compareAppendOnly(original, forged), 'conflict');
+  await assert.rejects(() => appendDeskRecord(forged), /append-only|history|conflict/);
+  assert.equal((await getDeskRecord(original.setupId)).forecasts[0].plan.reason, original.forecasts[0].plan.reason);
+});
+
+test('append accepts a new revision but rejects two competing revisions', async () => {
+  await fresh();
+  const base = await record();
+  await saveDeskRecord(base);
+  const revA = await reviseDeskForecast(base, {plan: {...base.forecasts[0].plan, reason: 'A'}}, {at: asOf + 60});
+  const revB = await reviseDeskForecast(base, {plan: {...base.forecasts[0].plan, reason: 'B'}}, {at: asOf + 70});
+  await appendDeskRecord(revA);
+  await assert.rejects(() => appendDeskRecord(revB), /append-only|history|conflict/);
+  const stored = await getDeskRecord(base.setupId);
+  assert.equal(stored.forecasts.length, 2);
+  assert.equal(stored.forecasts[1].revision, 1);
+  assert.equal(stored.forecasts[1].plan.reason, 'A');
+  assert.equal(stored.forecasts[0].forecastHash, base.forecasts[0].forecastHash);
+});
+
+test('timestamp-only append is rejected and import cannot rewrite revision 0', async () => {
+  await fresh();
+  const base = await record();
+  await saveDeskRecord(base);
+  const timestampOnly = {...structuredClone(base), updatedAt: base.updatedAt + 999};
+  await assert.rejects(() => appendDeskRecord(timestampOnly), /no new events|stale/);
+  const exported = JSON.parse(await exportDeskRegister());
+  const forged = structuredClone(exported);
+  forged.records[0].updatedAt += 100;
+  forged.records[0].forecasts[0].plan.reason = 'newer timestamp but rewritten history';
+  const {forecastHash: _oldHash, ...payload} = forged.records[0].forecasts[0];
+  forged.records[0].forecasts[0].forecastHash = await computeForecastHash(payload);
+  await assert.rejects(() => importDeskRegister(JSON.stringify(forged)), /conflict|history/);
+  const stored = await getDeskRecord(base.setupId);
+  assert.equal(stored.forecasts[0].plan.reason, base.forecasts[0].plan.reason);
+});
+
+test('conflicting import aborts before writing any new record', async () => {
+  await fresh();
+  const a = await record({setupId: 'XAU-20261201-NY-F01'});
+  const b = await record({setupId: 'XAU-20261201-NY-F02'});
+  const c = await record({setupId: 'XAU-20261201-NY-F03'});
+  await saveDeskRecord(a);
+  await saveDeskRecord(b);
+  const exported = JSON.parse(await exportDeskRegister());
+  const aConflict = structuredClone(a);
+  aConflict.forecasts[0].plan.reason = 'tampered but valid hash';
+  const {forecastHash: _oldHash, ...payload} = aConflict.forecasts[0];
+  aConflict.forecasts[0].forecastHash = await computeForecastHash(payload);
+  aConflict.updatedAt += 10;
+  await assert.rejects(() => importDeskRegister(JSON.stringify({
+    format: 'xau-desk-register', version: 1, exportedAt: exported.exportedAt,
+    ruleVersion: 'TD-v2.0', records: [aConflict, c],
+  })), /conflict|history/);
+  assert.equal(await getDeskRecord('XAU-20261201-NY-F03'), undefined);
+});
+
+test('close and reopen IndexedDB, then read the NO_TRADE plan back', async () => {
+  await fresh();
+  const base = await record();
+  await saveDeskRecord(base);
+  const noTrade = addDecision(base, {at: asOf + 120, decision: 'NO_TRADE',
+    reasons: ['NT03'], note: 'fixture no-trade'});
+  await appendDeskRecord(noTrade);
+  await closeDeskRegister();
+  const reopened = await getDeskRecord(base.setupId);
+  assert.equal(reopened.decisions.at(-1).decision, 'NO_TRADE');
+  assert.equal(reopened.decisions.at(-1).note, 'fixture no-trade');
+  assert.equal(reopened.forecasts[0].forecastHash, base.forecasts[0].forecastHash);
+});
+
+test('no-trigger, no-fill, and filled TP/SL outcomes obey the event chain', async () => {
+  await fresh();
+  let base = await record({setupId: 'XAU-20261201-NY-F01'});
+  await saveDeskRecord(base);
+  let noTrigger = addOutcome(base, {at: asOf + 60, kind: 'no-trigger', sequence: ['M15 pending']});
+  await appendDeskRecord(noTrigger);
+  assert.equal((await getDeskRecord(base.setupId)).outcomes[0].kind, 'no-trigger');
+
+  base = await record({setupId: 'XAU-20261201-NY-F02'});
+  await saveDeskRecord(base);
+  assert.throws(() => addOutcome(base, {at: asOf + 60, kind: 'no-fill', sequence: []}), /trigger/);
+  let withTrigger = addTrigger(base, {at: asOf + 70, timeframeSeconds: 300, close: 3590,
+    kind: 'M5-close', source: 'Eightcap MT5', evidenceHash: base.forecasts[0].evidenceHash});
+  await appendDeskRecord(withTrigger);
+  withTrigger = addOutcome(withTrigger, {at: asOf + 80, kind: 'no-fill', sequence: ['M5 closed', 'no fill']});
+  await appendDeskRecord(withTrigger);
+  await closeDeskRegister();
+  assert.equal((await getDeskRecord('XAU-20261201-NY-F01')).outcomes[0].kind, 'no-trigger');
+  assert.equal((await getDeskRecord(base.setupId)).outcomes.at(-1).kind, 'no-fill');
+
+  base = await record({setupId: 'XAU-20261201-NY-F03'});
+  await saveDeskRecord(base);
+  assert.throws(() => addOutcome(base, {at: asOf + 60, kind: 'tp', sequence: ['TP']}), /execution/);
+  let filled = addTrigger(base, {at: asOf + 70, timeframeSeconds: 300, close: 3590,
+    kind: 'M5-close', source: 'Eightcap MT5', evidenceHash: base.forecasts[0].evidenceHash});
+  filled = addExecution(filled, {at: asOf + 75, status: 'filled', triggerId: filled.triggers[0].id,
+    filledAt: asOf + 75, side: 'long', entry: 3590, sl: 3585, tp1: 3598, lots: 0.1,
+    costs: {spread: 0.16, commission: 0, slippage: 0}, mode: 'simulated'});
+  await appendDeskRecord(filled);
+  filled = addOutcome(filled, {at: asOf + 90, kind: 'tp', executionId: filled.executions[0].id,
+    exitPrice: 3598, realizedR: 1.6, sequence: ['M5 closed', 'fill', 'TP']});
+  await appendDeskRecord(filled);
+  const stored = await getDeskRecord(base.setupId);
+  assert.equal(stored.outcomes.at(-1).kind, 'tp');
+  assert.equal(stored.outcomes.at(-1).executionId, stored.executions[0].id);
+  assert.throws(() => addOutcome(filled, {at: asOf + 91, kind: 'tp', executionId: 'missing-execution',
+    realizedR: 1.6, sequence: ['fake']}), /not filled/);
+});
+
+test('a non-fill execution cannot own TP, SL, or realized R', async () => {
+  await fresh();
+  const base = await record();
+  await saveDeskRecord(base);
+  const notFilled = addExecution(base, {at: asOf + 20, status: 'not-filled', side: 'long',
+    entry: 3590, sl: 3585, tp1: 3598, lots: 0.1,
+    costs: {spread: 0.16, commission: 0, slippage: 0}, mode: 'simulated'});
+  assert.throws(() => addOutcome(notFilled, {at: asOf + 30, kind: 'sl', realizedR: -1,
+    executionId: notFilled.executions[0].id, sequence: ['not filled']}), /not filled/);
+});
+
+test('record, evidence, and execution modes must agree', async () => {
+  await fresh();
+  const simulated = await record({setupId: 'XAU-20261201-NY-F01'});
+  await saveDeskRecord(simulated);
+  assert.equal(simulated.mode, 'simulated');
+  assert.equal(simulated.forecasts[0].evidence.mode, 'live');
+  await assert.rejects(() => validateDeskRecord({...structuredClone(simulated), mode: 'replay'}),
+    /evidence mode/);
+
+  const replay = await record({chart: {...chart, mode: 'replay'}, setupId: 'XAU-20261201-NY-F02'});
+  assert.equal(replay.mode, 'replay');
+  assert.equal(replay.forecasts[0].evidence.mode, 'replay');
+  await assert.rejects(() => validateDeskRecord({...structuredClone(replay), mode: 'simulated'}),
+    /evidence mode/);
+
+  const withTrigger = addTrigger(simulated, {at: asOf + 70, timeframeSeconds: 300, close: 3590,
+    kind: 'M5-close', source: 'Eightcap MT5', evidenceHash: simulated.forecasts[0].evidenceHash});
+  const draft = {at: asOf + 75, status: 'filled', triggerId: withTrigger.triggers[0].id,
+    filledAt: asOf + 75, side: 'long', entry: 3590, sl: 3585, tp1: 3598, lots: 0.1,
+    costs: {spread: 0.16, commission: 0, slippage: 0}, mode: 'actual'};
+  await assert.rejects(() => validateDeskRecord({...withTrigger,
+    executions: [{...draft, id: withTrigger.setupId + '-T99'}]}), /execution mode/);
+  assert.throws(() => addExecution(withTrigger, draft), /execution mode/);
+});
+
+test('filled executions link to a preceding trigger and outcomes cannot be backdated', async () => {
+  await fresh();
+  const base = await record({setupId: 'XAU-20261201-NY-F01'});
+  await saveDeskRecord(base);
+  const withTrigger = addTrigger(base, {at: asOf + 70, timeframeSeconds: 300, close: 3590,
+    kind: 'M5-close', source: 'Eightcap MT5', evidenceHash: base.forecasts[0].evidenceHash});
+  const draft = {at: asOf + 75, status: 'filled', triggerId: withTrigger.triggers[0].id,
+    filledAt: asOf + 75, side: 'long', entry: 3590, sl: 3585, tp1: 3598, lots: 0.1,
+    costs: {spread: 0.16, commission: 0, slippage: 0}, mode: 'simulated'};
+
+  assert.throws(() => addExecution(withTrigger, {...draft, triggerId: undefined}), /trigger reference/);
+  assert.throws(() => addExecution(withTrigger, {...draft, triggerId: 'missing-trigger'}),
+    /trigger reference not found/);
+  assert.throws(() => addExecution(withTrigger, {...draft, filledAt: asOf + 60}), /before its trigger/);
+  assert.throws(() => addExecution(withTrigger, {...draft, at: asOf + 70, filledAt: asOf + 75}),
+    /before it happens/);
+  assert.throws(() => addExecution(withTrigger, {...draft, at: asOf + 65}), /recorded before its trigger/);
+
+  const filled = addExecution(withTrigger, draft);
+  await appendDeskRecord(filled);
+  const executionId = filled.executions[0].id;
+  assert.throws(() => addOutcome(filled, {at: asOf + 74, kind: 'tp', executionId,
+    exitPrice: 3598, realizedR: 1.6, sequence: ['backdated']}), /before its fill/);
+  const forged = {id: base.setupId + '-O99', at: asOf + 74, kind: 'tp', executionId,
+    exitPrice: 3598, realizedR: 1.6, sequence: ['backdated']};
+  await assert.rejects(() => validateDeskRecord({...filled, outcomes: [forged]}), /before its fill/);
+
+  const valid = addOutcome(filled, {at: asOf + 90, kind: 'tp', executionId,
+    exitPrice: 3598, realizedR: 1.6, sequence: ['M5 closed', 'fill', 'TP']});
+  await appendDeskRecord(valid);
+  assert.equal((await getDeskRecord(base.setupId)).outcomes.at(-1).kind, 'tp');
+});
+
+test('trigger evidence is linked to this setup or explicitly manual-unverified', async () => {
+  await fresh();
+  const base = await record();
+  await saveDeskRecord(base);
+  const linked = addTrigger(base, {at: asOf + 50, timeframeSeconds: 300, close: 3590,
+    kind: 'M5-close', source: 'Eightcap MT5', evidenceHash: base.forecasts[0].evidenceHash});
+  await appendDeskRecord(linked);
+  assert.equal((await getDeskRecord(base.setupId)).triggers[0].evidenceHash,
+    base.forecasts[0].evidenceHash);
+
+  assert.throws(() => addTrigger(base, {at: asOf + 51, timeframeSeconds: 300, close: 3590,
+    kind: 'M5-close', source: 'Eightcap MT5', evidenceHash: '0'.repeat(64)}), /link to this setup/);
+  assert.throws(() => addTrigger(base, {at: asOf + 52, timeframeSeconds: 300, close: 3590,
+    kind: 'manual', source: 'manual'}), /link to this setup/);
+  assert.throws(() => addTrigger(base, {at: asOf + 53, timeframeSeconds: 300, close: 3590,
+    kind: 'manual', source: 'manual', evidenceStatus: 'manual-unverified'}), /needs a note/);
+
+  const manual = addTrigger(linked, {at: asOf + 54, timeframeSeconds: 300, close: 3590,
+    kind: 'manual', source: 'manual broker UI', evidenceStatus: 'manual-unverified',
+    note: 'ticket read manually; not chart-verified'});
+  await appendDeskRecord(manual);
+  assert.equal((await getDeskRecord(base.setupId)).triggers.at(-1).evidenceStatus, 'manual-unverified');
+});
+
+test('readiness does not pass with missing source, stale quote, or missing costs', async () => {
+  const noSource = await chartEvidence({...chart, source: undefined});
+  assert.equal(noSource.readiness.find(item => item.id === 'source-time').status, 'missing');
+  assert.equal(noSource.readinessSummary.core, 'missing');
+
+  const staleQuote = await chartEvidence({...chart,
+    livePrice: {value: 3597.97, time: asOf - 120, kind: 'bid', status: 'stale'}});
+  assert.notEqual(staleQuote.readiness.find(item => item.id === 'source-time').status, 'ready');
+
+  const evidence = await chartEvidence(chart);
+  assert.equal(evidence.readiness.find(item => item.id === 'costs').status, 'missing');
+  assert.equal(evaluateDecision({result, evidence, executionReady: true}).decision, 'WAIT');
+  const withCosts = readyCosts(evidence);
+  assert.equal(evaluateDecision({result, evidence: withCosts, executionReady: true}).decision, 'PASS');
+});
+
+test('RR requires explicit costs and uses the 1.10 boundary once', () => {
+  const missing = netRewardRisk({side: 'long', entry: 100, sl: 99, tp1: 101.1});
+  assert.equal(missing.pass, false);
+  assert.equal(missing.reason, 'costs-missing');
+  const exact = netRewardRisk({side: 'long', entry: 100, sl: 99, tp1: 101.1,
+    costs: {spread: 0, commission: 0, slippage: 0}});
+  assert.equal(exact.pass, true);
+  assert.ok(Math.abs(exact.net - 1.1) < 1e-12);
+  assert.equal(netRewardRisk({side: 'long', entry: 100, sl: 99, tp1: 101.09,
+    costs: {spread: 0, commission: 0, slippage: 0}}).pass, false);
+  const withCost = netRewardRisk({side: 'long', entry: 100, sl: 99, tp1: 101.1,
+    costs: {spread: 0.05, commission: 0, slippage: 0}});
+  assert.equal(withCost.pass, false);
+});
+
+test('input hash is the exact payload and snapshot hash is a separate selection', async () => {
+  const evidence = await chartEvidence(chart);
+  assert.equal(evidence.inputHash, await computeInputHash(chart));
+  assert.equal(evidence.snapshotHash, await computeSnapshotHash(
+    Object.fromEntries(Object.entries(evidence).filter(([key]) => key !== 'snapshotHash'))));
+  assert.notEqual(evidence.inputHash, evidence.snapshotHash);
+  assert.match(evidence.barHash, /^[a-f0-9]{64}$/);
+});
+
+test('tampered forecast hash is rejected before storage', async () => {
+  const base = await record();
+  await assert.rejects(() => validateDeskRecord({
+    ...base,
+    forecasts: [{...base.forecasts[0], plan: {...base.forecasts[0].plan, reason: 'tampered'}}],
+  }), /hash mismatch/);
+});
+
+test('import round-trip preserves records and skips an older/newer equal snapshot', async () => {
+  await fresh();
+  const base = await record();
+  await saveDeskRecord(base);
+  const exported = await exportDeskRegister();
+  await clearDeskRegister();
+  assert.deepEqual(await importDeskRegister(exported), {imported: 1, skipped: 0});
+  assert.deepEqual(await importDeskRegister(exported), {imported: 0, skipped: 1});
+  const older = JSON.parse(exported);
+  older.records[0].updatedAt = base.updatedAt + 999;
+  assert.deepEqual(await importDeskRegister(JSON.stringify(older)), {imported: 0, skipped: 1});
+  assert.equal((await getDeskRecord(base.setupId)).updatedAt, base.updatedAt);
+});
+
+test('Setup IDs are session/date scoped and unique per sequence', async () => {
+  assert.equal(setupIdFor(Date.parse('2026-12-01T22:15:00+07:00') / 1000), 'XAU-20261201-NY-F01');
+  assert.equal(setupIdFor(Date.parse('2026-12-01T22:15:00+07:00') / 1000,
+    ['XAU-20261201-NY-F01']), 'XAU-20261201-NY-F02');
+  assert.equal(deskRecordSchema.safeParse({}).success, false);
+  assert.equal(await sha256Hex({a: 1}), await sha256Hex({a: 1}));
+});
