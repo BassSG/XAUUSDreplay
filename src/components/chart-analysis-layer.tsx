@@ -1,6 +1,7 @@
 import {useEffect, useState} from 'react';
 import {Eye, EyeOff} from 'lucide-react';
 import type {AnalysisPathPoint, AnalysisSteps, ChartAnalysisMark, ChartAnalysisResult} from '../lib/chart-analysis';
+import {analysisPathPointText, buildMiniDiagram} from '../lib/chart-analysis-diagram';
 
 export type ChartAnalysisLayerContent = {
   bias: ChartAnalysisResult['bias'];
@@ -74,26 +75,56 @@ function arrowHead(x1: number, y1: number, x2: number, y2: number) {
   return `${x2},${y2} ${x2 - size * Math.cos(left)},${y2 - size * Math.sin(left)} ${x2 - size * Math.cos(right)},${y2 - size * Math.sin(right)}`;
 }
 
-function pathText(point: AnalysisPathPoint, precision: number) {
-  const fmt = new Intl.NumberFormat('en-US', {minimumFractionDigits: precision, maximumFractionDigits: precision});
-  const arrow = point.arrow === 'up' ? ' ↑' : point.arrow === 'down' ? ' ↓' : '';
-  if (point.kind === 'continue') return point.label + arrow;
-  if (point.low !== undefined && point.high !== undefined && point.low < point.high)
-    return point.label + ' ' + fmt.format(point.low) + '–' + fmt.format(point.high);
-  return point.label + arrow + ' ' + fmt.format(point.price);
-}
-
 function ChartAnalysisMini({layer, width, height, rightInset}: {
   layer: ChartAnalysisLayer; width: number; height: number; rightInset: number;
 }) {
   const invalidation = layer.marks.find(mark => mark.kind === 'invalidation');
+  const hasTarget = layer.path.some(point => point.kind === 'target');
+  const diagram = buildMiniDiagram(layer.path, layer.pricePrecision);
+  const boxW = Math.min(236, Math.max(160, width - rightInset - 80));
+  const boxX = 10;
+  if (diagram) {
+    const innerW = boxW - 20;
+    const scale = innerW / 200;
+    const diagramH = 82 * scale;
+    const boxH = 32 + diagramH + (invalidation ? 20 : 0) + 6;
+    const boxY = Math.max(8, Math.min(92, height - boxH - 20));
+    const invalidY = boxY + 32 + diagramH + 12;
+    return <g className="chart-analysis-mini" data-analysis-mini="true" data-analysis-diagram="true"
+      pointerEvents="none" aria-label="เส้นทางสมมติแบบย่อ">
+      <rect x={boxX} y={boxY} width={boxW} height={boxH} rx={6}
+        fill="#10151de8" stroke="#e8c15a" strokeOpacity={0.55}/>
+      <text x={boxX + 10} y={boxY + 16} fill="#e8c15a" fontSize={11} fontWeight={700}>เส้นทางสมมติ</text>
+      <text x={boxX + 10} y={boxY + 29} fill="#b8c3d2" fontSize={9}>
+        {hasTarget ? 'ลำดับตามเงื่อนไข' : 'ลำดับตามเงื่อนไข · ไม่ใช่เป้า'}
+      </text>
+      <g transform={`translate(${boxX + 10},${boxY + 32}) scale(${scale})`}>
+        <polyline data-analysis-zigzag="true" points={diagram.polyline} fill="none"
+          stroke="#e8c15a" strokeWidth={2.4} strokeLinejoin="round" strokeLinecap="round"/>
+        <polygon data-analysis-arrow="true" points={diagram.arrowPolygon} fill="#e8c15a"/>
+        {diagram.points.filter(point => point.kind === 'confirm' || point.kind === 'retest').map(point =>
+          <circle key={point.kind} cx={point.x} cy={point.y} r={2.8} fill="#f3d082"
+            stroke="#10151d" strokeWidth={1}/>)}
+        {diagram.labels.map(label => <text key={label.kind} x={label.x} y={label.y} textAnchor={label.anchor}
+          fill={label.kind === 'end' ? '#f3d082' : '#e8c15a'} fontSize={9} fontWeight={650}
+          paintOrder="stroke" stroke="#10151d" strokeWidth={3}>
+          {label.text}
+        </text>)}
+      </g>
+      {invalidation && <g>
+        <line x1={boxX + 10} x2={boxX + boxW - 10} y1={invalidY} y2={invalidY}
+          stroke="#ffa8af" strokeOpacity={0.6} strokeDasharray="3 4"/>
+        <text x={boxX + 10} y={invalidY + 10} fill="#ffa8af" fontSize={9}>
+          เลิก {new Intl.NumberFormat('en-US', {minimumFractionDigits: layer.pricePrecision,
+            maximumFractionDigits: layer.pricePrecision}).format(invalidation.low)}
+        </text>
+      </g>}
+    </g>;
+  }
   const rows = [...layer.path.map(point => ({point, boundary: false})),
     ...(invalidation ? [{point: {kind: 'zone' as const, price: invalidation.low, label: 'เลิกถ้า'}, boundary: true}] : [])];
-  const boxW = Math.min(220, Math.max(132, width - rightInset - 20));
   const boxH = 44 + rows.length * 18;
-  const boxX = 10;
   const boxY = Math.max(8, Math.min(92, height - boxH - 20));
-  const hasTarget = layer.path.some(point => point.kind === 'target');
   return <g className="chart-analysis-mini" data-analysis-mini="true" pointerEvents="none"
     aria-label="เส้นทางสมมติแบบย่อ">
     <rect x={boxX} y={boxY} width={boxW} height={boxH} rx={6}
@@ -110,7 +141,7 @@ function ChartAnalysisMini({layer, width, height, rightInset}: {
       return <g key={'mini-' + index}>
         <text x={boxX + 5} y={y} fill={boundary ? '#ffa8af' : '#e8c15a'} fontSize={10} textAnchor="middle">{arrow}</text>
         <text x={boxX + 15} y={y} fill={boundary ? '#ffa8af' : '#f3d082'} fontSize={10}>
-          {pathText(point, layer.pricePrecision).slice(0, 40)}
+          {analysisPathPointText(point, layer.pricePrecision).slice(0, 40)}
         </text>
       </g>;
     })}
@@ -162,7 +193,7 @@ function ChartAnalysisPath({layer, width, height, rightInset, lastBarX, xAt, yAt
     } else {
       y = point.y < 38 ? point.y + 16 : point.y - 12;
     }
-    return {point, y: Math.max(10, Math.min(height - 5, y)), text: pathText(point, precision), color: '#e8c15a'};
+    return {point, y: Math.max(10, Math.min(height - 5, y)), text: analysisPathPointText(point, precision), color: '#e8c15a'};
   });
   if (invalidation && invalidationY !== null) labels.push({
     point: {kind: 'zone', price: invalidation.low, label: 'เลิกถ้า', x: 0, y: invalidationY},

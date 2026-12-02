@@ -3,6 +3,7 @@ import {test} from 'node:test';
 import {analyzeChart, analysisPrompt} from '../server/chart-analysis.ts';
 import {handleChartAnalysis} from '../server/chart-analysis-worker.ts';
 import {captureChartAnalysis, analysisSteps, analysisPathText, chartAnalysisSchema, analysisPlanSchema, resolveChartAnalysisMarks, resolveChartAnalysisPath, resolveAnalysisPath, resolveConditionalPath, reviewAnalysisPlan} from '../src/lib/chart-analysis.ts';
+import {buildMiniDiagram} from '../src/lib/chart-analysis-diagram.ts';
 
 const chart = {
   mode: 'replay', timeframeSeconds: 900, asOf: 1743412500,
@@ -668,6 +669,53 @@ test('the mobile 15m example maps to the same three-step conditional route', () 
     ['continue', undefined, undefined],
   ]);
   assert.equal(analysisPathText(path), 'ปิดยืนยัน ↑ 3,620.11 → ย่อทดสอบ 3,610.54–3,620.11 → ถ้ายืนได้ ↑');
+});
+
+test('the compact diagram is a connected zigzag for Long and Short', () => {
+  const long = buildMiniDiagram(resolveConditionalPath(pathChart, {
+    bias: 'wait', direction: 'long', triggerSide: 'above',
+    markerRefs: {confirmation: 'b4.high', watch: 'd1.2.high', invalidation: 'b2.low'},
+  }));
+  assert.equal(long.side, 'long');
+  assert.deepEqual(long.directions, ['up', 'down', 'up']);
+  assert.equal(long.points.length, 4);
+  assert.equal(long.polyline.split(' ').length, 4);
+  assert.equal(long.arrowPolygon.split(' ').length, 3);
+  assert.match(long.labels.find(label => label.kind === 'confirm').text, /ปิดยืนยัน ↑ 104\.00/);
+  assert.match(long.labels.find(label => label.kind === 'retest').text, /ย่อทดสอบ 100\.80–104\.00/);
+  assert.equal(long.labels.find(label => label.kind === 'end').text, 'ถ้ายืนได้ ↑');
+  assert.doesNotMatch(long.labels.find(label => label.kind === 'end').text, /\d/);
+
+  const short = buildMiniDiagram(resolveConditionalPath(pathChart, {
+    bias: 'wait', direction: 'short', triggerSide: 'below',
+    markerRefs: {confirmation: 'b4.low', watch: 'd1.1.high', invalidation: 'b1.high'},
+  }));
+  assert.equal(short.side, 'short');
+  assert.deepEqual(short.directions, ['down', 'up', 'down']);
+  assert.match(short.labels.find(label => label.kind === 'confirm').text, /ปิดยืนยัน ↓ 101\.00/);
+  assert.match(short.labels.find(label => label.kind === 'retest').text, /เด้งทดสอบ 101\.00–105\.00/);
+  assert.equal(short.labels.find(label => label.kind === 'end').text, 'ถ้าไม่ผ่าน ↓');
+});
+
+test('the compact diagram keeps a real target and falls back for longer paths', () => {
+  const target = buildMiniDiagram(resolveChartAnalysisPath(pathChart, {
+    bias: 'wait', triggerSide: 'above', onConfirm: 'รอ retest ก่อนเป้าแรก',
+    markerRefs: {watch: 'd1.3.zone', confirmation: 'b4.high', invalidation: 'b2.low'},
+    scenario: {order: 'retest-first', points: [
+      {kind: 'confirm', ref: 'b4.high', label: 'ปิดเหนือ'},
+      {kind: 'retest', ref: 'd1.4.price', label: 'ย่อในโซน'},
+      {kind: 'target', ref: 'b2.high', label: 'เป้า'},
+    ]},
+  }));
+  assert.equal(target.side, 'long');
+  assert.deepEqual(target.directions, ['up', 'down', 'up']);
+  assert.match(target.labels.find(label => label.kind === 'end').text, /เป้า 106\.00/);
+  assert.equal(buildMiniDiagram([
+    {kind: 'confirm', price: 104, label: 'ปิด'},
+    {kind: 'target', price: 106, label: 'เป้าแรก'},
+    {kind: 'retest', price: 104.5, label: 'ย่อ'},
+    {kind: 'target', price: 108, label: 'เป้าสอง'},
+  ]), undefined);
 });
 
 test('a normal WAIT with complete evidence keeps its reason, step 4 and markers', async () => {
