@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {analyzeChart, analysisPrompt} from '../server/chart-analysis.ts';
 import {handleChartAnalysis} from '../server/chart-analysis-worker.ts';
-import {captureChartAnalysis, analysisSteps, analysisPathText, chartAnalysisSchema, analysisPlanSchema, resolveChartAnalysisMarks, resolveChartAnalysisPath, reviewAnalysisPlan} from '../src/lib/chart-analysis.ts';
+import {captureChartAnalysis, analysisSteps, analysisPathText, chartAnalysisSchema, analysisPlanSchema, resolveChartAnalysisMarks, resolveChartAnalysisPath, resolveAnalysisPath, resolveConditionalPath, reviewAnalysisPlan} from '../src/lib/chart-analysis.ts';
 
 const chart = {
   mode: 'replay', timeframeSeconds: 900, asOf: 1743412500,
@@ -572,6 +572,102 @@ test('the screenshot plan becomes WAIT instead of a Long path with a Short branc
   assert.equal(steps.pass, '');
   assert.equal(steps.pathText, '');
   assert.match(steps.wait, /สองฝั่ง/);
+});
+
+test('a verified WAIT with no target draws confirm → retest → direction only', () => {
+  const long = resolveConditionalPath(pathChart, {
+    bias: 'wait', direction: 'long', triggerSide: 'above',
+    markerRefs: {confirmation: 'b4.high', watch: 'd1.2.high', invalidation: 'b2.low'},
+  });
+  assert.deepEqual(long.map(point => [point.kind, point.price, point.low, point.high, point.arrow]), [
+    ['confirm', 104, undefined, undefined, 'up'],
+    ['retest', 102.4, 100.8, 104, undefined],
+    ['continue', 102.4, undefined, undefined, 'up'],
+  ]);
+  assert.equal(analysisPathText(long), 'ปิดยืนยัน ↑ 104.00 → ย่อทดสอบ 100.80–104.00 → ถ้ายืนได้ ↑');
+  assert.equal(resolveAnalysisPath(pathChart, {
+    bias: 'wait', direction: 'long', triggerSide: 'above',
+    markerRefs: {confirmation: 'b4.high', watch: 'd1.2.high', invalidation: 'b2.low'},
+  }).length, 3);
+
+  const short = resolveConditionalPath(pathChart, {
+    bias: 'wait', direction: 'short', triggerSide: 'below',
+    markerRefs: {confirmation: 'b4.low', watch: 'd1.1.high', invalidation: 'b1.high'},
+  });
+  assert.deepEqual(short.map(point => [point.kind, point.price, point.low, point.high, point.arrow]), [
+    ['confirm', 101, undefined, undefined, 'down'],
+    ['retest', 103, 101, 105, undefined],
+    ['continue', 103, undefined, undefined, 'down'],
+  ]);
+  assert.equal(analysisPathText(short), 'ปิดยืนยัน ↓ 101.00 → เด้งทดสอบ 101.00–105.00 → ถ้าไม่ผ่าน ↓');
+});
+
+test('a verified watch zone is used as the retest band without inventing a target', () => {
+  const path = resolveConditionalPath(pathChart, {
+    bias: 'wait', direction: 'long', triggerSide: 'above',
+    markerRefs: {confirmation: 'b4.high', watch: 'd1.2.zone', invalidation: 'b2.low'},
+  });
+  assert.deepEqual(path.map(point => [point.kind, point.price, point.low, point.high]), [
+    ['confirm', 104, undefined, undefined],
+    ['retest', 100.65, 100.5, 100.8],
+    ['continue', 100.65, undefined, undefined],
+  ]);
+});
+
+test('the conditional path rejects wrong side, wrong zone, wrong invalidation and blocked plans', () => {
+  const base = {bias: 'wait', direction: 'long', triggerSide: 'above',
+    markerRefs: {confirmation: 'b4.high', watch: 'd1.2.high', invalidation: 'b2.low'}};
+  assert.equal(resolveConditionalPath(pathChart, {...base, direction: 'short', triggerSide: 'below',
+    markerRefs: {confirmation: 'b4.high', watch: 'd1.2.high', invalidation: 'b2.low'}}).length, 0);
+  assert.equal(resolveConditionalPath(pathChart, {...base, markerRefs: {...base.markerRefs, watch: 'd1.1.low'}}).length, 0,
+    'watch above confirmation is not a pullback');
+  assert.equal(resolveConditionalPath(pathChart, {...base, markerRefs: {...base.markerRefs, invalidation: 'b1.high'}}).length, 0,
+    'invalidation must be below the long retest band');
+  assert.equal(resolveConditionalPath(pathChart, {...base, markerRefs: {confirmation: 'b4.high', invalidation: 'b2.low'}}).length, 0,
+    'a watch level is required');
+  assert.equal(resolveConditionalPath(pathChart, {...base, blocked: 'เงื่อนไขสองฝั่ง'}).length, 0);
+  assert.equal(resolveConditionalPath(pathChart, {bias: 'wait', markerRefs: base.markerRefs}).length, 0,
+    'no direction or trigger side');
+});
+
+test('a resolved target path still takes precedence over the conditional route', () => {
+  const plan = {
+    bias: 'wait', triggerSide: 'above', onConfirm: 'รอ retest ก่อนเป้าแรก',
+    markerRefs: {watch: 'd1.3.zone', confirmation: 'b4.high', invalidation: 'b2.low'},
+    scenario: {order: 'retest-first', points: [
+      {kind: 'confirm', ref: 'b4.high', label: 'ปิดเหนือ'},
+      {kind: 'retest', ref: 'd1.4.price', label: 'ย่อในโซน'},
+      {kind: 'target', ref: 'b2.high', label: 'เป้า'},
+    ]},
+  };
+  const target = resolveChartAnalysisPath(pathChart, plan);
+  assert.equal(target.length, 3);
+  assert.deepEqual(resolveAnalysisPath(pathChart, plan), target);
+});
+
+test('the mobile 15m example maps to the same three-step conditional route', () => {
+  const asOf = Date.parse('2026-12-02T06:22:00+07:00') / 1000;
+  const bars = Array.from({length: 24}, (_, i) => ({
+    time: asOf - (24 - i) * 900, open: 3606.5, high: 3607, low: 3605, close: 3606.13,
+  }));
+  const chart = {
+    mode: 'live', timeframeSeconds: 900, asOf, bars,
+    indicators: [{name: 'All Indy', drawings: [
+      {kind: 'label', price: 3620.11, label: 'BOS'},
+      {kind: 'label', price: 3610.54, label: 'โซนเฝ้ารอ'},
+      {kind: 'label', price: 3595.87, label: 'SSL'},
+    ]}],
+  };
+  const path = resolveConditionalPath(chart, {
+    bias: 'wait', direction: 'long', triggerSide: 'above',
+    markerRefs: {confirmation: 'd1.1.price', watch: 'd1.2.price', invalidation: 'd1.3.price'},
+  });
+  assert.deepEqual(path.map(point => [point.kind, point.low, point.high]), [
+    ['confirm', undefined, undefined],
+    ['retest', 3610.54, 3620.11],
+    ['continue', undefined, undefined],
+  ]);
+  assert.equal(analysisPathText(path), 'ปิดยืนยัน ↑ 3,620.11 → ย่อทดสอบ 3,610.54–3,620.11 → ถ้ายืนได้ ↑');
 });
 
 test('a normal WAIT with complete evidence keeps its reason, step 4 and markers', async () => {

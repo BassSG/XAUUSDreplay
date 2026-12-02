@@ -215,12 +215,27 @@ export function analysisSteps(
   };
 }
 
-export type AnalysisPathKind = 'confirm' | 'retest' | 'target' | 'zone';
-export type AnalysisPathPoint = {kind: AnalysisPathKind; price: number; label: string};
+export type AnalysisPathKind = 'confirm' | 'retest' | 'target' | 'zone' | 'continue';
+export type AnalysisPathPoint = {
+  kind: AnalysisPathKind;
+  price: number;
+  label: string;
+  low?: number;
+  high?: number;
+  arrow?: 'up' | 'down';
+};
+
+const pathArrow = (point: AnalysisPathPoint) => point.arrow === 'up' ? ' ↑' : point.arrow === 'down' ? ' ↓' : '';
 
 export function analysisPathText(points: readonly AnalysisPathPoint[], precision = 2): string {
   const fmt = new Intl.NumberFormat('en-US', {minimumFractionDigits: precision, maximumFractionDigits: precision});
-  return points.map(point => point.label + ' ' + fmt.format(point.price)).join(' → ');
+  return points.map(point => {
+    const arrow = pathArrow(point);
+    if (point.kind === 'continue') return point.label + arrow;
+    if (point.low !== undefined && point.high !== undefined && point.low < point.high)
+      return point.label + ' ' + fmt.format(point.low) + '–' + fmt.format(point.high);
+    return point.label + arrow + ' ' + fmt.format(point.price);
+  }).join(' → ');
 }
 
 // A scenario is a schematic sequence, so every point must resolve to one exact
@@ -293,6 +308,66 @@ export function resolveChartAnalysisPath(
     if (resolved[index].price === resolved[index - 1].price) return [];
   }
   return resolved;
+}
+
+// A targetless plan is still a valid conditional route when the confirmation,
+// the retest area and the invalidation come from the same verified snapshot.
+// It draws confirm -> retest -> a direction-only continuation; no price is
+// invented for the last step.
+export function resolveConditionalPath(
+  chart: ChartAnalysis,
+  plan: Pick<ChartAnalysisResult, 'bias' | 'direction' | 'triggerSide' | 'blocked' | 'markerRefs'>,
+): AnalysisPathPoint[] {
+  if (plan.blocked || !plan.markerRefs) return [];
+  const marks = verifyChartAnalysisRefs(chart, plan.markerRefs);
+  const mark = (kind: MarkerKind) => marks.find(item => item.mark.kind === kind)?.mark;
+  const confirmation = mark('confirmation');
+  const watch = mark('watch');
+  const invalidation = mark('invalidation');
+  if (!confirmation || !watch || !invalidation) return [];
+  const side = plan.direction ?? (plan.triggerSide === 'above' ? 'long' : plan.triggerSide === 'below' ? 'short'
+    : plan.bias === 'long' ? 'long' : plan.bias === 'short' ? 'short' : undefined);
+  if (!side) return [];
+  if (plan.triggerSide && (plan.triggerSide === 'above') !== (side === 'long')) return [];
+  const close = chart.bars.at(-1)?.close;
+  if (close === undefined || !Number.isFinite(close)) return [];
+  if (side === 'long' ? confirmation.low <= close : confirmation.low >= close) return [];
+  if (side === 'long' ? invalidation.low >= confirmation.low : invalidation.low <= confirmation.low) return [];
+
+  let low: number, high: number;
+  if (watch.low < watch.high) {
+    low = watch.low;
+    high = watch.high;
+  } else {
+    // The image's watch marker is one level; the retest band is the gap
+    // between that level and the confirmed breakout level.
+    low = Math.min(watch.low, confirmation.low);
+    high = Math.max(watch.low, confirmation.low);
+  }
+  if (low === high) return [];
+  if (side === 'long') {
+    if (high > confirmation.low || low <= invalidation.low) return [];
+  } else if (low < confirmation.low || high >= invalidation.low) return [];
+  // The retest must be a pullback, not a second breakout level.
+  if (side === 'long' ? low >= confirmation.low : high <= confirmation.low) return [];
+
+  const mid = (low + high) / 2;
+  return [
+    {kind: 'confirm', price: confirmation.low, label: 'ปิดยืนยัน', arrow: side === 'long' ? 'up' : 'down'},
+    {kind: 'retest', price: mid, low, high, label: side === 'long' ? 'ย่อทดสอบ' : 'เด้งทดสอบ'},
+    {kind: 'continue', price: mid, label: side === 'long' ? 'ถ้ายืนได้' : 'ถ้าไม่ผ่าน',
+      arrow: side === 'long' ? 'up' : 'down'},
+  ];
+}
+
+// A verified target scenario stays authoritative; only when it cannot resolve
+// do we fall back to the marker-only conditional route.
+export function resolveAnalysisPath(
+  chart: ChartAnalysis,
+  plan: ChartAnalysisResult | Pick<ChartAnalysisResult, 'scenario' | 'bias' | 'direction' | 'triggerSide' | 'onConfirm' | 'insufficient' | 'markerRefs' | 'blocked'>,
+): AnalysisPathPoint[] {
+  const target = resolveChartAnalysisPath(chart, plan);
+  return target.length ? target : resolveConditionalPath(chart, plan);
 }
 
 const planPricePattern = /(?<![\d.,])(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?![\d])/g;

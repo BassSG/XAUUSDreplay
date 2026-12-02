@@ -1,7 +1,7 @@
 import {useEffect, useRef, useState} from 'react';
 import {Loader2, Sparkles, X} from 'lucide-react';
 import type {ChartAnalysisLayerContent} from './chart-analysis-layer';
-import {chartAnalysisResultSchema, analysisSteps, resolveChartAnalysisMarks, resolveChartAnalysisPath, reviewAnalysisPlan, type ChartAnalysis, type ChartAnalysisResult} from '../lib/chart-analysis';
+import {chartAnalysisResultSchema, analysisSteps, resolveChartAnalysisMarks, resolveAnalysisPath, reviewAnalysisPlan, type ChartAnalysis, type ChartAnalysisResult} from '../lib/chart-analysis';
 import './chart-analysis.css';
 
 const formatDate = new Intl.DateTimeFormat('th-TH', {
@@ -86,7 +86,7 @@ export default function ChartAnalysisButton({capture, disabled, beforeRun, onBeg
           rules: review.blocked ? [] : result.data.rules};
         setAnswer(verified);
         const marks = resolveChartAnalysisMarks(chart, verified.markerRefs);
-        const path = resolveChartAnalysisPath(chart, verified);
+        const path = resolveAnalysisPath(chart, verified);
         const steps = analysisSteps(verified, marks, chart.pricePrecision ?? 2, path);
         onPublish({bias: verified.bias, asOf: chart.asOf, marks, steps, path,
           lastBarTime: chart.bars.at(-1)?.time ?? chart.asOf,
@@ -145,7 +145,7 @@ export default function ChartAnalysisButton({capture, disabled, beforeRun, onBeg
       {error && <p className="negative" role="alert">{error}</p>}
       {answer && snapshot && (() => {
         const marks = resolveChartAnalysisMarks(snapshot, answer.markerRefs);
-        const path = resolveChartAnalysisPath(snapshot, answer);
+        const path = resolveAnalysisPath(snapshot, answer);
         const steps = analysisSteps(answer, marks, snapshot.pricePrecision ?? 2, path);
         return <section aria-live="polite">
           <p className="chart-analysis-model">{answer.provider === 'free' ? 'DeepSeek V4.1 Flash Free' : 'DeepSeek V4.1 Flash · Go'}</p>
