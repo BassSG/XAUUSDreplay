@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import {test} from 'node:test';
 import {analyzeChart, analysisPrompt} from '../server/chart-analysis.ts';
 import {handleChartAnalysis} from '../server/chart-analysis-worker.ts';
-import {captureChartAnalysis, analysisSteps, analysisPathText, chartAnalysisSchema, analysisPlanSchema, resolveChartAnalysisMarks, resolveChartAnalysisPath, resolveAnalysisPath, resolveConditionalPath, reviewAnalysisPlan} from '../src/lib/chart-analysis.ts';
+import {captureChartAnalysis, analysisSteps, analysisPathText, chartAnalysisSchema, analysisPlanSchema, CHART_ANALYSIS_TIMEOUTS, resolveChartAnalysisMarks, resolveChartAnalysisPath, resolveAnalysisPath, resolveConditionalPath, reviewAnalysisPlan} from '../src/lib/chart-analysis.ts';
 import {buildMiniDiagram, analysisPathPresentation, placeMiniDiagram, buildAnalysisGuidance, estimateTextWidth, fitGuidanceText, splitGuidanceText} from '../src/lib/chart-analysis-diagram.ts';
 
 const chart = {
@@ -72,6 +73,175 @@ const result = () => Response.json({choices: [{message: {content: JSON.stringify
   bias: 'wait', reason: 'All Indy แสดงโซน 3048–3050', watch: '3048–3050',
   confirmation: 'รอ M15 ปิด', invalidation: 'หลุดโซน 3048',
 })}}]});
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const delayedResult = ms => async (_url, init) => {
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(resolve, ms);
+    init.signal?.addEventListener('abort', () => {
+      clearTimeout(timer);
+      reject(init.signal.reason);
+    }, {once: true});
+  });
+  return result();
+};
+const listen = server => new Promise(resolve =>
+  server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
+const closeServer = server => new Promise(resolve => {
+  server.closeAllConnections?.();
+  server.close(() => resolve());
+});
+const localSend = port => (_url, init) => fetch(`http://127.0.0.1:${port}/`, init);
+const upstreamBody = JSON.stringify({choices: [{message: {content: JSON.stringify({
+  bias: 'wait', reason: 'fixture', watch: '3048–3050', confirmation: 'รอ M15 ปิด',
+  invalidation: 'หลุดโซน 3048', markerRefs: {},
+})}}]});
+
+test('Go gets a 45s budget, the browser waits longer, and slow success reports header/body timing', async () => {
+  assert.equal(CHART_ANALYSIS_TIMEOUTS.goMs, 45000);
+  assert.equal(CHART_ANALYSIS_TIMEOUTS.freeMs, 16000);
+  assert.ok(CHART_ANALYSIS_TIMEOUTS.clientMs > CHART_ANALYSIS_TIMEOUTS.goMs + 10000);
+
+  await assert.rejects(analyzeChart(chart, 'test-key', 'go', delayedResult(30), {timeoutMs: 15}),
+    /ใช้เวลานานเกินไป/);
+
+  const timings = [];
+  const answer = await analyzeChart(chart, 'test-key', 'go', delayedResult(30),
+    {timeoutMs: 80, onTiming: timing => timings.push(timing)});
+  assert.equal(answer.provider, 'go');
+  assert.equal(timings.length, 1);
+  assert.equal(timings[0].provider, 'go');
+  assert.equal(timings[0].status, 200);
+  assert.equal(timings[0].phase, 'done');
+  assert.equal(timings[0].failure, 'none');
+  assert.ok(timings[0].headersMs >= 20, 'headers phase is measured');
+  assert.ok(timings[0].bodyMs >= 0);
+  assert.ok(timings[0].totalMs >= timings[0].headersMs);
+  assert.ok(timings[0].requestBytes > 0);
+  assert.ok(timings[0].responseBytes > 0);
+});
+
+test('a terminal Go headers timeout keeps the retry message and reports null timings', async () => {
+  const timings = [];
+  const started = Date.now();
+  await assert.rejects(analyzeChart(chart, 'test-key', 'go', delayedResult(40),
+    {timeoutMs: 15, onTiming: timing => timings.push(timing)}), /OpenCode Go ใช้เวลานานเกินไป/);
+  assert.ok(Date.now() - started < 1000, 'the test timeout is not the production 45s wait');
+  assert.equal(timings.length, 1);
+  assert.equal(timings[0].status, null);
+  assert.equal(timings[0].phase, 'headers');
+  assert.equal(timings[0].failure, 'headers-timeout');
+  assert.equal(timings[0].headersMs, null);
+  assert.equal(timings[0].bodyMs, null);
+  assert.equal(timings[0].responseBytes, null);
+  assert.ok(timings[0].requestBytes > 0);
+  assert.ok(timings[0].totalMs >= 10);
+});
+
+test('headers arrive but a stalled body aborts with body-phase timing at the same budget', async () => {
+  const server = http.createServer((_request, response) => {
+    response.writeHead(200, {'Content-Type': 'application/json'});
+    response.write('{"choices":[');
+    // Deliberately never end: the client must abort while reading the body.
+  });
+  server.on('clientError', () => {});
+  const port = await listen(server);
+  const timings = [];
+  try {
+    await assert.rejects(analyzeChart(chart, 'test-key', 'go', localSend(port),
+      {timeoutMs: 500, onTiming: timing => timings.push(timing)}),
+    /OpenCode Go ใช้เวลานานเกินไป/);
+  } finally {
+    await closeServer(server);
+  }
+  assert.equal(timings.length, 1);
+  assert.equal(timings[0].status, 200);
+  assert.equal(timings[0].phase, 'body');
+  assert.equal(timings[0].failure, 'body-timeout');
+  assert.ok(timings[0].headersMs !== null);
+  assert.ok(timings[0].bodyMs !== null && timings[0].bodyMs > 0);
+  assert.ok(timings[0].totalMs >= 400);
+  assert.equal(timings[0].responseBytes, null);
+});
+
+test('a shorter 400ms cutoff aborts a slow body, while 1200ms lets the same valid body finish', async () => {
+  const server = http.createServer((_request, response) => {
+    response.writeHead(200, {'Content-Type': 'application/json'});
+    response.flushHeaders();
+    setTimeout(() => {
+      try { response.end(upstreamBody); } catch { /* request already aborted */ }
+    }, 600);
+    response.on('error', () => {});
+  });
+  const port = await listen(server);
+  const oldTimings = [];
+  try {
+    await assert.rejects(analyzeChart(chart, 'test-key', 'go', localSend(port),
+      {timeoutMs: 400, onTiming: timing => oldTimings.push(timing)}),
+    /OpenCode Go ใช้เวลานานเกินไป/);
+    const newTimings = [];
+    const answer = await analyzeChart(chart, 'test-key', 'go', localSend(port),
+      {timeoutMs: 1200, onTiming: timing => newTimings.push(timing)});
+    assert.equal(answer.provider, 'go');
+    assert.equal(newTimings.length, 1);
+    assert.equal(newTimings[0].phase, 'done');
+    assert.equal(newTimings[0].failure, 'none');
+    assert.ok(newTimings[0].headersMs !== null);
+    assert.ok(newTimings[0].bodyMs !== null && newTimings[0].bodyMs >= 300);
+    assert.ok(newTimings[0].totalMs >= 500);
+    assert.ok(newTimings[0].responseBytes > 0);
+  } finally {
+    await closeServer(server);
+  }
+  assert.equal(oldTimings.length, 1);
+  assert.equal(oldTimings[0].status, 200);
+  assert.equal(oldTimings[0].phase, 'body');
+  assert.equal(oldTimings[0].failure, 'body-timeout');
+  assert.ok(oldTimings[0].bodyMs !== null && oldTimings[0].bodyMs > 0);
+});
+
+test('a headers timeout reports null header/body durations and no status', async () => {
+  const server = http.createServer(() => { /* never send headers */ });
+  server.on('clientError', () => {});
+  const port = await listen(server);
+  const timings = [];
+  try {
+    await assert.rejects(analyzeChart(chart, 'test-key', 'go', localSend(port),
+      {timeoutMs: 50, onTiming: timing => timings.push(timing)}),
+    /OpenCode Go ใช้เวลานานเกินไป/);
+  } finally {
+    await closeServer(server);
+  }
+  assert.equal(timings.length, 1);
+  assert.equal(timings[0].status, null);
+  assert.equal(timings[0].phase, 'headers');
+  assert.equal(timings[0].failure, 'headers-timeout');
+  assert.equal(timings[0].headersMs, null);
+  assert.equal(timings[0].bodyMs, null);
+  assert.equal(timings[0].responseBytes, null);
+  assert.ok(timings[0].totalMs >= 40);
+});
+
+test('parse warnings keep schema path/code and do not echo model text or the key', async () => {
+  const modelText = 'MODEL_TEXT_MARKER_42';
+  const warnings = [];
+  const original = console.warn;
+  console.warn = (...args) => warnings.push(args.map(value => String(value)).join(' '));
+  try {
+    await assert.rejects(analyzeChart(chart, 'test-key', 'go', async () => Response.json({
+      choices: [{message: {content: JSON.stringify({
+        bias: modelText, reason: 'x', watch: 'x', confirmation: 'x', invalidation: 'x', markerRefs: {},
+      })}}],
+    })), /อ่านไม่ได้/);
+  } finally {
+    console.warn = original;
+  }
+  const parseLine = warnings.find(line => line.includes('Chart analysis parse'));
+  assert.ok(parseLine, 'parse warning was emitted');
+  assert.match(parseLine, /bias/);
+  assert.doesNotMatch(parseLine, new RegExp(modelText, 'i'));
+  assert.doesNotMatch(parseLine, /test-key/);
+  assert.ok(warnings.every(line => !new RegExp(modelText, 'i').test(line)));
+});
 
 test('Go uses the Go endpoint and model ID with no Free fallback', async () => {
   const calls = [];

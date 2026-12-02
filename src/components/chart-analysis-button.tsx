@@ -1,7 +1,7 @@
 import {useEffect, useRef, useState} from 'react';
 import {Loader2, Sparkles, X} from 'lucide-react';
 import type {ChartAnalysisLayerContent} from './chart-analysis-layer';
-import {chartAnalysisResultSchema, analysisSteps, resolveChartAnalysisMarks, resolveAnalysisPath, reviewAnalysisPlan, type ChartAnalysis, type ChartAnalysisResult} from '../lib/chart-analysis';
+import {chartAnalysisResultSchema, analysisSteps, resolveChartAnalysisMarks, resolveAnalysisPath, reviewAnalysisPlan, CHART_ANALYSIS_TIMEOUTS, type ChartAnalysis, type ChartAnalysisResult} from '../lib/chart-analysis';
 import './chart-analysis.css';
 
 const formatDate = new Intl.DateTimeFormat('th-TH', {
@@ -65,7 +65,7 @@ export default function ChartAnalysisButton({capture, disabled, beforeRun, onBeg
     try {
       const response = await fetch(endpoint, {
         method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(chart),
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(55000)]), redirect: 'error',
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(CHART_ANALYSIS_TIMEOUTS.clientMs)]), redirect: 'error',
       });
       const data = await response.json();
       if (controller.signal.aborted) return;

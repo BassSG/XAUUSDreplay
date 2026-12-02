@@ -33,13 +33,23 @@
   pointer-events: none;
 }
 .chart-analysis-load-error {
+  position: fixed;
+  z-index: 60;
+  top: max(58px, calc(env(safe-area-inset-top) + 52px));
+  left: 50%;
+  right: auto;
+  transform: translateX(-50%);
   width: max-content;
-  max-width: min(260px, 70vw);
+  max-width: min(360px, calc(100vw - 24px));
+  padding: 7px 10px;
   color: #ffa8af;
   border-color: #975e66;
   background: #2a151a;
+  font-size: 12px;
   white-space: normal;
-  text-align: right;
+  overflow-wrap: anywhere;
+  text-align: center;
+  box-shadow: 0 8px 24px #0008;
 }
 @media (prefers-reduced-motion: reduce) {
   .chart-analysis-spinner { animation: none; }

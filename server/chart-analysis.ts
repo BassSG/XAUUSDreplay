@@ -1,5 +1,5 @@
 import type {Connect, Plugin} from 'vite';
-import {analysisPlanSchema, chartAnalysisSchema, resolveChartAnalysisPath, reviewAnalysisPlan, verifyChartAnalysisRefs, type ChartAnalysis, type ChartAnalysisResult} from '../src/lib/chart-analysis.ts';
+import {analysisPlanSchema, chartAnalysisSchema, CHART_ANALYSIS_TIMEOUTS, resolveChartAnalysisPath, reviewAnalysisPlan, verifyChartAnalysisRefs, type ChartAnalysis, type ChartAnalysisResult} from '../src/lib/chart-analysis.ts';
 import {selectAnalysisRules, selectRuleRefs} from './analysis-rules.ts';
 
 const providers = {
@@ -109,8 +109,33 @@ function normalizePlan(value: unknown) {
   return plan;
 }
 
+export type ChartAnalysisPhase = 'headers' | 'body' | 'done';
+export type ChartAnalysisFailure = 'none' | 'http' | 'parse' | 'empty' | 'transport' |
+  'headers-timeout' | 'body-timeout' | 'aborted' | 'unknown';
+export type ChartAnalysisTiming = {
+  provider: 'go' | 'free';
+  /** null until response headers arrive. */
+  status: number | null;
+  /** Phase reached before success/failure; 'done' only for a parsed plan. */
+  phase: ChartAnalysisPhase;
+  /** null when headers never arrived; otherwise time from send to headers. */
+  headersMs: number | null;
+  /** null until headers arrive; otherwise time from headers to body end/abort. */
+  bodyMs: number | null;
+  totalMs: number;
+  requestBytes: number;
+  /** null until the body is read; 0 is a valid empty body. */
+  responseBytes: number | null;
+  failure: ChartAnalysisFailure;
+};
+export type ChartAnalysisOptions = {
+  /** Optional override for tests/diagnostics; production uses the shared budgets. */
+  timeoutMs?: number;
+  onTiming?: (timing: ChartAnalysisTiming) => void;
+};
+
 export async function analyzeChart(chart: ChartAnalysis, key: string, primary: Provider,
-  send: typeof fetch = fetch): Promise<ChartAnalysisResult> {
+  send: typeof fetch = fetch, options: ChartAnalysisOptions = {}): Promise<ChartAnalysisResult> {
   const session = crypto.randomUUID();
   const bangkok = new Intl.DateTimeFormat('th-TH', {
     dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Bangkok',
@@ -130,45 +155,116 @@ export async function analyzeChart(chart: ChartAnalysis, key: string, primary: P
     conflicts: selection.conflicts, missing: selection.missing});
   async function request(provider: Provider) {
     const {url, model} = providers[provider];
-    const response = await send(url, {
-      method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(provider === 'go' ? 30000 : 16000),
-      headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + key,
-        'User-Agent': 'XAUUSDreplay-chart-analysis/1.0', 'x-opencode-session': session},
-      body: JSON.stringify({model, messages, max_tokens: 1800, reasoning_effort: 'none', stream: false,
-        response_format: {type: 'json_object'}}),
-    });
-    if (!response.ok) {
-      await response.body?.cancel();
-      throw new Error('OpenCode request rejected', {cause: response.status});
-    }
-    const data = await response.json();
-    const content = data?.choices?.[0]?.message?.content;
-    if (typeof content !== 'string' || !content.trim()) throw new Error('Empty OpenCode response');
-    let plan;
+    const body = JSON.stringify({model, messages, max_tokens: 1800, reasoning_effort: 'none', stream: false,
+      response_format: {type: 'json_object'}});
+    const requestBytes = new TextEncoder().encode(body).byteLength;
+    const started = performance.now();
+    const timeoutSignal = AbortSignal.timeout(options.timeoutMs ?? (provider === 'go'
+      ? CHART_ANALYSIS_TIMEOUTS.goMs : CHART_ANALYSIS_TIMEOUTS.freeMs));
+    let timeoutFired = false;
+    timeoutSignal.addEventListener('abort', () => { timeoutFired = true; }, {once: true});
+    let status: number | null = null;
+    let headersAt: number | null = null;
+    let headersMs: number | null = null;
+    let bodyMs: number | null = null;
+    let responseBytes: number | null = null;
+    let phase: ChartAnalysisPhase = 'headers';
+    let failure: ChartAnalysisFailure = 'none';
     try {
-      plan = analysisPlanSchema.parse(normalizePlan(JSON.parse(content)));
+      const response = await send(url, {
+        method: 'POST', redirect: 'manual', signal: timeoutSignal,
+        headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + key,
+          'User-Agent': 'XAUUSDreplay-chart-analysis/1.0', 'x-opencode-session': session},
+        body,
+      });
+      status = response.status;
+      headersAt = performance.now();
+      headersMs = headersAt - started;
+      phase = 'body';
+      if (!response.ok) {
+        failure = 'http';
+        await response.body?.cancel();
+        bodyMs = performance.now() - headersAt;
+        throw new Error('OpenCode request rejected', {cause: response.status});
+      }
+      let text: string;
+      try {
+        text = await response.text();
+      } catch (error) {
+        bodyMs = performance.now() - headersAt;
+        failure = timeoutFired ? 'body-timeout'
+          : error instanceof Error && error.name === 'AbortError' ? 'aborted' : 'transport';
+        throw error;
+      }
+      bodyMs = performance.now() - headersAt;
+      responseBytes = new TextEncoder().encode(text).byteLength;
+      let data;
+      try { data = JSON.parse(text); }
+      catch {
+        failure = 'parse';
+        throw new Error('OpenCode response unreadable', {cause: 'parse'});
+      }
+      const content = data?.choices?.[0]?.message?.content;
+      if (typeof content !== 'string' || !content.trim()) {
+        failure = 'empty';
+        throw new Error('Empty OpenCode response');
+      }
+      let plan;
+      try {
+        plan = analysisPlanSchema.parse(normalizePlan(JSON.parse(content)));
+      } catch (error) {
+        failure = 'parse';
+        const issues = error && typeof error === 'object' && Array.isArray((error as {issues?: unknown[]}).issues)
+          ? (error as {issues: {path: (string | number)[]; code: string}[]}).issues
+            .map(issue => [issue.path.join('.'), issue.code])
+          : [];
+        // Schema paths/codes only: issue messages can echo model-provided values.
+        console.warn('Chart analysis parse', provider, status, content.length,
+          error instanceof Error ? error.name : 'Error', JSON.stringify(issues).slice(0, 600));
+        throw new Error('OpenCode response unreadable', {cause: 'parse'});
+      }
+      const review = reviewAnalysisPlan(chart, plan);
+      const verified = review.plan;
+      const markerRefs = Object.fromEntries(verifyChartAnalysisRefs(chart, verified.markerRefs)
+        .map(({ref, mark}) => [mark.kind, ref]));
+      const usedRules = selectRuleRefs(ruleIds, verified.ruleRefs);
+      // The server only lets a scenario through when every ref and the order
+      // resolve against this same captured snapshot; the client resolves again.
+      const scenario = resolveChartAnalysisPath(chart, verified).length ? verified.scenario : undefined;
+      phase = 'done';
+      return {...verified, scenario, markerRefs, ruleRefs: usedRules,
+        rules: ruleBook.filter(rule => usedRules.includes(rule.id)).map(({id, title, source, page}) => ({id, title, source, page})),
+        ...(review.blocked ? {blocked: review.blocked} : {}),
+        ...(review.notes.length ? {notes: review.notes} : {}),
+        provider};
     } catch (error) {
-      const issues = error && typeof error === 'object' && Array.isArray((error as {issues?: unknown[]}).issues)
-        ? (error as {issues: {path: (string | number)[]; code: string; message: string}[]}).issues
-          .map(issue => [issue.path.join('.'), issue.code, issue.message])
-        : [];
-      console.warn('Chart analysis parse', provider, response.status, content.length,
-        error instanceof Error ? error.name : 'Error', JSON.stringify(issues).slice(0, 600));
-      throw new Error('OpenCode response unreadable', {cause: 'parse'});
+      if (failure === 'none') {
+        if (timeoutFired) failure = headersAt === null ? 'headers-timeout' : 'body-timeout';
+        else if (error instanceof Error && error.name === 'AbortError') failure = 'aborted';
+        else if (error instanceof TypeError) failure = 'transport';
+        else failure = 'unknown';
+      }
+      if (headersAt !== null && bodyMs === null) bodyMs = performance.now() - headersAt;
+      phase = headersAt === null ? 'headers' : 'body';
+      if (failure === 'headers-timeout' || failure === 'body-timeout') {
+        const timeout = new Error('OpenCode request timeout', {cause: failure});
+        timeout.name = 'TimeoutError';
+        throw timeout;
+      }
+      throw error;
+    } finally {
+      const totalMs = performance.now() - started;
+      const timing: ChartAnalysisTiming = {
+        provider, status, phase, headersMs, bodyMs, totalMs, requestBytes, responseBytes, failure,
+      };
+      try { options.onTiming?.(timing); } catch { /* diagnostics must not break the analysis */ }
+      // Timing only: no URL, key, chart content, response body or error message is logged.
+      if (totalMs >= 10000 || failure !== 'none')
+        console.warn('Chart analysis timing', provider, status ?? 0, phase, failure,
+          headersMs === null ? 'null' : Math.round(headersMs),
+          bodyMs === null ? 'null' : Math.round(bodyMs),
+          Math.round(totalMs), requestBytes, responseBytes ?? 0);
     }
-    const review = reviewAnalysisPlan(chart, plan);
-    const verified = review.plan;
-    const markerRefs = Object.fromEntries(verifyChartAnalysisRefs(chart, verified.markerRefs)
-      .map(({ref, mark}) => [mark.kind, ref]));
-    const usedRules = selectRuleRefs(ruleIds, verified.ruleRefs);
-    // The server only lets a scenario through when every ref and the order
-    // resolve against this same captured snapshot; the client resolves again.
-    const scenario = resolveChartAnalysisPath(chart, verified).length ? verified.scenario : undefined;
-    return {...verified, scenario, markerRefs, ruleRefs: usedRules,
-      rules: ruleBook.filter(rule => usedRules.includes(rule.id)).map(({id, title, source, page}) => ({id, title, source, page})),
-      ...(review.blocked ? {blocked: review.blocked} : {}),
-      ...(review.notes.length ? {notes: review.notes} : {}),
-      provider};
   }
 
   if (primary === 'go') {
@@ -208,8 +304,7 @@ async function goFailure(error: unknown, key: string, send: typeof fetch) {
     limited.reset + ' กรุณาลองใหม่';
   if (status === 429) return 'OpenCode Go จำกัดการเรียกใช้ชั่วคราว (HTTP 429) กรุณาลองใหม่';
   console.warn('Chart analysis Go failure', status,
-    error instanceof Error ? error.name : typeof error,
-    error instanceof Error ? error.message.slice(0, 80) : '');
+    error instanceof Error ? error.name : typeof error);
   return 'OpenCode Go เชื่อมต่อไม่ได้ กรุณาลองใหม่' + (status ? ' (HTTP ' + status + ')' : '');
 }
 

@@ -4,6 +4,12 @@ import type {Bar, CandleCalendar, IndicatorSpec} from './engine';
 import {candleWindow} from './live-market.ts';
 import type {StudyStatus} from './pine-fallback';
 
+/** The browser waits longer than the server budget so the Worker's own timeout
+ * reaches the client as a readable error instead of a browser network abort. */
+export const CHART_ANALYSIS_TIMEOUTS = {
+  goMs: 45000, freeMs: 16000, clientMs: 60000,
+} as const;
+
 const price = z.number().finite();
 const time = z.number().int().min(1).max(253402300799);
 const barSchema = z.object({
