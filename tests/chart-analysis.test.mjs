@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import {analyzeChart, analysisPrompt} from '../server/chart-analysis.ts';
 import {handleChartAnalysis} from '../server/chart-analysis-worker.ts';
 import {replayAnalysisContext} from '../src/lib/chart-analysis-context.ts';
-import {captureChartAnalysis, analysisSteps, analysisPathText, chartAnalysisSchema, analysisPlanSchema, CHART_ANALYSIS_TIMEOUTS, resolveChartAnalysisMarks, resolveChartAnalysisPath, resolveAnalysisPath, resolveConditionalPath, reviewAnalysisPlan} from '../src/lib/chart-analysis.ts';
+import {captureChartAnalysis, analysisSteps, analysisPathText, chartAnalysisSchema, analysisPlanSchema, withChartAnalysisContext, CHART_ANALYSIS_TIMEOUTS, resolveChartAnalysisMarks, resolveChartAnalysisPath, resolveAnalysisPath, resolveConditionalPath, reviewAnalysisPlan} from '../src/lib/chart-analysis.ts';
 import {buildMiniDiagram, analysisPathPresentation, placeMiniDiagram, buildAnalysisGuidance, estimateTextWidth, fitGuidanceText, splitGuidanceText} from '../src/lib/chart-analysis-diagram.ts';
 
 const chart = {
@@ -1264,4 +1264,67 @@ test('Worker input rejects a forming, misplaced or duplicated context candle or 
   ]) {
     assert.equal(chartAnalysisSchema.safeParse({...active, contextFrames}).success, false);
   }
+});
+
+test('whole-set XAUUSD capture includes an older extreme and separates the lower execution frame', () => {
+  const start = Date.parse('2026-12-01T00:00:00Z') / 1000;
+  const row = (time, high) => ({time, open: 3500, high, low: 3490, close: 3505, volume: 5});
+  const active = Array.from({length: 220}, (_, i) => row(start + i * 900, i === 5 ? 3890 : 3520));
+  const asOf = start + 219 * 900;
+  const m5 = Array.from({length: 40}, (_, i) => row(asOf - (40 - i) * 300, 3540));
+  const chart = captureChartAnalysis({mode: 'replay', symbol: 'XAUUSD', source: 'fixture', calendar: 'utc',
+    timeframeSeconds: 900, asOf}, active, [], {drawings: [], tables: [], studies: [], current: true},
+    [{timeframeSeconds: 300, bars: m5}]);
+  assert.equal(chart.history.barCount, 219);
+  assert.equal(chart.history.blocks[0].high, 3890);
+  assert.equal(chart.history.blocks[0].highTime, start + 5 * 900);
+  assert.equal(chart.history.blocks.at(-1).lastTime, asOf - 900);
+  assert.equal(chart.contextFrames.find(frame => frame.timeframeSeconds === 300).history.barCount, 40);
+  assert.ok(!chart.bars.some(bar => bar.high === 3890), 'distant context is not a drawing anchor');
+});
+
+test('whole-set Worker keeps the wider report but removes execution when evidence is missing', async () => {
+  const asOf = Date.parse('2026-12-02T13:15:00Z') / 1000;
+  const bar = (time) => ({time, open: 3500, high: 3520, low: 3490, close: 3505, volume: 5});
+  const chart = captureChartAnalysis({mode: 'replay', symbol: 'XAUUSD', calendar: 'utc',
+    timeframeSeconds: 900, asOf}, [bar(asOf - 900)], [],
+    {drawings: [], tables: [], studies: [], current: true});
+  const response = await handleChartAnalysis(new Request('https://worker.example/api/chart-analysis', {
+    method: 'POST', headers: {Origin: 'https://basssg.github.io', 'Content-Type': 'application/json'},
+    body: JSON.stringify(chart),
+  }), {XAU_CHART_ANALYSIS_KEY: 'fixture-key', ANALYSIS_PRIMARY: 'go',
+    ANALYSIS_LIMIT: {limit: async () => ({success: true})}}, async (_, options) => {
+    const input = JSON.parse(JSON.parse(options.body).messages[1].content);
+    assert.equal(input.history.barCount, 1);
+    assert.ok(input.missingContextTimeframes.includes('5m'));
+    assert.ok(input.missingDeskSources.includes('dxy'));
+    return Response.json({choices: [{message: {content: JSON.stringify({
+      bias: 'long', direction: 'long', strategicBias: 'short', tacticalBias: 'long',
+      reason: 'ฟื้นตัว', overview: 'กรอบใหญ่ยังอ่อน', watch: 'รอ', confirmation: 'ปิดเหนือ 3520',
+      invalidation: 'หลุด 3490', triggerSide: 'above', onConfirm: 'Long',
+      markerRefs: {confirmation: 'b1.high', invalidation: 'b1.low'},
+      deskSections: {'03': 'ภาพใหญ่ยังอ่อน', '12': 'เข้าเดี๋ยวนี้', '14': 'ผ่าน', '20': 'พร้อมเข้า'},
+    })}}]});
+  });
+  const result = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(result.bias, 'wait');
+  assert.match(result.blocked, /M5/);
+  assert.equal(result.strategicBias, 'short');
+  assert.equal(result.tacticalBias, 'long');
+  assert.deepEqual(result.markerRefs, {});
+  assert.equal(result.direction, undefined);
+  assert.equal(result.onConfirm, undefined);
+  assert.deepEqual(result.deskSections, {'03': 'ภาพใหญ่ยังอ่อน'});
+});
+
+test('a short native Replay result cannot replace a longer captured timeframe', () => {
+  const asOf = Date.parse('2026-12-02T13:15:00Z') / 1000;
+  const bar = (time) => ({time, open: 3500, high: 3520, low: 3490, close: 3505, volume: 5});
+  const m5 = Array.from({length: 60}, (_, i) => bar(asOf - (60 - i) * 300));
+  const chart = captureChartAnalysis({mode: 'replay', symbol: 'XAUUSD', calendar: 'utc',
+    timeframeSeconds: 900, asOf}, [bar(asOf - 900)], [],
+    {drawings: [], tables: [], studies: [], current: true}, [{timeframeSeconds: 300, bars: m5}]);
+  const updated = withChartAnalysisContext(chart, [{timeframeSeconds: 300, bars: m5.slice(-5)}]);
+  assert.equal(updated.contextFrames[0].history.barCount, 60);
 });

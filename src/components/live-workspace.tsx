@@ -5,8 +5,9 @@ import InlineReplayControls from './inline-replay-controls';
 import {useInlineReplay} from '../lib/use-inline-replay';
 import ChartAnalysisButton from './chart-analysis-button';
 import {useChartAnalysisLayer} from './chart-analysis-layer';
-import {captureChartAnalysis, closedCandleWindow, maxContextBars} from '../lib/chart-analysis';
-import {replayAnalysisContext} from '../lib/chart-analysis-context';
+import {analysisPeriods, captureChartAnalysis, closedCandleWindow, maxContextBars, type AnalysisPeriod,
+  type ChartAnalysis, type ChartAnalysisContextSource} from '../lib/chart-analysis';
+import {replayAnalysisBars, replayAnalysisContext, weeklyAnalysisBars} from '../lib/chart-analysis-context';
 import {createPineHistoryLoader, requestMarket} from '../lib/live-feed';
 import {forexSnapshot} from '../lib/forex-feed';
 import {useReplayChartFrames} from '../lib/use-inline-replay-studies';
@@ -39,8 +40,8 @@ import {replayBatch,type LiveViewport} from '../lib/chart-tools';
 import {drawingTools} from '../lib/drawing-definitions';
 import {positionMetrics} from '../lib/drawing-geometry';
 import {forwardPlan, forwardQuoteMaxAge, isFreshForwardQuote, matchesForwardPlan, startForwardTest, updateForwardTest} from '../lib/forward-test';
-import type {Drawing, DrawingKind, IndicatorSpec, Trade} from '../lib/engine';
-import {candleWindow, olderPageSize, periods, readBars, type Period} from '../lib/live-market';
+import type {Bar, Drawing, DrawingKind, IndicatorSpec, Trade} from '../lib/engine';
+import {candleWindow, mergeClosedBars, olderPageSize, periods, readBars, recentBarsSize, type Period} from '../lib/live-market';
 import type {LiveStudy} from '../lib/live-indicators';
 import {useLiveFeed} from '../lib/use-live-market';
 import {useDialog} from '../lib/use-dialog';
@@ -301,6 +302,60 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
   const analysisScope = [symbol, period, layoutVersion, replay.picking ? 'picking' : replaying
     ? 'replay:' + replay.id + ':' + replayAsOf : market.archive ? market.key : historical.length ? 'backup' : 'live'].join(':');
   const analysis = useChartAnalysisLayer(analysisScope);
+  const contextReads = new Map<Period, Promise<Bar[]>>();
+  let replayContext: ChartAnalysisContextSource[] | undefined;
+  let contextSnapshot: ChartAnalysis | undefined;
+
+  async function loadAnalysisContext(tf: AnalysisPeriod, snapshot: ChartAnalysis, signal: AbortSignal) {
+    if (contextSnapshot !== snapshot) {
+      contextSnapshot = snapshot;
+      contextReads.clear();
+      replayContext = undefined;
+    }
+    const nativePeriod = tf === '1w' ? '1d' : tf;
+    let request = contextReads.get(nativePeriod);
+    if (!request) {
+      request = loadNativeAnalysisBars(nativePeriod, snapshot, signal);
+      contextReads.set(nativePeriod, request);
+    }
+    const native = await request.catch(() => []);
+    const seconds = analysisPeriods[tf];
+    const cutoff = {asOf: snapshot.asOf, calendar: snapshot.calendar, timeframeSeconds: seconds};
+    const selected = tf === '1w' ? weeklyAnalysisBars(native, snapshot.asOf, snapshot.calendar ?? 'eightcap')
+      : native.filter(bar => closedCandleWindow(cutoff, bar));
+    if (!replaying) return selected;
+
+    const local = replay.frames[period]?.revealed ?? [];
+    replayContext ??= replayAnalysisContext(local, periods[replay.base ?? period],
+      snapshot.timeframeSeconds, snapshot.asOf, 'eightcap', symbol);
+    const derived = replayContext.find(frame => frame.timeframeSeconds === seconds)?.bars ?? [];
+    const combined = new Map(derived.map(bar => [bar.time, bar]));
+    for (const bar of selected) combined.set(bar.time, bar);
+    return [...combined.values()].sort((a, b) => a.time - b.time);
+  }
+
+  async function loadNativeAnalysisBars(tf: Period, snapshot: ChartAnalysis, signal: AbortSignal) {
+    const seconds = periods[tf];
+    const cutoff = {asOf: snapshot.asOf, calendar: snapshot.calendar, timeframeSeconds: seconds};
+    if (replaying || market.archive) {
+      const before = candleWindow(snapshot.asOf, seconds, snapshot.calendar).open;
+      const archiveSignal = AbortSignal.any([signal, AbortSignal.timeout(5500)]);
+      return analysisHistory({period: tf, before, limit: recentBarsSize}, snapshot.asOf, archiveSignal, true);
+    }
+    if (tf === period) return market.studyBars;
+    const frame = timeframes[tf].market;
+    const cached = frame.archive || frame.findingWindow ? [] :
+      frame.closed.filter(bar => closedCandleWindow(cutoff, bar));
+    const last = cached.at(-1);
+    const now = quote?.status === 'closed' ? Math.min(quote.time, snapshot.asOf) : snapshot.asOf;
+    const targetCount = symbol === 'XAUUSD' ? recentBarsSize : maxContextBars;
+    if (!frame.barError && cached.length >= targetCount && last &&
+      now - candleWindow(last.time, seconds, snapshot.calendar).close < seconds) return cached;
+    const fresh = forex ? await forexSnapshot(symbol, tf, signal)
+      : spot ? (await spotSnapshot(symbol, tf, signal, () => snapshot.asOf)).closed
+      : readBars(await requestMarket('bars/' + tf, signal), seconds, snapshot.asOf);
+    return mergeClosedBars(cached, fresh, Infinity);
+  }
   const {advance,setPlaying}=replay;
   useEffect(()=>{
     if(!replaying||!replay.playing||replay.loading)return;
@@ -750,40 +805,13 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
         </span>
       </div>
       <div className="live-header-shortcuts">
-        <ChartAnalysisButton key={analysisScope} onBegin={analysis.clear} onPublish={analysis.publish}
+        <ChartAnalysisButton key={analysisScope} desk={symbol === 'XAUUSD'} onBegin={analysis.clear} onPublish={analysis.publish}
           disabled={!(replaying ? bars.length : market.studyBars.length) || (!replaying && (market.quoteError || !Number.isFinite(market.livePrice)))
             || replay.picking || (replaying && replay.loading)}
           beforeRun={replaying ? () => setPlaying(false) : undefined}
-          loadContext={async (tf, snapshot, signal) => {
-            const seconds = periods[tf];
-            const cutoff = {asOf: snapshot.asOf, calendar: snapshot.calendar, timeframeSeconds: seconds};
-            if (replaying || market.archive) {
-              const before = candleWindow(snapshot.asOf, seconds, snapshot.calendar).open;
-              const archiveSignal = AbortSignal.any([signal, AbortSignal.timeout(5500)]);
-              const native = await analysisHistory({period: tf, before, limit: maxContextBars},
-                snapshot.asOf, archiveSignal, true).catch(() => []);
-              const closed = native.filter(bar => closedCandleWindow(cutoff, bar));
-              if (!replaying || closed.length >= maxContextBars) return closed;
-              const local = replay.frames[period]?.revealed ?? [];
-              const derived = replayAnalysisContext(local, periods[replay.base ?? period],
-                snapshot.timeframeSeconds, snapshot.asOf, 'eightcap').find(frame => frame.timeframeSeconds === seconds)?.bars ?? [];
-              const merged = new Map(derived.map(bar => [bar.time, bar]));
-              for (const bar of closed) merged.set(bar.time, bar);
-              return [...merged.values()].sort((a, b) => a.time - b.time);
-            }
-            const frame = timeframes[tf].market;
-            const cached = frame.archive || frame.findingWindow ? [] :
-              frame.closed.filter(bar => closedCandleWindow(cutoff, bar));
-            const last = cached.at(-1);
-            const now = quote?.status === 'closed' ? Math.min(quote.time, snapshot.asOf) : snapshot.asOf;
-            if (!frame.barError && cached.length >= maxContextBars && last &&
-              now - candleWindow(last.time, seconds, snapshot.calendar).close < seconds) return cached;
-            if (forex) return forexSnapshot(symbol, tf, signal);
-            if (spot) return (await spotSnapshot(symbol, tf, signal, () => snapshot.asOf, maxContextBars + 1)).closed;
-            return readBars(await requestMarket('bars/' + tf, signal, {limit: maxContextBars + 1}), seconds, snapshot.asOf);
-          }}
+          loadContext={loadAnalysisContext}
           capture={() => {
-            const sourceBars = replaying ? bars : market.studyBars;
+            const sourceBars = replaying ? replay.frames[period]?.bars ?? [] : market.studyBars;
             const last = sourceBars.at(-1);
             if (!last) return null;
             if (!replaying && (market.quoteError || !Number.isFinite(market.livePrice))) return null;
@@ -797,13 +825,19 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
             if (!asOf || asOf <= last.time) return null;
             const settledThrough = !replaying && !market.archive && minuteBased && market.minuteTime
               ? Math.min(asOf, market.minuteTime + 60) : asOf;
+            const revealed = replay.frames[period]?.revealed ?? [];
+            const firstRevealed = revealed[0]?.time;
+            const settledBars = replaying && firstRevealed !== undefined ? [
+              ...sourceBars.filter(bar => candleWindow(bar.time, periods[period], calendar).close <= firstRevealed),
+              ...replayAnalysisBars(revealed, periods[replay.base ?? period], periods[period], asOf, calendar),
+            ] : sourceBars;
             const livePrice = !replaying && !market.archive && quote && Number.isFinite(quote.bid)
               ? {value: quote.bid, time: quote.time, kind: 'bid' as const, status: quote.status} : undefined;
             return captureChartAnalysis({mode: replaying ? 'replay' : 'live',
               source: instrument.source, symbol, label: instrument.label,
               market: symbol === 'XAUUSD' ? 'metal' : forex ? 'forex' : 'crypto',
               currency: instrument.currency, pricePrecision: instrument.pricePrecision,
-              timeframeSeconds: periods[period], asOf, calendar, livePrice, settledThrough}, sourceBars, jobs, {
+              timeframeSeconds: periods[period], asOf, calendar, livePrice, settledThrough}, settledBars, jobs, {
               drawings: pine.completed.drawings, tables: pine.completed.tables,
               studies: pine.completed.studies, current: pine.completed.key === pine.requestedKey,
             });

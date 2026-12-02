@@ -1,8 +1,10 @@
 import {z} from 'zod';
 import type {PineDrawing, PineTable} from '../components/replay-chart';
-import type {Bar, CandleCalendar, IndicatorSpec} from './engine';
+import {brokerTimeToUtc, utcToBrokerTime, type Bar, type CandleCalendar, type IndicatorSpec} from './engine.ts';
 import {candleWindow, periods} from './live-market.ts';
 import type {StudyStatus} from './pine-fallback';
+import {analysisHistorySchema, deskEvidenceSchema, deskSectionTextSchema, deskSessionRangesSchema, isTradingDesk,
+  deskExecutionSections, summarizeAnalysisHistory, summarizeDeskSessions} from './chart-analysis-desk.ts';
 
 /** The browser waits longer than the server budget so the Worker's own timeout
  * reaches the client as a readable error instead of a browser network abort. */
@@ -26,11 +28,24 @@ const indicatorSchema = z.object({
   rows: z.array(z.array(z.string().max(120)).max(6)).max(16).optional(),
 });
 const contextPeriods = ['1d', '4h', '1h', '15m'] as const;
+const deskPeriods = ['1w', ...contextPeriods, '5m'] as const;
+export const analysisPeriods = {...periods, '1w': 604800} as const;
+export type AnalysisPeriod = typeof deskPeriods[number];
 const minContextBars = 4;
 export const maxContextBars = 16;
 
-export function chartAnalysisContextPeriods(timeframeSeconds: number) {
-  return contextPeriods.filter(period => periods[period] > timeframeSeconds);
+export function chartAnalysisContextPeriods(chart: {timeframeSeconds: number; symbol?: string}): AnalysisPeriod[] {
+  if (isTradingDesk(chart)) return deskPeriods.filter(period => analysisPeriods[period] !== chart.timeframeSeconds);
+  return contextPeriods.filter(period => analysisPeriods[period] > chart.timeframeSeconds);
+}
+
+export function analysisPeriodWindow(time: number, seconds: number, calendar: CandleCalendar) {
+  if (seconds !== analysisPeriods['1w']) return candleWindow(time, seconds, calendar);
+  const raw = calendar === 'eightcap' ? utcToBrokerTime(time) : time;
+  const monday = Math.floor((raw - 345600) / seconds) * seconds + 345600;
+  return calendar === 'eightcap'
+    ? {open: brokerTimeToUtc(monday), close: brokerTimeToUtc(monday + seconds)}
+    : {open: monday, close: monday + seconds};
 }
 
 export type ChartAnalysisContextSource = {timeframeSeconds: number; bars: readonly z.infer<typeof barSchema>[]};
@@ -57,10 +72,14 @@ export const chartAnalysisSchema = z.object({
   }).optional(),
   bars: z.array(barSchema).min(1).max(24),
   indicators: z.array(indicatorSchema).max(2),
+  history: analysisHistorySchema.optional(),
+  deskEvidence: deskEvidenceSchema.optional(),
+  deskSessionRanges: deskSessionRangesSchema.optional(),
   contextFrames: z.array(z.object({
     timeframeSeconds: z.number().int(),
     bars: z.array(barSchema).min(minContextBars).max(maxContextBars),
-  })).max(contextPeriods.length).optional(),
+    history: analysisHistorySchema.optional(),
+  })).max(deskPeriods.length).optional(),
 }).refine(chart => chart.bars.every((bar, i) =>
   bar.time < chart.asOf && (i === 0 || chart.bars[i - 1].time < bar.time)))
   // A bar is evidence only when its complete candle window closed before the
@@ -74,9 +93,17 @@ export const chartAnalysisSchema = z.object({
       const close = candleClose(bar.time, chart.timeframeSeconds, chart.calendar ?? 'eightcap');
       return close !== undefined && close <= chart.asOf;
     })))
+  .refine(chart => (chart.history === undefined ||
+    historyMatches(chart.history, chart.bars, chart.timeframeSeconds, chart.asOf, chart.calendar ?? 'eightcap')) &&
+    (chart.deskEvidence === undefined || (isTradingDesk(chart) &&
+      Object.values(chart.deskEvidence).every(item => item.observedAt <= chart.asOf))) &&
+    (chart.deskSessionRanges === undefined || (isTradingDesk(chart) && chart.deskSessionRanges.every((range, i, all) =>
+      range.lastTime < chart.asOf && (i === 0 || all[i - 1].lastTime < range.firstTime)))))
   .refine(chart => chart.contextFrames?.every((frame, i, frames) =>
-    chartAnalysisContextPeriods(chart.timeframeSeconds).some(period => periods[period] === frame.timeframeSeconds) &&
+    chartAnalysisContextPeriods(chart).some(period => analysisPeriods[period] === frame.timeframeSeconds) &&
     (i === 0 || frames[i - 1].timeframeSeconds > frame.timeframeSeconds) &&
+    (frame.history === undefined ||
+      historyMatches(frame.history, frame.bars, frame.timeframeSeconds, chart.asOf, chart.calendar ?? 'eightcap')) &&
     frame.bars.every((bar, j) => {
       const window = analysisCandleWindow(bar.time, frame.timeframeSeconds, chart.calendar ?? 'eightcap');
       return window?.open === bar.time && window.close <= chart.asOf &&
@@ -87,11 +114,23 @@ export type ChartAnalysis = z.infer<typeof chartAnalysisSchema>;
 
 // The broker DST handover has no candle; an unverifiable bar is not evidence.
 function analysisCandleWindow(time: number, seconds: number, calendar: CandleCalendar) {
-  try { return candleWindow(time, seconds, calendar); } catch { return undefined; }
+  try { return analysisPeriodWindow(time, seconds, calendar); } catch { return undefined; }
 }
 
 function candleClose(time: number, seconds: number, calendar: CandleCalendar) {
   return analysisCandleWindow(time, seconds, calendar)?.close;
+}
+
+function historyMatches(history: z.infer<typeof analysisHistorySchema>, bars: readonly {time: number}[],
+  seconds: number, asOf: number, calendar: CandleCalendar) {
+  return history.barCount >= bars.length && history.blocks[0].firstTime <= bars[0].time &&
+    history.blocks.at(-1)?.lastTime === bars.at(-1)?.time &&
+    history.blocks.every(block => {
+      const last = analysisCandleWindow(block.lastTime, seconds, calendar);
+      return last?.open === block.lastTime && last.close <= asOf &&
+        [block.firstTime, block.highTime, block.lowTime].every(time =>
+          analysisCandleWindow(time, seconds, calendar)?.open === time);
+    });
 }
 
 export function closedCandleWindow(
@@ -104,19 +143,33 @@ export function closedCandleWindow(
 
 export function withChartAnalysisContext(chart: ChartAnalysis, sources: readonly ChartAnalysisContextSource[]): ChartAnalysis {
   const calendar = chart.calendar ?? 'eightcap';
-  const contextFrames = chartAnalysisContextPeriods(chart.timeframeSeconds).flatMap(period => {
-    const timeframeSeconds = periods[period];
+  const contextFrames = chartAnalysisContextPeriods(chart).flatMap(period => {
+    const timeframeSeconds = analysisPeriods[period];
     const source = sources.find(candidate => candidate.timeframeSeconds === timeframeSeconds);
+    const existing = chart.contextFrames?.find(frame => frame.timeframeSeconds === timeframeSeconds);
     const bars = source?.bars.filter(bar => {
       const window = analysisCandleWindow(bar.time, timeframeSeconds, calendar);
       return window?.open === bar.time && window.close <= chart.asOf;
-    }).slice(-maxContextBars).map(({time, open, high, low, close}) => ({time, open, high, low, close}));
-    if (bars && bars.length >= minContextBars) return [{timeframeSeconds, bars}];
-    const existing = chart.contextFrames?.find(frame => frame.timeframeSeconds === timeframeSeconds);
+    });
+    if (bars && bars.length >= minContextBars && bars.length >= (existing?.history?.barCount ?? 0)) {
+      const candidate = {timeframeSeconds, history: isTradingDesk(chart) ? summarizeAnalysisHistory(bars) : undefined,
+        bars: bars.slice(-maxContextBars).map(({time, open, high, low, close}) => ({time, open, high, low, close}))};
+      if (chartAnalysisSchema.safeParse({...chart, contextFrames: [candidate]}).success) return [candidate];
+    }
     return existing ? [existing] : [];
   });
-  const result = chartAnalysisSchema.safeParse({...chart, contextFrames});
-  return result.success ? result.data : {...chart, contextFrames: []};
+  const sessionBars = sources.find(source => source.timeframeSeconds === analysisPeriods['15m'])?.bars;
+  const closedSessions = isTradingDesk(chart) && sessionBars && chart.timeframeSeconds !== analysisPeriods['15m']
+    ? sessionBars.filter(bar => closedCandleWindow({...chart, timeframeSeconds: analysisPeriods['15m']}, bar)) : [];
+  const deskSessionRanges = closedSessions.length
+    ? summarizeDeskSessions(closedSessions) : undefined;
+  const activeSessions = chart.deskSessionRanges;
+  const useLoadedSessions = deskSessionRanges?.length && (!activeSessions?.length ||
+    deskSessionRanges.at(-1)!.lastTime > activeSessions.at(-1)!.lastTime ||
+    (deskSessionRanges.at(-1)!.lastTime === activeSessions.at(-1)!.lastTime &&
+      deskSessionRanges[0].firstTime <= activeSessions[0].firstTime));
+  const result = chartAnalysisSchema.safeParse({...chart, contextFrames, deskSessionRanges: useLoadedSessions ? deskSessionRanges : activeSessions});
+  return result.success ? result.data : chart;
 }
 
 const markerKinds = ['watch', 'confirmation', 'invalidation'] as const;
@@ -196,6 +249,9 @@ export const analysisPlanSchema = z.object({
   bias: z.enum(['long', 'short', 'wait']),
   reason: z.string().trim().min(1).max(650),
   overview: z.string().trim().min(1).max(420).optional().catch(undefined),
+  strategicBias: z.enum(['long', 'short', 'wait']).optional().catch(undefined),
+  tacticalBias: z.enum(['long', 'short', 'wait']).optional().catch(undefined),
+  deskSections: deskSectionTextSchema.optional().catch(undefined),
   watch: z.string().trim().min(1).max(650),
   confirmation: z.string().trim().min(1).max(650),
   invalidation: z.string().trim().min(1).max(650),
@@ -457,6 +513,22 @@ function planSides(text: string) {
 
 export type AnalysisPlanReview = {plan: AnalysisPlan; blocked?: string; notes: string[]};
 
+export function deskExecutionBlock(chart: ChartAnalysis) {
+  if (!isTradingDesk(chart) || !chart.history) return undefined;
+  const missing: string[] = [];
+  for (const [seconds, name] of [[analysisPeriods['15m'], 'M15'], [analysisPeriods['5m'], 'M5']] as const) {
+    const bars = chart.timeframeSeconds === seconds ? chart.bars
+      : chart.contextFrames?.find(frame => frame.timeframeSeconds === seconds)?.bars;
+    const last = bars?.at(-1);
+    const close = last && candleClose(last.time, seconds, chart.calendar ?? 'eightcap');
+    if (close === undefined || chart.asOf - close >= seconds) missing.push(name);
+  }
+  if (!chart.deskEvidence?.dxy) missing.push('DXY');
+  if (!chart.deskEvidence?.macro) missing.push('ข่าว');
+  if (!chart.deskEvidence?.risk) missing.push('ต้นทุนและความเสี่ยง');
+  return missing.length ? 'รอหลักฐานที่ใช้ยืนยันได้ · ' + missing.join(' / ') : undefined;
+}
+
 // The model returns free text plus a few structured refs. Before either the
 // Worker or the chart accepts a plan, the text, the direction and the levels
 // must agree. A contradiction removes the pass branch and falls back to WAIT
@@ -511,11 +583,20 @@ export function reviewAnalysisPlan(chart: ChartAnalysis, input: AnalysisPlan): A
     notes.push('ตัดจุดยกเลิกที่ราคาในข้อความไม่ตรงกับเส้น');
   }
 
+  const missingDeskEvidence = deskExecutionBlock(chart);
+  if (missingDeskEvidence && (plan.bias !== 'wait' || plan.direction || plan.triggerSide || plan.onConfirm || plan.scenario)) {
+    block(missingDeskEvidence);
+  }
+  if ((missingDeskEvidence || blocked) && isTradingDesk(chart) && chart.history && plan.deskSections) {
+    plan.deskSections = Object.fromEntries(Object.entries(plan.deskSections)
+      .filter(([id]) => !deskExecutionSections.has(id)));
+  }
+
   if (blocked) {
     // A stopped plan must not leak any actionable branch, level or reason.
     // The older schema still requires these text fields, so every one is
     // replaced with the same short WAIT instead of an old plan sentence.
-    const wait = 'รอประเมินใหม่เมื่อแท่งปิด';
+    const wait = blocked === missingDeskEvidence ? 'รอประเมินใหม่เมื่อหลักฐานครบ' : 'รอประเมินใหม่เมื่อแท่งปิด';
     plan.bias = 'wait';
     plan.reason = blocked + ' จึง' + wait;
     plan.watch = wait;
@@ -599,7 +680,9 @@ export function captureChartAnalysis(
   }
   const result = chartAnalysisSchema.safeParse({...context, calendar,
     lastClosedTime: last.time, lastClosedAt: candleWindow(last.time, context.timeframeSeconds, calendar).close,
-    bars: candles, indicators});
+    bars: candles, history: isTradingDesk(context) ? summarizeAnalysisHistory(closed) : undefined, indicators,
+    deskSessionRanges: isTradingDesk(context) && context.timeframeSeconds <= analysisPeriods['15m']
+      ? summarizeDeskSessions(closed) : undefined});
   if (!result.success) return null;
   return contextSources ? withChartAnalysisContext(result.data, contextSources) : result.data;
 }

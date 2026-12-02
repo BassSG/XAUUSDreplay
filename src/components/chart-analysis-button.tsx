@@ -1,8 +1,10 @@
 import {useEffect, useRef, useState} from 'react';
-import {Loader2, Sparkles, X} from 'lucide-react';
+import {ListChecks, Loader2, Sparkles, X} from 'lucide-react';
 import type {ChartAnalysisLayerContent} from './chart-analysis-layer';
 import {chartAnalysisResultSchema, analysisSteps, chartAnalysisContextPeriods, resolveChartAnalysisMarks, resolveAnalysisPath, reviewAnalysisPlan, withChartAnalysisContext, CHART_ANALYSIS_TIMEOUTS, type ChartAnalysis, type ChartAnalysisContextSource, type ChartAnalysisResult} from '../lib/chart-analysis';
-import {periods, type Period} from '../lib/live-market';
+import {analysisPeriods, type AnalysisPeriod} from '../lib/chart-analysis';
+import {deskEvidenceAt, isTradingDesk, readDeskEvidence, writeDeskEvidence, type DeskEvidence} from '../lib/chart-analysis-desk';
+import {DeskAnalysisReport, DeskEvidenceEditor} from './chart-analysis-desk-panel';
 import './chart-analysis.css';
 
 const formatDate = new Intl.DateTimeFormat('th-TH', {
@@ -18,7 +20,7 @@ const day = new Intl.DateTimeFormat('en-CA', {timeZone: 'Asia/Bangkok'});
 const priceText = (value: number, precision: number) => new Intl.NumberFormat('en-US',
   {minimumFractionDigits: precision, maximumFractionDigits: precision}).format(value);
 const priceStatus = {live: 'live', stale: 'ล่าช้า', closed: 'ตลาดปิด'} as const;
-const contextNames: Partial<Record<Period, string>> = {'15m': 'M15', '1h': 'H1', '4h': 'H4', '1d': 'D1'};
+const contextNames: Record<AnalysisPeriod, string> = {'5m': 'M5', '15m': 'M15', '1h': 'H1', '4h': 'H4', '1d': 'D1', '1w': 'W1'};
 
 function marketReference(snapshot: ChartAnalysis) {
   const precision = snapshot.pricePrecision ?? 2;
@@ -43,9 +45,10 @@ const endpoint = local ? import.meta.env.BASE_URL + 'api/chart-analysis'
   : 'https://xauusd-replay-analysis.bass1135.workers.dev/api/chart-analysis';
 const biasNames = {long: 'ให้น้ำหนักฝั่ง Long', short: 'ให้น้ำหนักฝั่ง Short', wait: 'รอดู'};
 
-export default function ChartAnalysisButton({capture, loadContext, disabled, beforeRun, onBegin, onPublish}: {
+export default function ChartAnalysisButton({capture, loadContext, desk, disabled, beforeRun, onBegin, onPublish}: {
   capture: () => ChartAnalysis | null; disabled?: boolean; beforeRun?: () => void;
-  loadContext?: (period: Period, chart: ChartAnalysis, signal: AbortSignal) => Promise<ChartAnalysisContextSource['bars']>;
+  desk?: boolean;
+  loadContext?: (period: AnalysisPeriod, chart: ChartAnalysis, signal: AbortSignal) => Promise<ChartAnalysisContextSource['bars']>;
   onBegin: () => void;
   onPublish: (layer: ChartAnalysisLayerContent) => void;
 }) {
@@ -57,6 +60,13 @@ export default function ChartAnalysisButton({capture, loadContext, disabled, bef
   const [loading, setLoading] = useState(false);
   const [answer, setAnswer] = useState<ChartAnalysisResult>();
   const [error, setError] = useState('');
+  const [deskEvidence, setDeskEvidence] = useState<DeskEvidence>(() => desk ? readDeskEvidence() : {});
+  const [evidenceStorageError, setEvidenceStorageError] = useState(false);
+
+  function updateDeskEvidence(value: DeskEvidence) {
+    setDeskEvidence(value);
+    setEvidenceStorageError(!writeDeskEvidence(value));
+  }
 
   async function request(captured: ChartAnalysis) {
     if (running.current) return;
@@ -67,18 +77,19 @@ export default function ChartAnalysisButton({capture, loadContext, disabled, bef
     setError('');
     try {
       let chart = captured;
-      const contextPeriods = chartAnalysisContextPeriods(captured.timeframeSeconds);
+      const contextPeriods = chartAnalysisContextPeriods(captured);
       if (loadContext && contextPeriods.length) {
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(7500)]);
         const deadline = new Promise<ChartAnalysisContextSource['bars']>(resolve =>
           signal.addEventListener('abort', () => resolve([]), {once: true}));
         const sources = await Promise.all(contextPeriods.map(async period => ({
-          timeframeSeconds: periods[period],
+          timeframeSeconds: analysisPeriods[period],
           bars: await Promise.race([loadContext(period, captured, signal).catch(() => []), deadline]),
         })));
         chart = withChartAnalysisContext(captured, sources);
       }
       if (controller.signal.aborted) return;
+      if (isTradingDesk(chart)) chart = {...chart, deskEvidence: deskEvidenceAt(deskEvidence, chart.asOf)};
       setSnapshot(chart);
       const response = await fetch(endpoint, {
         method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(chart),
@@ -108,7 +119,7 @@ export default function ChartAnalysisButton({capture, loadContext, disabled, bef
         onPublish({bias: verified.bias, asOf: chart.asOf, marks, steps, path,
           lastBarTime: chart.bars.at(-1)?.time ?? chart.asOf,
           pricePrecision: chart.pricePrecision ?? 2,
-          openDetails: () => dialog.current?.showModal()});
+          openDetails: () => { if (!dialog.current?.open) dialog.current?.showModal(); }});
         // The chart stays open after loading; the plan label/summary is the way
         // back into the details instead of an automatic dialog.
       }
@@ -145,6 +156,9 @@ export default function ChartAnalysisButton({capture, loadContext, disabled, bef
       {loading && <span className="chart-analysis-loading" role="status" aria-live="polite">กำลังวิเคราะห์</span>}
       {error && !loading && <span className="chart-analysis-load-error" role="alert">{error}</span>}
     </span>
+    {desk && <button type="button" className="icon-button chart-analysis-context-trigger"
+      aria-label="หลักฐานประกอบปุ่มวิเศษ" title="หลักฐานประกอบปุ่มวิเศษ"
+      onClick={() => { if (!dialog.current?.open) dialog.current?.showModal(); }}><ListChecks size={16} aria-hidden="true"/></button>}
     <dialog ref={dialog} className="modal chart-analysis-dialog" aria-label="วิเคราะห์กราฟ" aria-modal="true">
       <header className="modal-head">
         <h2>วิเคราะห์กราฟ</h2>
@@ -159,9 +173,9 @@ export default function ChartAnalysisButton({capture, loadContext, disabled, bef
         ? snapshot.indicators.map(indicator => indicator.name).join(' · ')
         : 'ข้อมูลแท่งราคา'}</p>}
       {snapshot && (() => {
-        const expected = chartAnalysisContextPeriods(snapshot.timeframeSeconds);
+        const expected = chartAnalysisContextPeriods(snapshot);
         if (!expected.length) return null;
-        const available = expected.filter(period => snapshot.contextFrames?.some(frame => frame.timeframeSeconds === periods[period]));
+        const available = expected.filter(period => snapshot.contextFrames?.some(frame => frame.timeframeSeconds === analysisPeriods[period]));
         const missing = expected.filter(period => !available.includes(period));
         return <p className="muted">
           ภาพกว้าง: {available.length ? available.map(period => contextNames[period]).join(' · ') : 'ใช้ประวัติกรอบที่เปิด'}
@@ -180,7 +194,7 @@ export default function ChartAnalysisButton({capture, loadContext, disabled, bef
           {answer.overview && <p><strong>ภาพรวม</strong> {answer.overview}</p>}
           {answer.blocked ? <>
             <p className="negative" role="status">หยุดแผน: {answer.blocked}</p>
-            <p className="chart-analysis-blocked-wait">รอประเมินใหม่เมื่อแท่งปิด</p>
+            <p className="chart-analysis-blocked-wait">ทวนอีกครั้งเมื่อหลักฐานครบ</p>
           </> : <>
             <dl className="chart-analysis-plan">
               <div><dt>1 · ตอนนี้</dt><dd>{steps.now}</dd></div>
@@ -197,6 +211,17 @@ export default function ChartAnalysisButton({capture, loadContext, disabled, bef
           </>}
         </section>;
       })()}
+      {desk && snapshot && answer && <DeskAnalysisReport chart={snapshot} answer={answer}/>}
+      {desk && !loading && <>
+        <details className="chart-analysis-desk-inputs" open={!answer ? true : undefined}>
+          <summary>ชุดหลักฐานประกอบ</summary>
+          <DeskEvidenceEditor evidence={deskEvidence} onChange={updateDeskEvidence}/>
+          {evidenceStorageError && <p role="status" className="negative">เบราว์เซอร์เก็บหลักฐานข้ามหน้ากราฟไม่ได้ ใช้ได้ในหน้ากราฟนี้</p>}
+        </details>
+        <button type="button" className="text-button chart-analysis-desk-run" onClick={open} disabled={disabled}>
+          {answer ? 'วิเคราะห์ใหม่' : 'วิเคราะห์กราฟ'}
+        </button>
+      </>}
     </dialog>
   </>;
 }
