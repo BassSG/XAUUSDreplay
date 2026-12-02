@@ -3,7 +3,7 @@ import {test} from 'node:test';
 import {analyzeChart, analysisPrompt} from '../server/chart-analysis.ts';
 import {handleChartAnalysis} from '../server/chart-analysis-worker.ts';
 import {captureChartAnalysis, analysisSteps, analysisPathText, chartAnalysisSchema, analysisPlanSchema, resolveChartAnalysisMarks, resolveChartAnalysisPath, resolveAnalysisPath, resolveConditionalPath, reviewAnalysisPlan} from '../src/lib/chart-analysis.ts';
-import {buildMiniDiagram} from '../src/lib/chart-analysis-diagram.ts';
+import {buildMiniDiagram, analysisPathPresentation, placeMiniDiagram} from '../src/lib/chart-analysis-diagram.ts';
 
 const chart = {
   mode: 'replay', timeframeSeconds: 900, asOf: 1743412500,
@@ -25,6 +25,43 @@ const pathChart = {
     {kind: 'label', price: 103.8, label: 'retest long'},
     {kind: 'box', low: 100.8, high: 101.4, label: '15m · S · A'},
     {kind: 'label', price: 101.3, label: 'retest short'},
+  ]}],
+};
+// Real Eightcap H1 OHLC around 2026-12-02 09:49 Thailand. Only the last
+// settled bar is evidence; the 09:00 bar is still forming and intentionally
+// absent. The 3,597.09–3,610.54 box is reconstructed from the screenshot's
+// range because the original All Indy drawing is not available.
+const screenshotAsOf = Date.parse('2026-12-02T09:49:00+07:00') / 1000;
+const screenshotBars = [
+  {time: 1796090400, open: 3590.82, high: 3624.88, low: 3587.52, close: 3615.32},
+  {time: 1796094000, open: 3615.25, high: 3640.94, low: 3611.92, close: 3640.54},
+  {time: 1796097600, open: 3640.42, high: 3643.06, low: 3629.02, close: 3641.92},
+  {time: 1796101200, open: 3641.93, high: 3642.75, low: 3626.84, close: 3633.03},
+  {time: 1796104800, open: 3633.21, high: 3646.61, low: 3623.71, close: 3646.09},
+  {time: 1796108400, open: 3646.11, high: 3650.67, low: 3636.72, close: 3650.27},
+  {time: 1796112000, open: 3650.18, high: 3654.26, low: 3640.7, close: 3648.55},
+  {time: 1796115600, open: 3648.23, high: 3658.62, low: 3645.91, close: 3646.37},
+  {time: 1796119200, open: 3646.09, high: 3656.62, low: 3645.32, close: 3653.18},
+  {time: 1796122800, open: 3653.19, high: 3670.09, low: 3651.85, close: 3659.28},
+  {time: 1796126400, open: 3659.3, high: 3677.33, low: 3655.44, close: 3663.2},
+  {time: 1796130000, open: 3663.28, high: 3669.43, low: 3642.83, close: 3643.92},
+  {time: 1796133600, open: 3643.79, high: 3653.95, low: 3626.98, close: 3651.62},
+  {time: 1796137200, open: 3651.89, high: 3652.19, low: 3604.79, close: 3605.15},
+  {time: 1796140800, open: 3605.16, high: 3612.31, low: 3597.21, close: 3610.57},
+  {time: 1796144400, open: 3610.49, high: 3613.57, low: 3597.09, close: 3597.15},
+  {time: 1796148000, open: 3597.16, high: 3610.56, low: 3595.87, close: 3608.36},
+  {time: 1796151600, open: 3608.52, high: 3617.77, low: 3608.13, close: 3616.94},
+  {time: 1796155200, open: 3616.92, high: 3620.11, low: 3608.95, close: 3610.01},
+  {time: 1796158800, open: 3609.98, high: 3612.66, low: 3603.99, close: 3606.42},
+  {time: 1796166000, open: 3607.68, high: 3610.54, low: 3594.2, close: 3595.1},
+  {time: 1796169600, open: 3595.3, high: 3603.47, low: 3583.24, close: 3587.16},
+  {time: 1796173200, open: 3587.22, high: 3592.74, low: 3576.22, close: 3582.83},
+];
+const screenshotChart = {
+  mode: 'live', timeframeSeconds: 3600, asOf: screenshotAsOf,
+  bars: screenshotBars,
+  indicators: [{name: 'All Indy', drawings: [
+    {kind: 'box', low: 3597.09, high: 3610.54, label: 'swing zone'},
   ]}],
 };
 const usageURL = 'https://opencode.ai/inference/go/v1/usage';
@@ -582,10 +619,10 @@ test('a verified WAIT with no target draws confirm → retest → direction only
   });
   assert.deepEqual(long.map(point => [point.kind, point.price, point.low, point.high, point.arrow]), [
     ['confirm', 104, undefined, undefined, 'up'],
-    ['retest', 102.4, 100.8, 104, undefined],
-    ['continue', 102.4, undefined, undefined, 'up'],
+    ['retest', 100.8, undefined, undefined, undefined],
+    ['continue', 100.8, undefined, undefined, 'up'],
   ]);
-  assert.equal(analysisPathText(long), 'ปิดยืนยัน ↑ 104.00 → ย่อทดสอบ 100.80–104.00 → ถ้ายืนได้ ↑');
+  assert.equal(analysisPathText(long), 'ปิดยืนยัน ↑ 104.00 → ย่อทดสอบ 100.80 → ถ้ายืนได้ ↑');
   assert.equal(resolveAnalysisPath(pathChart, {
     bias: 'wait', direction: 'long', triggerSide: 'above',
     markerRefs: {confirmation: 'b4.high', watch: 'd1.2.high', invalidation: 'b2.low'},
@@ -597,10 +634,10 @@ test('a verified WAIT with no target draws confirm → retest → direction only
   });
   assert.deepEqual(short.map(point => [point.kind, point.price, point.low, point.high, point.arrow]), [
     ['confirm', 101, undefined, undefined, 'down'],
-    ['retest', 103, 101, 105, undefined],
-    ['continue', 103, undefined, undefined, 'down'],
+    ['retest', 105, undefined, undefined, undefined],
+    ['continue', 105, undefined, undefined, 'down'],
   ]);
-  assert.equal(analysisPathText(short), 'ปิดยืนยัน ↓ 101.00 → เด้งทดสอบ 101.00–105.00 → ถ้าไม่ผ่าน ↓');
+  assert.equal(analysisPathText(short), 'ปิดยืนยัน ↓ 101.00 → เด้งทดสอบ 105.00 → ถ้าไม่ผ่าน ↓');
 });
 
 test('a verified watch zone is used as the retest band without inventing a target', () => {
@@ -663,12 +700,75 @@ test('the mobile 15m example maps to the same three-step conditional route', () 
     bias: 'wait', direction: 'long', triggerSide: 'above',
     markerRefs: {confirmation: 'd1.1.price', watch: 'd1.2.price', invalidation: 'd1.3.price'},
   });
-  assert.deepEqual(path.map(point => [point.kind, point.low, point.high]), [
-    ['confirm', undefined, undefined],
-    ['retest', 3610.54, 3620.11],
-    ['continue', undefined, undefined],
+  assert.deepEqual(path.map(point => [point.kind, point.price, point.low, point.high]), [
+    ['confirm', 3620.11, undefined, undefined],
+    ['retest', 3610.54, undefined, undefined],
+    ['continue', 3610.54, undefined, undefined],
   ]);
-  assert.equal(analysisPathText(path), 'ปิดยืนยัน ↑ 3,620.11 → ย่อทดสอบ 3,610.54–3,620.11 → ถ้ายืนได้ ↑');
+  assert.equal(analysisPathText(path), 'ปิดยืนยัน ↑ 3,620.11 → ย่อทดสอบ 3,610.54 → ถ้ายืนได้ ↑');
+});
+
+test('a single watch level is a retest price, never a fabricated zone', () => {
+  const path = resolveConditionalPath(screenshotChart, {
+    bias: 'wait', direction: 'long', triggerSide: 'above',
+    markerRefs: {confirmation: 'b21.high', watch: 'b16.low', invalidation: 'b23.low'},
+  });
+  assert.deepEqual(path.map(point => [point.kind, point.price, point.low, point.high]), [
+    ['confirm', 3610.54, undefined, undefined],
+    ['retest', 3597.09, undefined, undefined],
+    ['continue', 3597.09, undefined, undefined],
+  ]);
+  assert.match(analysisPathText(path), /3,597\.09/);
+  assert.doesNotMatch(analysisPathText(path), /3,597\.09[–-]3,610\.54/);
+  assert.equal(buildMiniDiagram(path).labels.find(label => label.kind === 'retest').text.includes('–'), false);
+});
+
+test('a verified watch box still becomes the retest band', () => {
+  const path = resolveConditionalPath(screenshotChart, {
+    bias: 'wait', direction: 'long', triggerSide: 'above',
+    markerRefs: {confirmation: 'b21.high', watch: 'd1.1.zone', invalidation: 'b23.low'},
+  });
+  assert.deepEqual(path.map(point => [point.kind, point.price, point.low, point.high]), [
+    ['confirm', 3610.54, undefined, undefined],
+    ['retest', 3603.815, 3597.09, 3610.54],
+    ['continue', 3603.815, undefined, undefined],
+  ]);
+});
+
+test('a route already beyond its invalidation is not drawn', () => {
+  const broken = {
+    ...screenshotChart,
+    asOf: 1796180400,
+    bars: [
+      {time: 1796173200, open: 3587.22, high: 3610.54, low: 3576.22, close: 3582.83},
+      {time: 1796176800, open: 3582.62, high: 3588.35, low: 3570, close: 3575},
+    ],
+  };
+  assert.equal(resolveConditionalPath(broken, {
+    bias: 'wait', direction: 'long', triggerSide: 'above',
+    markerRefs: {confirmation: 'b1.high', watch: 'd1.1.zone', invalidation: 'b1.low'},
+  }).length, 0);
+});
+
+test('a targetless route is placed as a compact diagram beside the last bar', () => {
+  const path = resolveConditionalPath(screenshotChart, {
+    bias: 'wait', direction: 'long', triggerSide: 'above',
+    markerRefs: {confirmation: 'b21.high', watch: 'd1.1.zone', invalidation: 'b23.low'},
+  });
+  assert.equal(analysisPathPresentation(path), 'diagram');
+  assert.deepEqual(placeMiniDiagram({width: 1862, height: 700, rightInset: 66,
+    lastBarX: 760, lastBarY: 600, boxW: 236, boxH: 130, narrow: false}), {x: 778, y: 535});
+  assert.deepEqual(placeMiniDiagram({width: 390, height: 700, rightInset: 66,
+    lastBarX: 360, lastBarY: 600, boxW: 236, boxH: 130, narrow: true}), {x: 10, y: 92});
+});
+
+test('a verified target route stays on the price axis', () => {
+  assert.equal(analysisPathPresentation([
+    {kind: 'confirm', price: 104, label: 'confirm'},
+    {kind: 'retest', price: 102, label: 'retest'},
+    {kind: 'target', price: 108, label: 'target'},
+  ]), 'axis');
+  assert.equal(analysisPathPresentation([]), null);
 });
 
 test('the compact diagram is a connected zigzag for Long and Short', () => {
@@ -682,7 +782,8 @@ test('the compact diagram is a connected zigzag for Long and Short', () => {
   assert.equal(long.polyline.split(' ').length, 4);
   assert.equal(long.arrowPolygon.split(' ').length, 3);
   assert.match(long.labels.find(label => label.kind === 'confirm').text, /ปิดยืนยัน ↑ 104\.00/);
-  assert.match(long.labels.find(label => label.kind === 'retest').text, /ย่อทดสอบ 100\.80–104\.00/);
+  assert.match(long.labels.find(label => label.kind === 'retest').text, /ย่อทดสอบ 100\.80/);
+  assert.doesNotMatch(long.labels.find(label => label.kind === 'retest').text, /100\.80[–-]104\.00/);
   assert.equal(long.labels.find(label => label.kind === 'end').text, 'ถ้ายืนได้ ↑');
   assert.doesNotMatch(long.labels.find(label => label.kind === 'end').text, /\d/);
 
@@ -693,7 +794,7 @@ test('the compact diagram is a connected zigzag for Long and Short', () => {
   assert.equal(short.side, 'short');
   assert.deepEqual(short.directions, ['down', 'up', 'down']);
   assert.match(short.labels.find(label => label.kind === 'confirm').text, /ปิดยืนยัน ↓ 101\.00/);
-  assert.match(short.labels.find(label => label.kind === 'retest').text, /เด้งทดสอบ 101\.00–105\.00/);
+  assert.match(short.labels.find(label => label.kind === 'retest').text, /เด้งทดสอบ 105\.00/);
   assert.equal(short.labels.find(label => label.kind === 'end').text, 'ถ้าไม่ผ่าน ↓');
 });
 

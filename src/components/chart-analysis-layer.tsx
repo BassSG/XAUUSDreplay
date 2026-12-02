@@ -1,7 +1,7 @@
 import {useEffect, useState} from 'react';
 import {Eye, EyeOff} from 'lucide-react';
 import type {AnalysisPathPoint, AnalysisSteps, ChartAnalysisMark, ChartAnalysisResult} from '../lib/chart-analysis';
-import {analysisPathPointText, buildMiniDiagram} from '../lib/chart-analysis-diagram';
+import {analysisPathPointText, analysisPathPresentation, buildMiniDiagram, placeMiniDiagram} from '../lib/chart-analysis-diagram';
 
 export type ChartAnalysisLayerContent = {
   bias: ChartAnalysisResult['bias'];
@@ -46,7 +46,8 @@ export function ChartAnalysisSummary({layer}: {layer: ChartAnalysisLayer}) {
   if (layer.hidden) return null;
   const {steps} = layer;
   const wait = steps.insufficient ? 'ข้อมูลไม่พอ: ' + steps.insufficient : 'รอ: ' + steps.wait;
-  const pass = steps.pass ? 'ผ่าน: ' + steps.pass
+  const passPath = steps.pathText || steps.pass;
+  const pass = passPath ? 'ผ่าน: ' + passPath
     : steps.insufficient ? 'ยังไม่สร้างแผนจนมีข้อมูล'
       : steps.legacy ? 'แผนแบบเดิม: แตะดูรายละเอียด' : '';
   return <button type="button" className="chart-analysis-summary" data-bias={layer.bias}
@@ -75,20 +76,24 @@ function arrowHead(x1: number, y1: number, x2: number, y2: number) {
   return `${x2},${y2} ${x2 - size * Math.cos(left)},${y2 - size * Math.sin(left)} ${x2 - size * Math.cos(right)},${y2 - size * Math.sin(right)}`;
 }
 
-function ChartAnalysisMini({layer, width, height, rightInset}: {
+function ChartAnalysisMini({layer, width, height, rightInset, lastBarX, lastBarY}: {
   layer: ChartAnalysisLayer; width: number; height: number; rightInset: number;
+  lastBarX?: number | null; lastBarY?: number | null;
 }) {
   const invalidation = layer.marks.find(mark => mark.kind === 'invalidation');
   const hasTarget = layer.path.some(point => point.kind === 'target');
+  const retest = layer.path.find(point => point.kind === 'retest');
+  const hasZone = retest?.low !== undefined && retest.high !== undefined && retest.low < retest.high;
   const diagram = buildMiniDiagram(layer.path, layer.pricePrecision);
-  const boxW = Math.min(236, Math.max(160, width - rightInset - 80));
-  const boxX = 10;
+  const boxW = Math.min(276, Math.max(180, width - rightInset - 80));
+  const narrow = width < 500;
   if (diagram) {
     const innerW = boxW - 20;
     const scale = innerW / 200;
     const diagramH = 82 * scale;
     const boxH = 32 + diagramH + (invalidation ? 20 : 0) + 6;
-    const boxY = Math.max(8, Math.min(92, height - boxH - 20));
+    const {x: boxX, y: boxY} = placeMiniDiagram({width, height, rightInset, lastBarX, lastBarY,
+      boxW, boxH, narrow});
     const invalidY = boxY + 32 + diagramH + 12;
     return <g className="chart-analysis-mini" data-analysis-mini="true" data-analysis-diagram="true"
       pointerEvents="none" aria-label="เส้นทางสมมติแบบย่อ">
@@ -96,7 +101,7 @@ function ChartAnalysisMini({layer, width, height, rightInset}: {
         fill="#10151de8" stroke="#e8c15a" strokeOpacity={0.55}/>
       <text x={boxX + 10} y={boxY + 16} fill="#e8c15a" fontSize={11} fontWeight={700}>เส้นทางสมมติ</text>
       <text x={boxX + 10} y={boxY + 29} fill="#b8c3d2" fontSize={9}>
-        {hasTarget ? 'ลำดับตามเงื่อนไข' : 'ลำดับตามเงื่อนไข · ไม่ใช่เป้า'}
+        {hasTarget ? 'อ้างอิงราคาจริง' : hasZone ? 'ลำดับตามเงื่อนไข · โซนจริง' : 'ลำดับตามเงื่อนไข · ระดับเดียว'}
       </text>
       <g transform={`translate(${boxX + 10},${boxY + 32}) scale(${scale})`}>
         <polyline data-analysis-zigzag="true" points={diagram.polyline} fill="none"
@@ -124,14 +129,15 @@ function ChartAnalysisMini({layer, width, height, rightInset}: {
   const rows = [...layer.path.map(point => ({point, boundary: false})),
     ...(invalidation ? [{point: {kind: 'zone' as const, price: invalidation.low, label: 'เลิกถ้า'}, boundary: true}] : [])];
   const boxH = 44 + rows.length * 18;
-  const boxY = Math.max(8, Math.min(92, height - boxH - 20));
+  const {x: boxX, y: boxY} = placeMiniDiagram({width, height, rightInset, lastBarX, lastBarY,
+    boxW, boxH, narrow});
   return <g className="chart-analysis-mini" data-analysis-mini="true" pointerEvents="none"
     aria-label="เส้นทางสมมติแบบย่อ">
     <rect x={boxX} y={boxY} width={boxW} height={boxH} rx={6}
       fill="#10151de8" stroke="#e8c15a" strokeOpacity={0.55}/>
     <text x={boxX + 10} y={boxY + 16} fill="#e8c15a" fontSize={11} fontWeight={700}>เส้นทางสมมติ</text>
     <text x={boxX + 10} y={boxY + 29} fill="#b8c3d2" fontSize={9}>
-      {hasTarget ? 'ลำดับตามเงื่อนไข' : 'ลำดับตามเงื่อนไข · ไม่ใช่เป้า'}
+      {hasTarget ? 'อ้างอิงราคาจริง' : hasZone ? 'ลำดับตามเงื่อนไข · โซนจริง' : 'ลำดับตามเงื่อนไข · ระดับเดียว'}
     </text>
     <line x1={boxX + 8} x2={boxX + 8} y1={boxY + 38} y2={boxY + boxH - 8}
       stroke="#e8c15a" strokeOpacity={0.55} strokeDasharray="3 4"/>
@@ -148,21 +154,32 @@ function ChartAnalysisMini({layer, width, height, rightInset}: {
   </g>;
 }
 
-function ChartAnalysisPath({layer, width, height, rightInset, lastBarX, xAt, yAt}: {
+function ChartAnalysisPath({layer, width, height, rightInset, lastBarX, lastBarY, xAt, yAt}: {
   layer: ChartAnalysisLayer; width: number; height: number; rightInset: number;
-  lastBarX: number | null; xAt: (time: number) => number | null; yAt: (price: number) => number | null;
+  lastBarX: number | null; lastBarY: number | null;
+  xAt: (time: number) => number | null; yAt: (price: number) => number | null;
 }) {
   if (layer.hidden || layer.path.length < 2 || width < 140 || height < 100) return null;
-  const right = Math.max(24, width - rightInset - 9);
+  // A targetless route is a schematic, not a price/time projection. Keep it
+  // off the axis even on a wide, zoomed-out chart so the arrow can never look
+  // like a real target level or stretch across the empty right side.
+  if (analysisPathPresentation(layer.path) !== 'axis')
+    return <ChartAnalysisMini layer={layer} width={width} height={height} rightInset={rightInset}
+      lastBarX={lastBarX} lastBarY={lastBarY}/>;
+  const rightLimit = Math.max(24, width - rightInset - 9);
   const anchor = lastBarX;
   if (anchor === null || !Number.isFinite(anchor)) return null;
   const start = anchor + 14;
-  const available = right - start;
+  const available = rightLimit - start;
   const needed = Math.max(70, (layer.path.length - 0.7) * 34);
   // Never slide the route back over the bars. When the right side is narrow,
   // draw the same verified sequence as a compact card inside the chart.
-  if (available < needed) return <ChartAnalysisMini layer={layer} width={width} height={height} rightInset={rightInset}/>;
-  const step = available / Math.max(2, layer.path.length - 0.35);
+  if (available < needed) return <ChartAnalysisMini layer={layer} width={width} height={height}
+    rightInset={rightInset} lastBarX={lastBarX} lastBarY={lastBarY}/>;
+  // Keep a target route tied to the price axis but do not stretch its steps
+  // across a wide, empty right side. The line stays close to the latest bar.
+  const step = Math.min(available / Math.max(2, layer.path.length - 0.35), 72);
+  const right = Math.min(rightLimit, Math.ceil(start + step * Math.max(2, layer.path.length - 0.35)));
   const points: (AnalysisPathPoint & {x: number; y: number})[] = [];
   for (let index = 0; index < layer.path.length; index += 1) {
     const point = layer.path[index];
@@ -224,7 +241,7 @@ function ChartAnalysisPath({layer, width, height, rightInset, lastBarX, xAt, yAt
     {points.slice(1).map((point, index) => <polygon key={'arrow-' + index} points={arrowHead(points[index].x, points[index].y, point.x, point.y)}
       fill="#e8c15a" fillOpacity={0.95}/>)}
     {points.map((point, index) => <circle key={'dot-' + index} cx={point.x} cy={point.y} r={2.2} fill="#e8c15a"/>)}
-    <text x={Math.min(right - 40, Math.max(start + 20, points[0].x + 22))} y={18} textAnchor="middle"
+    <text x={Math.min(right - 40, Math.max(start + 20, points[0].x + 22))} y={Math.max(16, points[0].y - 14)} textAnchor="middle"
       fill="#e8c15a" fontSize={10} fontWeight={650} paintOrder="stroke" stroke="#10151d" strokeWidth={3}>เส้นทางสมมติ</text>
     {labels.map((label, index) => {
       const point = label.point as {x?: number; y?: number};
@@ -240,8 +257,9 @@ function ChartAnalysisPath({layer, width, height, rightInset, lastBarX, xAt, yAt
   </g>;
 }
 
-export function ChartAnalysisMarks({layer, width, height, rightInset, lastBarX, xAt, yAt}: {
+export function ChartAnalysisMarks({layer, width, height, rightInset, lastBarX, lastBarY, xAt, yAt}: {
   layer: ChartAnalysisLayer; width: number; height: number; rightInset: number; lastBarX?: number | null;
+  lastBarY?: number | null;
   xAt: (time: number) => number | null; yAt: (price: number) => number | null;
 }) {
   if (layer.hidden || width < 110 || height < 90) return null;
@@ -269,7 +287,7 @@ export function ChartAnalysisMarks({layer, width, height, rightInset, lastBarX, 
   });
 
   return <g aria-label="เส้นและโซนจากการวิเคราะห์ AI">
-    <ChartAnalysisPath layer={layer} width={width} height={height} rightInset={rightInset} lastBarX={lastBarX ?? null} xAt={xAt} yAt={yAt}/>
+    <ChartAnalysisPath layer={layer} width={width} height={height} rightInset={rightInset} lastBarX={lastBarX ?? null} lastBarY={lastBarY ?? null} xAt={xAt} yAt={yAt}/>
     {positioned.map((mark, index) => {
       const role = roles[mark.kind];
       const from = Math.min(mark.x, labelX);

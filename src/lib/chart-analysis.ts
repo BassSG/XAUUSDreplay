@@ -333,29 +333,34 @@ export function resolveConditionalPath(
   if (close === undefined || !Number.isFinite(close)) return [];
   if (side === 'long' ? confirmation.low <= close : confirmation.low >= close) return [];
   if (side === 'long' ? invalidation.low >= confirmation.low : invalidation.low <= confirmation.low) return [];
+  // A setup whose last settled close is already past its invalidation is no
+  // longer a future scenario, even when the marker refs themselves agree.
+  if (side === 'long' ? close <= invalidation.low : close >= invalidation.low) return [];
 
-  let low: number, high: number;
+  let low: number | undefined, high: number | undefined;
+  let retestPrice: number;
   if (watch.low < watch.high) {
     low = watch.low;
     high = watch.high;
+    if (side === 'long') {
+      if (high > confirmation.low || low <= invalidation.low) return [];
+    } else if (low < confirmation.low || high >= invalidation.low) return [];
+    // The retest must be a pullback, not a second breakout level.
+    if (side === 'long' ? low >= confirmation.low : high <= confirmation.low) return [];
+    retestPrice = (low + high) / 2;
   } else {
-    // The image's watch marker is one level; the retest band is the gap
-    // between that level and the confirmed breakout level.
-    low = Math.min(watch.low, confirmation.low);
-    high = Math.max(watch.low, confirmation.low);
+    // A single watch level is a valid retest price, but it is not a zone.
+    // Never manufacture a band by pairing it with the confirmation level.
+    retestPrice = watch.low;
+    if (side === 'long'
+      ? retestPrice >= confirmation.low || retestPrice <= invalidation.low
+      : retestPrice <= confirmation.low || retestPrice >= invalidation.low) return [];
   }
-  if (low === high) return [];
-  if (side === 'long') {
-    if (high > confirmation.low || low <= invalidation.low) return [];
-  } else if (low < confirmation.low || high >= invalidation.low) return [];
-  // The retest must be a pullback, not a second breakout level.
-  if (side === 'long' ? low >= confirmation.low : high <= confirmation.low) return [];
 
-  const mid = (low + high) / 2;
   return [
     {kind: 'confirm', price: confirmation.low, label: 'ปิดยืนยัน', arrow: side === 'long' ? 'up' : 'down'},
-    {kind: 'retest', price: mid, low, high, label: side === 'long' ? 'ย่อทดสอบ' : 'เด้งทดสอบ'},
-    {kind: 'continue', price: mid, label: side === 'long' ? 'ถ้ายืนได้' : 'ถ้าไม่ผ่าน',
+    {kind: 'retest', price: retestPrice, low, high, label: side === 'long' ? 'ย่อทดสอบ' : 'เด้งทดสอบ'},
+    {kind: 'continue', price: retestPrice, label: side === 'long' ? 'ถ้ายืนได้' : 'ถ้าไม่ผ่าน',
       arrow: side === 'long' ? 'up' : 'down'},
   ];
 }

@@ -18,6 +18,33 @@ export type MiniDiagram = {
 const fmt = (value: number, precision: number) => new Intl.NumberFormat('en-US',
   {minimumFractionDigits: precision, maximumFractionDigits: precision}).format(value);
 
+export type AnalysisPathPresentation = 'axis' | 'diagram' | null;
+
+export function analysisPathPresentation(points: readonly AnalysisPathPoint[]): AnalysisPathPresentation {
+  if (points.length < 2) return null;
+  return points.some(point => point.kind === 'target') ? 'axis' : 'diagram';
+}
+
+// A targetless route is a schematic, so it must not inherit the price/time
+// geometry of the chart. Place its card beside the newest candle when the
+// right-hand space is genuinely free; otherwise keep it at the left edge.
+export function placeMiniDiagram({width, height, rightInset, lastBarX, lastBarY,
+  boxW, boxH, narrow}: {
+  width: number; height: number; rightInset: number;
+  lastBarX?: number | null; lastBarY?: number | null;
+  boxW: number; boxH: number; narrow: boolean;
+}) {
+  const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
+  const maxX = Math.max(10, width - rightInset - boxW - 10);
+  const rightOfBar = !narrow && lastBarX !== null && lastBarX !== undefined &&
+    width - rightInset - lastBarX >= boxW + 24;
+  const x = rightOfBar ? clamp(lastBarX + 18, 10, maxX) : 10;
+  const y = rightOfBar && lastBarY !== null && lastBarY !== undefined
+    ? clamp(lastBarY - boxH / 2, 10, Math.max(10, height - boxH - 10))
+    : Math.max(8, Math.min(92, height - boxH - 20));
+  return {x, y};
+}
+
 export function analysisPathPointText(point: AnalysisPathPoint, precision = 2): string {
   const arrow = point.arrow === 'up' ? ' ↑' : point.arrow === 'down' ? ' ↓' : '';
   if (point.kind === 'continue') return point.label + arrow;

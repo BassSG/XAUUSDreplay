@@ -83,7 +83,7 @@
 
 .chart-analysis-badge {
   position: absolute;
-  z-index: 6;
+  z-index: 7;
   top: 8px;
   display: flex;
   align-items: center;

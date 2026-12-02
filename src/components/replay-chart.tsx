@@ -465,6 +465,7 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
     <g clipPath={'url(#'+pricePaneClip+')'}>{backgrounds}{zones}{clusterPath.length>0&&<path className="pine-cluster" d={clusterPath.join(' ')} fill="#ffd166" fillOpacity={.32}/>} {items}
      {analysisLayer && <ChartAnalysisMarks layer={analysisLayer} width={w} height={paneHeight} rightInset={analysisInset}
        lastBarX={bars.length ? scale.logicalToCoordinate((bars.length - 1) as Logical) : null}
+       lastBarY={bars.length ? r.series.priceToCoordinate(bars.at(-1)!.close) : null}
         xAt={time=>scale.timeToCoordinate(time as UTCTimestamp)} yAt={price=>r.series.priceToCoordinate(price)}/>}
     </g>
    </svg>
