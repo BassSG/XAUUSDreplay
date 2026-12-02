@@ -1,7 +1,7 @@
 import {useEffect, useState} from 'react';
 import {Eye, EyeOff} from 'lucide-react';
 import type {AnalysisPathPoint, AnalysisSteps, ChartAnalysisMark, ChartAnalysisResult} from '../lib/chart-analysis';
-import {analysisPathPointText, analysisPathPresentation, buildMiniDiagram, placeMiniDiagram} from '../lib/chart-analysis-diagram';
+import {analysisPathPointText, analysisPathPresentation, buildAnalysisGuidance, buildMiniDiagram, estimateTextWidth, fitGuidanceText, placeMiniDiagram, splitGuidanceText} from '../lib/chart-analysis-diagram';
 
 export type ChartAnalysisLayerContent = {
   bias: ChartAnalysisResult['bias'];
@@ -45,9 +45,14 @@ const prices = new Intl.NumberFormat('en-US', {minimumFractionDigits: 2, maximum
 export function ChartAnalysisSummary({layer}: {layer: ChartAnalysisLayer}) {
   if (layer.hidden) return null;
   const {steps} = layer;
-  const wait = steps.insufficient ? 'ข้อมูลไม่พอ: ' + steps.insufficient : 'รอ: ' + steps.wait;
-  const passPath = steps.pathText || steps.pass;
-  const pass = passPath ? 'ผ่าน: ' + passPath
+  const waitText = steps.insufficient ? 'ข้อมูลไม่พอ: ' + steps.insufficient : steps.wait;
+  const wait = /^รอ/.test(waitText) ? waitText : 'รอ: ' + waitText;
+  const guidance = buildAnalysisGuidance({marks: layer.marks, path: layer.path, side: steps.direction,
+    triggerSide: steps.triggerSide, timeframe: steps.timeframe, pricePrecision: layer.pricePrecision});
+  const passPath = guidance?.retest.text ?? steps.pathText ?? steps.pass;
+  const pass = passPath ? (guidance
+    ? (/^ถ้าผ่าน/.test(passPath) ? passPath : 'ถ้าผ่าน: ' + passPath)
+    : 'ผ่าน: ' + passPath)
     : steps.insufficient ? 'ยังไม่สร้างแผนจนมีข้อมูล'
       : steps.legacy ? 'แผนแบบเดิม: แตะดูรายละเอียด' : '';
   return <button type="button" className="chart-analysis-summary" data-bias={layer.bias}
@@ -76,6 +81,16 @@ function arrowHead(x1: number, y1: number, x2: number, y2: number) {
   return `${x2},${y2} ${x2 - size * Math.cos(left)},${y2 - size * Math.sin(left)} ${x2 - size * Math.cos(right)},${y2 - size * Math.sin(right)}`;
 }
 
+// Diagram captions live in a fixed 200-unit-wide card. Split a long caption
+// before its price and shrink it a little instead of letting it leave the card.
+function diagramLabel(text: string, maxUnits: number) {
+  let fontSize = 9;
+  let rows = estimateTextWidth(text, fontSize) <= maxUnits ? [text] : splitGuidanceText(text);
+  while (Math.max(...rows.map(row => estimateTextWidth(row, fontSize))) > maxUnits && fontSize > 7.5)
+    fontSize = Math.round((fontSize - 0.5) * 10) / 10;
+  return {rows, fontSize};
+}
+
 function ChartAnalysisMini({layer, width, height, rightInset, lastBarX, lastBarY}: {
   layer: ChartAnalysisLayer; width: number; height: number; rightInset: number;
   lastBarX?: number | null; lastBarY?: number | null;
@@ -84,16 +99,26 @@ function ChartAnalysisMini({layer, width, height, rightInset, lastBarX, lastBarY
   const hasTarget = layer.path.some(point => point.kind === 'target');
   const retest = layer.path.find(point => point.kind === 'retest');
   const hasZone = retest?.low !== undefined && retest.high !== undefined && retest.low < retest.high;
+  // The card is a schematic and stays out of the price band: put it in the
+  // upper-left corner instead of over the level lines that the guidance is
+  // explaining on the right.
+  const guidance = buildAnalysisGuidance({marks: layer.marks, path: layer.path,
+    side: layer.steps.direction, triggerSide: layer.steps.triggerSide,
+    timeframe: layer.steps.timeframe, pricePrecision: layer.pricePrecision});
+  const cardBarX = guidance ? null : lastBarX;
   const diagram = buildMiniDiagram(layer.path, layer.pricePrecision);
   const boxW = Math.min(276, Math.max(180, width - rightInset - 80));
   const narrow = width < 500;
   if (diagram) {
     const innerW = boxW - 20;
     const scale = innerW / 200;
-    const diagramH = 82 * scale;
+    const captions = diagram.labels.map(label => ({label,
+      ...diagramLabel(label.text, label.kind === 'end' ? 168 : 110)}));
+    const extra = captions.some(caption => caption.rows.length > 1) ? 10 * scale : 0;
+    const diagramH = 82 * scale + extra;
     const boxH = 32 + diagramH + (invalidation ? 20 : 0) + 6;
-    const {x: boxX, y: boxY} = placeMiniDiagram({width, height, rightInset, lastBarX, lastBarY,
-      boxW, boxH, narrow});
+    const {x: boxX, y: boxY} = placeMiniDiagram({width, height, rightInset, lastBarX: cardBarX,
+      lastBarY: cardBarX === null ? null : lastBarY, boxW, boxH, narrow});
     const invalidY = boxY + 32 + diagramH + 12;
     return <g className="chart-analysis-mini" data-analysis-mini="true" data-analysis-diagram="true"
       pointerEvents="none" aria-label="เส้นทางสมมติแบบย่อ">
@@ -110,11 +135,19 @@ function ChartAnalysisMini({layer, width, height, rightInset, lastBarX, lastBarY
         {diagram.points.filter(point => point.kind === 'confirm' || point.kind === 'retest').map(point =>
           <circle key={point.kind} cx={point.x} cy={point.y} r={2.8} fill="#f3d082"
             stroke="#10151d" strokeWidth={1}/>)}
-        {diagram.labels.map(label => <text key={label.kind} x={label.x} y={label.y} textAnchor={label.anchor}
-          fill={label.kind === 'end' ? '#f3d082' : '#e8c15a'} fontSize={9} fontWeight={650}
-          paintOrder="stroke" stroke="#10151d" strokeWidth={3}>
-          {label.text}
-        </text>)}
+        {captions.map(({label, rows, fontSize}) => {
+          const above = label.kind === 'confirm' ? diagram.side === 'long'
+            : label.kind === 'retest' ? diagram.side === 'short' : diagram.side === 'long';
+          const ys = rows.length === 1 ? [label.y] : above ? [label.y - 9, label.y] : [label.y, label.y + 9];
+          return <g key={label.kind}>
+            {rows.map((row, index) => <text key={index} x={Math.max(4, Math.min(196, label.x))}
+              y={ys[index]} textAnchor={label.anchor}
+              fill={label.kind === 'end' ? '#f3d082' : '#e8c15a'} fontSize={fontSize} fontWeight={650}
+              paintOrder="stroke" stroke="#10151d" strokeWidth={3}>
+              {row}
+            </text>)}
+          </g>;
+        })}
       </g>
       {invalidation && <g>
         <line x1={boxX + 10} x2={boxX + boxW - 10} y1={invalidY} y2={invalidY}
@@ -129,8 +162,8 @@ function ChartAnalysisMini({layer, width, height, rightInset, lastBarX, lastBarY
   const rows = [...layer.path.map(point => ({point, boundary: false})),
     ...(invalidation ? [{point: {kind: 'zone' as const, price: invalidation.low, label: 'เลิกถ้า'}, boundary: true}] : [])];
   const boxH = 44 + rows.length * 18;
-  const {x: boxX, y: boxY} = placeMiniDiagram({width, height, rightInset, lastBarX, lastBarY,
-    boxW, boxH, narrow});
+  const {x: boxX, y: boxY} = placeMiniDiagram({width, height, rightInset, lastBarX: cardBarX,
+    lastBarY: cardBarX === null ? null : lastBarY, boxW, boxH, narrow});
   return <g className="chart-analysis-mini" data-analysis-mini="true" pointerEvents="none"
     aria-label="เส้นทางสมมติแบบย่อ">
     <rect x={boxX} y={boxY} width={boxW} height={boxH} rx={6}
@@ -147,8 +180,168 @@ function ChartAnalysisMini({layer, width, height, rightInset, lastBarX, lastBarY
       return <g key={'mini-' + index}>
         <text x={boxX + 5} y={y} fill={boundary ? '#ffa8af' : '#e8c15a'} fontSize={10} textAnchor="middle">{arrow}</text>
         <text x={boxX + 15} y={y} fill={boundary ? '#ffa8af' : '#f3d082'} fontSize={10}>
-          {analysisPathPointText(point, layer.pricePrecision).slice(0, 40)}
+          {analysisPathPointText(point, layer.pricePrecision).slice(0, Math.max(12, Math.floor((boxW - 30) / 5.2)))}
         </text>
+      </g>;
+    })}
+  </g>;
+}
+
+function axisPathGeometry(layer: ChartAnalysisLayer, width: number, rightInset: number,
+  lastBarX: number | null) {
+  if (analysisPathPresentation(layer.path) !== 'axis' || lastBarX === null ||
+    !Number.isFinite(lastBarX)) return null;
+  const rightLimit = Math.max(24, width - rightInset - 9);
+  const start = lastBarX + 14;
+  const available = rightLimit - start;
+  const needed = Math.max(70, (layer.path.length - 0.7) * 34);
+  if (available < needed) return null;
+  const step = Math.min(available / Math.max(2, layer.path.length - 0.35), 72);
+  const right = Math.min(rightLimit, Math.ceil(start + step * Math.max(2, layer.path.length - 0.35)));
+  return {start, step, right, rightLimit};
+}
+
+type GuidanceRow = {text: string; fontSize: number; width: number; y: number; x0: number; x1: number};
+type GuidanceBlock = {
+  key: 'confirmation' | 'retest' | 'invalidation';
+  color: string;
+  anchorX: number;
+  anchorY: number;
+  side: 'left' | 'right';
+  x: number;
+  rows: GuidanceRow[];
+};
+
+// Short captions sit next to the level they explain. They never read prose
+// from the model: every price here comes from a verified mark or path point.
+// The card/arrow stays supplemental and the target keeps its real axis line.
+function ChartAnalysisGuidance({layer, width, height, rightInset, lastBarX, yAt, xAt}: {
+  layer: ChartAnalysisLayer; width: number; height: number; rightInset: number;
+  lastBarX: number | null; yAt: (price: number) => number | null;
+  xAt: (time: number) => number | null;
+}) {
+  if (layer.hidden || width < 110 || height < 90) return null;
+  const guidance = buildAnalysisGuidance({marks: layer.marks, path: layer.path,
+    side: layer.steps.direction, triggerSide: layer.steps.triggerSide,
+    timeframe: layer.steps.timeframe, pricePrecision: layer.pricePrecision});
+  if (!guidance) return null;
+  const confirmation = layer.marks.find(mark => mark.kind === 'confirmation');
+  const confirmationY = yAt(guidance.confirmation.price);
+  if (confirmationY === null || !Number.isFinite(confirmationY) ||
+    confirmationY < -20 || confirmationY > height + 20) return null;
+  const barX = confirmation ? xAt(confirmation.time) : null;
+  const lastX = lastBarX ?? width * 0.55;
+  const anchorX = Math.max(10, Math.min(width - rightInset - 10,
+    barX !== null && Number.isFinite(barX) ? barX : lastX));
+  const compact = width < 600;
+  const baseSize = compact ? 11.5 : 12.5;
+  const rightLimit = width - rightInset - 8;
+  const isPath = layer.path.length >= 2;
+  const axis = isPath ? axisPathGeometry(layer, width, rightInset, lastBarX) : null;
+  const retestIndex = layer.path.findIndex(point => point.kind === 'retest');
+  const retestX = axis && retestIndex >= 0
+    ? Math.min(axis.rightLimit, axis.start + axis.step * (retestIndex + 0.7)) : null;
+  const retestY = guidance.retest.price !== undefined ? yAt(guidance.retest.price) : null;
+  const retestLowY = guidance.retest.low !== undefined ? yAt(guidance.retest.low) : null;
+  const retestAnchorY = retestLowY ?? (retestY === null ? null
+    : guidance.retest.high !== undefined ? yAt(guidance.retest.high) : retestY);
+
+  function makeBlock(key: GuidanceBlock['key'], texts: string[], x: number, y: number,
+    preferLeft: boolean, color: string, forceBelow = false): GuidanceBlock {
+    const wanted = Math.max(...texts.map(text => Math.max(...splitGuidanceText(text)
+      .map(row => estimateTextWidth(row, baseSize)))));
+    const roomRight = rightLimit - x - 8;
+    const roomLeft = x - 16;
+    let side: 'left' | 'right' = preferLeft ? 'left' : 'right';
+    if ((side === 'right' ? roomRight : roomLeft) < Math.min(wanted, 96))
+      side = side === 'right' ? 'left' : 'right';
+    if ((side === 'right' ? roomRight : roomLeft) < 60) side = roomRight >= roomLeft ? 'right' : 'left';
+    const available = Math.max(64, side === 'right' ? roomRight : roomLeft);
+    const rows: GuidanceRow[] = texts.flatMap(text => {
+      const fit = fitGuidanceText(text, available, baseSize);
+      return fit.rows.map(row => ({text: row, fontSize: fit.fontSize,
+        width: estimateTextWidth(row, fit.fontSize), y: 0, x0: 0, x1: 0}));
+    });
+    const widest = Math.max(...rows.map(row => row.width));
+    const gap = Math.max(compact ? 19 : 20, Math.max(...rows.map(row => row.fontSize)) + 4);
+    const firstTop = y - 7 - (rows.length - 1) * gap;
+    const belowBottom = y + 15 + (rows.length - 1) * gap;
+    if ((forceBelow && belowBottom < height - 4) || (!forceBelow && firstTop < 9))
+      rows.forEach((row, index) => { row.y = y + 15 + index * gap; });
+    else rows.forEach((row, index) => { row.y = y - 7 - (rows.length - 1 - index) * gap; });
+    const startX = side === 'right'
+      ? Math.max(8, Math.min(x + 8, rightLimit - widest))
+      : Math.max(8 + widest, Math.min(rightLimit, x - 8));
+    for (const row of rows) {
+      row.x0 = side === 'right' ? startX : startX - row.width;
+      row.x1 = row.x0 + row.width;
+    }
+    return {key, color, anchorX: x, anchorY: y, side, x: startX, rows};
+  }
+
+  const blocks: GuidanceBlock[] = [];
+  const attachedRetest = guidance.retest.price === undefined ||
+    retestY === null || !Number.isFinite(retestY);
+  const confirmTexts = [guidance.confirmation.text];
+  if (attachedRetest) confirmTexts.push(/^ถ้าผ่าน/.test(guidance.retest.text)
+    ? guidance.retest.text : 'ถ้าผ่าน: ' + guidance.retest.text);
+  blocks.push(makeBlock('confirmation', confirmTexts, anchorX, confirmationY,
+    true, '#f2f5f8'));
+  if (!attachedRetest && retestY !== null && retestAnchorY !== null && Number.isFinite(retestY) &&
+    Number.isFinite(retestAnchorY) && retestAnchorY > -20 && retestAnchorY < height + 20) {
+    blocks.push(makeBlock('retest', [guidance.retest.text], retestX ?? anchorX, retestAnchorY,
+      false, '#f2f5f8', retestLowY !== null));
+  }
+  if (guidance.invalidation) {
+    const invalidationY = yAt(guidance.invalidation.price);
+    if (invalidationY !== null && Number.isFinite(invalidationY) &&
+      invalidationY > -20 && invalidationY < height + 20)
+      blocks.push(makeBlock('invalidation', [guidance.invalidation.text], anchorX,
+        invalidationY, width < 600, '#ffa8af'));
+  }
+
+  const allRows = blocks.flatMap(block => block.rows).sort((a, b) => a.y - b.y);
+  const gap = compact ? 19 : 20;
+  // Only rows that share horizontal space need a vertical gap. Labels on
+  // opposite sides of the same bar may stay level with their real lines.
+  for (let index = 0; index < allRows.length; index += 1) {
+    const row = allRows[index];
+    for (let prior = 0; prior < index; prior += 1) {
+      const other = allRows[prior];
+      if (row.x0 < other.x1 - 2 && row.x1 > other.x0 + 2)
+        row.y = Math.max(row.y, other.y + gap);
+    }
+  }
+  const overflow = Math.max(0, (allRows.at(-1)?.y ?? 0) - (height - 5));
+  if (overflow) for (const row of allRows) row.y -= overflow;
+  const under = Math.max(0, 9 - (allRows[0]?.y ?? 9));
+  if (under) for (const row of allRows) row.y += under;
+
+  return <g className="chart-analysis-guidance" data-analysis-guidance="true"
+    pointerEvents="none" aria-label="คำอธิบายแผน AI บนกราฟ">
+    {blocks.map(block => {
+      const leaderRow = block.rows.reduce((best, row) =>
+        Math.abs(row.y - block.anchorY) < Math.abs(best.y - block.anchorY) ? row : best, block.rows[0]);
+      const leaderY = leaderRow.y - 10;
+      return <g key={block.key} data-guidance={block.key}>
+        {block.rows.map((row, index) => {
+          const xStart = block.side === 'right' ? block.x - 5 : block.x - row.width - 5;
+          const overBars = xStart < lastX - 1 && xStart + row.width + 10 > 0;
+          return <g key={index}>
+            {overBars && <rect data-analysis-guidance-bg="true" x={xStart} y={row.y - 11}
+              width={row.width + 10} height={gap + 1} rx={3} fill="#0b111ad9"/>}
+            <text data-guidance={block.key} data-guidance-row={index} x={block.x} y={row.y}
+              textAnchor={block.side === 'right' ? 'start' : 'end'} fill={block.color}
+              fontSize={row.fontSize} fontWeight={700}
+              paintOrder="stroke" stroke="#0d141e" strokeWidth={4} strokeLinejoin="round">
+              {row.text}
+            </text>
+          </g>;
+        })}
+        {Math.abs(leaderRow.y - 10 - block.anchorY) > 3 &&
+          <line data-guidance-leader={block.key} x1={block.anchorX} x2={block.anchorX}
+            y1={block.anchorY} y2={leaderY} stroke={block.color} strokeOpacity={0.5}
+            strokeDasharray="2 3"/>}
       </g>;
     })}
   </g>;
@@ -166,20 +359,12 @@ function ChartAnalysisPath({layer, width, height, rightInset, lastBarX, lastBarY
   if (analysisPathPresentation(layer.path) !== 'axis')
     return <ChartAnalysisMini layer={layer} width={width} height={height} rightInset={rightInset}
       lastBarX={lastBarX} lastBarY={lastBarY}/>;
-  const rightLimit = Math.max(24, width - rightInset - 9);
-  const anchor = lastBarX;
-  if (anchor === null || !Number.isFinite(anchor)) return null;
-  const start = anchor + 14;
-  const available = rightLimit - start;
-  const needed = Math.max(70, (layer.path.length - 0.7) * 34);
+  const layout = axisPathGeometry(layer, width, rightInset, lastBarX);
   // Never slide the route back over the bars. When the right side is narrow,
   // draw the same verified sequence as a compact card inside the chart.
-  if (available < needed) return <ChartAnalysisMini layer={layer} width={width} height={height}
+  if (!layout) return <ChartAnalysisMini layer={layer} width={width} height={height}
     rightInset={rightInset} lastBarX={lastBarX} lastBarY={lastBarY}/>;
-  // Keep a target route tied to the price axis but do not stretch its steps
-  // across a wide, empty right side. The line stays close to the latest bar.
-  const step = Math.min(available / Math.max(2, layer.path.length - 0.35), 72);
-  const right = Math.min(rightLimit, Math.ceil(start + step * Math.max(2, layer.path.length - 0.35)));
+  const {start, step, right} = layout;
   const points: (AnalysisPathPoint & {x: number; y: number})[] = [];
   for (let index = 0; index < layer.path.length; index += 1) {
     const point = layer.path[index];
@@ -198,7 +383,13 @@ function ChartAnalysisPath({layer, width, height, rightInset, lastBarX, lastBarY
   const precision = layer.pricePrecision;
   const invalidation = layer.marks.find(mark => mark.kind === 'invalidation');
   const invalidationY = invalidation ? yAt(invalidation.low) : null;
-  const labels = points.map(point => {
+  // The short guidance already explains confirmation, retest and invalidation
+  // at their own levels. Keep only the target label here so the route reading
+  // is not duplicated into a stack of right-edge captions.
+  const guidance = buildAnalysisGuidance({marks: layer.marks, path: layer.path,
+    side: layer.steps.direction, triggerSide: layer.steps.triggerSide,
+    timeframe: layer.steps.timeframe, pricePrecision: layer.pricePrecision});
+  const labels = points.filter(point => !guidance || point.kind === 'target').map(point => {
     const arrow = point.arrow;
     let y = point.y;
     if (point.kind === 'retest' && point.low !== undefined && point.high !== undefined) {
@@ -212,7 +403,7 @@ function ChartAnalysisPath({layer, width, height, rightInset, lastBarX, lastBarY
     }
     return {point, y: Math.max(10, Math.min(height - 5, y)), text: analysisPathPointText(point, precision), color: '#e8c15a'};
   });
-  if (invalidation && invalidationY !== null) labels.push({
+  if (invalidation && invalidationY !== null && !guidance?.invalidation) labels.push({
     point: {kind: 'zone', price: invalidation.low, label: 'เลิกถ้า', x: 0, y: invalidationY},
     y: Math.max(10, Math.min(height - 5, invalidationY)), text: 'เลิกถ้า ' +
       new Intl.NumberFormat('en-US', {minimumFractionDigits: precision, maximumFractionDigits: precision}).format(invalidation.low),
@@ -225,9 +416,11 @@ function ChartAnalysisPath({layer, width, height, rightInset, lastBarX, lastBarY
     lastLabelY = label.y;
   }
   const labelX = right - 4;
+  const targetX = layout.rightLimit - 4;
+  const routeTop = Math.max(14, Math.min(...points.map(point => point.y)) - 18);
   return <g className="chart-analysis-path" data-analysis-path="true" pointerEvents="none" aria-label="เส้นทางสมมติจากการวิเคราะห์ AI">
     {points.filter(point => point.kind === 'target').map((point, index) => <line key={'level-' + index}
-      x1={point.x} x2={right} y1={point.y} y2={point.y}
+      x1={point.x} x2={layout.rightLimit} y1={point.y} y2={point.y}
       stroke="#e8c15a" strokeOpacity={0.38} strokeWidth={1} strokeDasharray="3 6"/>)}
     {points.filter(point => point.kind === 'retest' && point.low !== undefined && point.high !== undefined).map((point, index) => {
       const top = yAt(point.high!), bottom = yAt(point.low!);
@@ -241,16 +434,17 @@ function ChartAnalysisPath({layer, width, height, rightInset, lastBarX, lastBarY
     {points.slice(1).map((point, index) => <polygon key={'arrow-' + index} points={arrowHead(points[index].x, points[index].y, point.x, point.y)}
       fill="#e8c15a" fillOpacity={0.95}/>)}
     {points.map((point, index) => <circle key={'dot-' + index} cx={point.x} cy={point.y} r={2.2} fill="#e8c15a"/>)}
-    <text x={Math.min(right - 40, Math.max(start + 20, points[0].x + 22))} y={Math.max(16, points[0].y - 14)} textAnchor="middle"
+    <text x={start + 6} y={routeTop} textAnchor="start"
       fill="#e8c15a" fontSize={10} fontWeight={650} paintOrder="stroke" stroke="#10151d" strokeWidth={3}>เส้นทางสมมติ</text>
     {labels.map((label, index) => {
       const point = label.point as {x?: number; y?: number};
       const pointX = point.x ?? 0;
       const pointY = point.y ?? label.y;
+      const endX = label.point.kind === 'target' ? targetX : labelX;
       return <g key={'path-label-' + index}>
         {label.color === '#e8c15a' && Math.abs(label.y - pointY) > 11 &&
           <line x1={pointX} x2={pointX} y1={pointY} y2={label.y} stroke="#e8c15a" strokeOpacity={0.4}/>}
-        <text x={labelX} y={label.y} textAnchor="end" fill={label.color} fontSize={10}
+        <text x={endX} y={label.y} textAnchor="end" fill={label.color} fontSize={10}
           paintOrder="stroke" stroke="#10151d" strokeWidth={3}>{label.text}</text>
       </g>;
     })}
@@ -275,10 +469,14 @@ export function ChartAnalysisMarks({layer, width, height, rightInset, lastBarX, 
   const labelWidth = Math.min(compact ? 134 : 166, width - 12, room);
   const labelX = Math.max(4, width - rightInset - labelWidth - 7);
   const showLabels = labelWidth >= 64;
+  const guidance = buildAnalysisGuidance({marks: layer.marks, path: layer.path,
+    side: layer.steps.direction, triggerSide: layer.steps.triggerSide,
+    timeframe: layer.steps.timeframe, pricePrecision: layer.pricePrecision});
   // The verified path already carries the confirmation/retest labels and the
-  // invalidation; hiding the duplicate marker labels keeps the right edge
-  // readable and avoids collisions with the arrows.
+  // invalidation; the guidance carries them when no route exists. Hiding the
+  // duplicate marker labels keeps the right edge readable.
   const pathShown = !layer.hidden && layer.path.length >= 2;
+  const labelsShown = showLabels && !pathShown && !guidance;
   let lastLabelY = 0;
   const positioned = visible.map((mark, index) => {
     const labelY = Math.max(lastLabelY + 25, Math.min(mark.y, height - 13 - (visible.length - index - 1) * 25));
@@ -288,12 +486,14 @@ export function ChartAnalysisMarks({layer, width, height, rightInset, lastBarX, 
 
   return <g aria-label="เส้นและโซนจากการวิเคราะห์ AI">
     <ChartAnalysisPath layer={layer} width={width} height={height} rightInset={rightInset} lastBarX={lastBarX ?? null} lastBarY={lastBarY ?? null} xAt={xAt} yAt={yAt}/>
+    <ChartAnalysisGuidance layer={layer} width={width} height={height} rightInset={rightInset}
+      lastBarX={lastBarX ?? null} yAt={yAt} xAt={xAt}/>
     {positioned.map((mark, index) => {
       const role = roles[mark.kind];
       const from = Math.min(mark.x, labelX);
       const zone = mark.low < mark.high;
       const sameLevel = positioned.slice(0, index).some(prior => prior.low === mark.low && prior.high === mark.high && prior.x === mark.x);
-      return <g key={mark.kind}>
+      return <g key={mark.kind} data-mark={mark.kind}>
         {!sameLevel && (zone
           ? <rect x={from} y={Math.max(0, mark.top)} width={width - from} height={Math.max(1, Math.min(height, mark.bottom) - Math.max(0, mark.top))}
             fill={role.color} fillOpacity={0.16} stroke={role.color} strokeOpacity={0.68} strokeDasharray="5 4"/>
@@ -303,13 +503,13 @@ export function ChartAnalysisMarks({layer, width, height, rightInset, lastBarX, 
           stroke={role.color} strokeOpacity={0.75}/>}
       </g>;
     })}
-    {showLabels && !pathShown && positioned.map(mark => {
+    {labelsShown && positioned.map(mark => {
       const role = roles[mark.kind];
       const zone = mark.low < mark.high;
       const value = zone ? prices.format(mark.low) + '–' + prices.format(mark.high) : prices.format(mark.low);
       const verb = mark.kind === 'confirmation'
         ? layer.steps.triggerSide === 'above' ? 'รอปิดเหนือ' : layer.steps.triggerSide === 'below' ? 'รอปิดใต้' : 'รอยืนยัน'
-        : mark.kind === 'invalidation' ? 'เลิกถ้า' : role.label;
+        : mark.kind === 'invalidation' ? 'เลิกถ้า' : zone ? role.label : 'เฝ้ารอ';
       return <g key={mark.kind} className="chart-analysis-mark" data-mark={mark.kind}>
         <g role="button" tabIndex={0} aria-label={verb + ' ' + value + ' · ดูรายละเอียด AI'}
           cursor="pointer" pointerEvents="all" onClick={layer.openDetails}

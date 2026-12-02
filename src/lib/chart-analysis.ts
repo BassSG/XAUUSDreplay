@@ -123,7 +123,14 @@ export function verifyChartAnalysisRefs(chart: ChartAnalysis, refs: MarkerRefs) 
 }
 
 export function resolveChartAnalysisMarks(chart: ChartAnalysis, refs: MarkerRefs): ChartAnalysisMark[] {
-  return verifyChartAnalysisRefs(chart, refs).map(item => item.mark);
+  const marks = verifyChartAnalysisRefs(chart, refs).map(item => item.mark);
+  // A single watch at the invalidation price is the same level, not a second
+  // piece of evidence. Keeping both would draw a duplicate label and look like
+  // a retest level that the plan never verified.
+  const invalidation = marks.find(mark => mark.kind === 'invalidation');
+  if (!invalidation) return marks;
+  return marks.filter(mark => !(mark.kind === 'watch' &&
+    mark.low === invalidation.low && mark.high === invalidation.high));
 }
 
 const pathPointSchema = z.object({
@@ -176,6 +183,7 @@ export type AnalysisSteps = {
   pathText: string;
   insufficient?: string;
   triggerSide?: 'above' | 'below';
+  timeframe?: string;
 };
 
 const stepPrice = new Intl.NumberFormat('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
@@ -212,6 +220,7 @@ export function analysisSteps(
     pathText: blocked ? '' : analysisPathText(path, precision),
     insufficient: plan.insufficient,
     triggerSide: blocked ? undefined : plan.triggerSide,
+    timeframe: blocked || !confirmation ? undefined : plan.triggerTimeframe,
   };
 }
 

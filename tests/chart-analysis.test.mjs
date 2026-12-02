@@ -3,7 +3,7 @@ import {test} from 'node:test';
 import {analyzeChart, analysisPrompt} from '../server/chart-analysis.ts';
 import {handleChartAnalysis} from '../server/chart-analysis-worker.ts';
 import {captureChartAnalysis, analysisSteps, analysisPathText, chartAnalysisSchema, analysisPlanSchema, resolveChartAnalysisMarks, resolveChartAnalysisPath, resolveAnalysisPath, resolveConditionalPath, reviewAnalysisPlan} from '../src/lib/chart-analysis.ts';
-import {buildMiniDiagram, analysisPathPresentation, placeMiniDiagram} from '../src/lib/chart-analysis-diagram.ts';
+import {buildMiniDiagram, analysisPathPresentation, placeMiniDiagram, buildAnalysisGuidance, estimateTextWidth, fitGuidanceText, splitGuidanceText} from '../src/lib/chart-analysis-diagram.ts';
 
 const chart = {
   mode: 'replay', timeframeSeconds: 900, asOf: 1743412500,
@@ -748,6 +748,83 @@ test('a route already beyond its invalidation is not drawn', () => {
     bias: 'wait', direction: 'long', triggerSide: 'above',
     markerRefs: {confirmation: 'b1.high', watch: 'd1.1.zone', invalidation: 'b1.low'},
   }).length, 0);
+});
+
+test('guidance explains the verified confirmation and refuses a fake retest', () => {
+  const marks = [
+    {kind: 'confirmation', time: 1796176800, low: 3588.29, high: 3588.29},
+    {kind: 'watch', time: 1796176800, low: 3570.77, high: 3570.77},
+    {kind: 'invalidation', time: 1796176800, low: 3570.77, high: 3570.77},
+  ];
+  const guidance = buildAnalysisGuidance({marks, path: [], side: 'long',
+    triggerSide: 'above', timeframe: 'H1', pricePrecision: 2});
+  assert.deepEqual(guidance, {
+    side: 'long',
+    confirmation: {price: 3588.29, text: 'รอ H1 ปิดเหนือ 3,588.29'},
+    retest: {text: 'จุดย่อยังไม่ชัด'},
+    invalidation: {price: 3570.77, text: 'เลิกแผน 3,570.77'},
+  });
+  assert.doesNotMatch(guidance.retest.text, /3,570\.77|3,588\.29/);
+
+  const short = buildAnalysisGuidance({marks: [
+    {kind: 'confirmation', time: 1796176800, low: 3570.77, high: 3570.77},
+    {kind: 'invalidation', time: 1796176800, low: 3588.29, high: 3588.29},
+  ], path: [], side: 'short', triggerSide: 'below', timeframe: 'H1', pricePrecision: 2});
+  assert.equal(short.confirmation.text, 'รอ H1 ปิดใต้ 3,570.77');
+  assert.equal(short.retest.text, 'จุดย่อยังไม่ชัด');
+});
+
+test('guidance quotes a verified retest only when the path carries one', () => {
+  const marks = [{kind: 'confirmation', time: 1, low: 3588.29, high: 3588.29}];
+  const zone = buildAnalysisGuidance({marks, path: [
+    {kind: 'confirm', price: 3588.29, label: 'ปิดยืนยัน'},
+    {kind: 'retest', price: 3580, low: 3575, high: 3585, label: 'ย่อทดสอบ'},
+    {kind: 'continue', price: 3580, label: 'ถ้ายืนได้'},
+  ], side: 'long', triggerSide: 'above', timeframe: 'H1', pricePrecision: 2});
+  assert.equal(zone.retest.text, 'ถ้าผ่าน รอย่อทดสอบ 3,575.00–3,585.00');
+  assert.equal(zone.retest.price, 3580);
+  assert.equal(zone.retest.low, 3575);
+  assert.equal(zone.retest.high, 3585);
+  const single = buildAnalysisGuidance({marks, path: [
+    {kind: 'confirm', price: 3588.29, label: 'ปิดยืนยัน'},
+    {kind: 'retest', price: 3580, label: 'ย่อทดสอบ'},
+    {kind: 'continue', price: 3580, label: 'ถ้ายืนได้'},
+  ], side: 'long', triggerSide: 'above', pricePrecision: 2});
+  assert.equal(single.confirmation.text, 'รอปิดเหนือ 3,588.29');
+  assert.equal(single.retest.text, 'ถ้าผ่าน รอย่อทดสอบ 3,580.00');
+  assert.equal(single.retest.price, 3580);
+  assert.equal(buildAnalysisGuidance({marks: [], path: [], side: 'long', pricePrecision: 2}), undefined);
+});
+
+test('a watch that repeats the invalidation level is not drawn twice', () => {
+  const marks = resolveChartAnalysisMarks(pathChart, {
+    confirmation: 'b4.high', watch: 'b4.low', invalidation: 'b4.low',
+  });
+  assert.deepEqual(marks.map(mark => mark.kind), ['confirmation', 'invalidation']);
+  const distinct = resolveChartAnalysisMarks(pathChart, {
+    confirmation: 'b4.high', watch: 'd1.1.zone', invalidation: 'b2.low',
+  });
+  assert.equal(distinct.filter(mark => mark.kind === 'watch').length, 1);
+});
+
+test('guidance text splits before the level and stays inside a narrow card', () => {
+  assert.deepEqual(splitGuidanceText('รอ H1 ปิดเหนือ 3,588.29'), ['รอ H1 ปิดเหนือ', '3,588.29']);
+  assert.deepEqual(splitGuidanceText('จุดย่อยังไม่ชัด'), ['จุดย่อยังไม่ชัด']);
+  const fit = fitGuidanceText('ถ้าผ่าน รอย่อทดสอบ 3,571.54–3,588.35', 120, 11.5);
+  assert.equal(fit.rows.length, 2);
+  assert.ok(fit.rows.every(row => estimateTextWidth(row, fit.fontSize) <= 120));
+});
+
+test('analysis steps expose only the plan timeframe', () => {
+  const steps = analysisSteps({bias: 'wait', direction: 'long', triggerTimeframe: 'H1',
+    triggerSide: 'above', trigger: 'รอ H1 ปิดเหนือ', confirmation: 'รอ H1 ปิดเหนือ',
+    invalidation: 'เลิก', reason: 'รอ', watch: 'รอ', markerRefs: {}}, [
+    {kind: 'confirmation', time: 1, low: 3588.29, high: 3588.29},
+  ], 2);
+  assert.equal(steps.timeframe, 'H1');
+  const blocked = analysisSteps({bias: 'wait', blocked: 'หยุด', reason: 'หยุด', watch: 'หยุด',
+    confirmation: 'หยุด', invalidation: 'หยุด', markerRefs: {}, triggerTimeframe: 'H1'}, [], 2);
+  assert.equal(blocked.timeframe, undefined);
 });
 
 test('a targetless route is placed as a compact diagram beside the last bar', () => {

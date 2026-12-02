@@ -1,4 +1,4 @@
-import type {AnalysisPathPoint} from './chart-analysis.ts';
+import type {AnalysisPathPoint, ChartAnalysisMark} from './chart-analysis.ts';
 
 export type MiniDirection = 'up' | 'down';
 export type MiniDiagramPoint = {kind: 'start' | 'confirm' | 'retest' | 'end'; x: number; y: number};
@@ -43,6 +43,87 @@ export function placeMiniDiagram({width, height, rightInset, lastBarX, lastBarY,
     ? clamp(lastBarY - boxH / 2, 10, Math.max(10, height - boxH - 10))
     : Math.max(8, Math.min(92, height - boxH - 20));
   return {x, y};
+}
+
+export type AnalysisGuidance = {
+  side: 'long' | 'short' | 'none';
+  confirmation: {price: number; text: string};
+  retest: {text: string; price?: number; low?: number; high?: number};
+  invalidation?: {price: number; text: string};
+};
+
+// Guidance is derived only from verified marks/path and the plan's own side /
+// timeframe. It never reads a price out of the model's prose.
+export function buildAnalysisGuidance({marks, path, side, triggerSide, timeframe, pricePrecision}: {
+  marks: readonly ChartAnalysisMark[];
+  path: readonly AnalysisPathPoint[];
+  side: 'long' | 'short' | 'none';
+  triggerSide?: 'above' | 'below';
+  timeframe?: string;
+  pricePrecision: number;
+}): AnalysisGuidance | undefined {
+  const confirmation = marks.find(mark => mark.kind === 'confirmation');
+  if (!confirmation) return undefined;
+  const fmt = (value: number) => new Intl.NumberFormat('en-US',
+    {minimumFractionDigits: pricePrecision, maximumFractionDigits: pricePrecision}).format(value);
+  const resolvedSide = side !== 'none' ? side
+    : triggerSide === 'above' ? 'long' : triggerSide === 'below' ? 'short' : 'none';
+  const direction = resolvedSide === 'short' ? 'ใต้' : resolvedSide === 'long' ? 'เหนือ' : 'ที่';
+  const lead = timeframe ? 'รอ ' + timeframe + ' ' : 'รอ';
+  const retest = path.find(point => point.kind === 'retest');
+  let retestText = 'จุดย่อยังไม่ชัด';
+  const retestZone = retest && retest.low !== undefined && retest.high !== undefined && retest.low < retest.high;
+  if (retest && retestZone) {
+    retestText = 'ถ้าผ่าน รอ' + (resolvedSide === 'short' ? 'เด้ง' : 'ย่อ') + 'ทดสอบ ' +
+      fmt(retest.low!) + '–' + fmt(retest.high!);
+  } else if (retest && Number.isFinite(retest.price)) {
+    retestText = 'ถ้าผ่าน รอ' + (resolvedSide === 'short' ? 'เด้ง' : 'ย่อ') + 'ทดสอบ ' + fmt(retest.price);
+  }
+  const invalidation = marks.find(mark => mark.kind === 'invalidation');
+  const retestGuidance: AnalysisGuidance['retest'] = {text: retestText};
+  if (retest && retestZone) {
+    retestGuidance.price = (retest.low! + retest.high!) / 2;
+    retestGuidance.low = retest.low;
+    retestGuidance.high = retest.high;
+  } else if (retest && Number.isFinite(retest.price)) {
+    retestGuidance.price = retest.price;
+  }
+  return {
+    side: resolvedSide,
+    confirmation: {price: confirmation.low, text: lead + 'ปิด' + direction + ' ' + fmt(confirmation.low)},
+    retest: retestGuidance,
+    invalidation: invalidation ? {price: invalidation.low, text: 'เลิกแผน ' + fmt(invalidation.low)} : undefined,
+  };
+}
+
+// SVG text cannot wrap by itself. The renderer splits a sentence before its
+// trailing price so the level keeps its own line and never leaves the card.
+export function splitGuidanceText(text: string): string[] {
+  const tail = /\s(\d[\d,]*(?:\.\d+)?(?:–\d[\d,]*(?:\.\d+)?)?)$/;
+  const match = text.match(tail);
+  if (!match || match.index === undefined || match.index < 2) return [text];
+  return [text.slice(0, match.index), match[1]];
+}
+
+// A conservative width estimate for Thai + digits, used only to choose a side
+// and split a line before it can cross the price axis or a card border.
+export function estimateTextWidth(text: string, fontSize: number): number {
+  let units = 0;
+  for (const char of text) {
+    if (char === ' ') units += 0.3;
+    else if (/[\d.,–-]/.test(char)) units += 0.52;
+    else if (/[\u0E00-\u0E7F]/.test(char)) units += 0.62;
+    else units += 0.56;
+  }
+  return Math.ceil(units * fontSize);
+}
+
+export function fitGuidanceText(text: string, maxWidth: number, fontSize: number): {rows: string[]; fontSize: number} {
+  let rows = estimateTextWidth(text, fontSize) <= maxWidth ? [text] : splitGuidanceText(text);
+  let size = fontSize;
+  const widest = () => Math.max(...rows.map(row => estimateTextWidth(row, size)));
+  while (widest() > maxWidth && size > 9.5) size = Math.round((size - 0.5) * 10) / 10;
+  return {rows, fontSize: size};
 }
 
 export function analysisPathPointText(point: AnalysisPathPoint, precision = 2): string {
