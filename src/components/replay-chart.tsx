@@ -13,6 +13,7 @@ import {LivePriceCountdown,LivePriceMarker} from './live-price-marker';
 import {defaultMarketSymbol,formatMarketPrice,isForexSymbol,marketInfoFor,type MarketSymbol} from '../lib/market-symbol';
 import {captureLiveViewport,coordinateAtLogical,logicalAtTime,replayRange,restoreLiveViewport,type LiveViewport} from '../lib/chart-tools';
 import {liveTailUpdate, sameMarketBar} from '../lib/live-market';
+import {bindPriceAxisTouch} from '../lib/price-axis-touch';
 import {studyStateLabel, type LiveStudyBadge} from '../lib/live-indicators';
 import {rendererZoneCluster} from '../lib/focused-indicators';
 import {StudyVisibilityButton} from './live-study-legend';
@@ -183,8 +184,8 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
     wasAtEdge=atEdge;
    });
   };
-  chart.timeScale().subscribeVisibleLogicalRangeChange(onRange);const el=host.current;el.addEventListener('wheel',redraw);el.addEventListener('pointermove',redraw);const observer=new ResizeObserver(redraw);observer.observe(el);
-  return()=>{observer.disconnect();el.removeEventListener('wheel',redraw);el.removeEventListener('pointermove',redraw);chart.timeScale().unsubscribeVisibleLogicalRangeChange(onRange);if(edgeFrame!==undefined)cancelAnimationFrame(edgeFrame);if(redrawFrame.current!==undefined)cancelAnimationFrame(redrawFrame.current);redrawFrame.current=undefined;ref.current=null;livePriceMarker.current=null;if(priceMarker)series.detachPrimitive(priceMarker);chart.remove()};
+  chart.timeScale().subscribeVisibleLogicalRangeChange(onRange);const el=host.current;el.addEventListener('wheel',redraw);el.addEventListener('pointermove',redraw);const unbindPriceAxis=bindPriceAxisTouch(el,chart);const observer=new ResizeObserver(redraw);observer.observe(el);
+  return()=>{observer.disconnect();el.removeEventListener('wheel',redraw);el.removeEventListener('pointermove',redraw);unbindPriceAxis();chart.timeScale().unsubscribeVisibleLogicalRangeChange(onRange);if(edgeFrame!==undefined)cancelAnimationFrame(edgeFrame);if(redrawFrame.current!==undefined)cancelAnimationFrame(redrawFrame.current);redrawFrame.current=undefined;ref.current=null;livePriceMarker.current=null;if(priceMarker)series.detachPrimitive(priceMarker);chart.remove()};
  },[]);
  useEffect(()=>{
   const r=ref.current;if(!r)return;
