@@ -3,8 +3,8 @@ import type {PineDrawing, PineTable} from '../components/replay-chart';
 import {brokerTimeToUtc, utcToBrokerTime, type Bar, type CandleCalendar, type IndicatorSpec} from './engine.ts';
 import {candleWindow, periods} from './live-market.ts';
 import type {StudyStatus} from './pine-fallback';
-import {analysisHistorySchema, deskEvidenceSchema, deskSectionTextSchema, deskSessionRangesSchema, isTradingDesk,
-  deskExecutionSections, summarizeAnalysisHistory, summarizeDeskSessions} from './chart-analysis-desk.ts';
+import {analysisHistorySchema, deskEvidenceSchema, deskSectionTextSchema, deskSessionRangesSchema, deskStatusSchema,
+  isTradingDesk, deskExecutionSections, summarizeAnalysisHistory, summarizeDeskSessions} from './chart-analysis-desk.ts';
 
 /** The browser waits longer than the server budget so the Worker's own timeout
  * reaches the client as a readable error instead of a browser network abort. */
@@ -50,6 +50,25 @@ export function analysisPeriodWindow(time: number, seconds: number, calendar: Ca
 
 export type ChartAnalysisContextSource = {timeframeSeconds: number; bars: readonly z.infer<typeof barSchema>[]};
 
+export const costModelSchema = z.object({
+  spread: price.nonnegative(),
+  commissionPerLot: price.nonnegative(),
+  slippage: price.nonnegative(),
+  contractSize: price.positive(),
+  source: z.string().trim().min(1).max(120),
+  observedAt: time,
+}).strict();
+export type CostModel = z.infer<typeof costModelSchema>;
+
+export const bidAskSchema = z.object({
+  bid: price.positive(),
+  ask: price.positive(),
+  time,
+  status: z.enum(['live', 'stale', 'closed']).optional(),
+  source: z.string().trim().min(1).max(80).optional(),
+}).refine(quote => quote.ask >= quote.bid);
+export type BidAsk = z.infer<typeof bidAskSchema>;
+
 export const chartAnalysisSchema = z.object({
   mode: z.enum(['live', 'replay']),
   source: z.string().trim().min(1).max(40).optional(),
@@ -72,8 +91,11 @@ export const chartAnalysisSchema = z.object({
   }).optional(),
   bars: z.array(barSchema).min(1).max(24),
   indicators: z.array(indicatorSchema).max(2),
+  costs: costModelSchema.optional(),
+  bidAsk: bidAskSchema.optional(),
   history: analysisHistorySchema.optional(),
   deskEvidence: deskEvidenceSchema.optional(),
+  deskStatus: deskStatusSchema.optional(),
   deskSessionRanges: deskSessionRangesSchema.optional(),
   contextFrames: z.array(z.object({
     timeframeSeconds: z.number().int(),
@@ -97,6 +119,10 @@ export const chartAnalysisSchema = z.object({
     historyMatches(chart.history, chart.bars, chart.timeframeSeconds, chart.asOf, chart.calendar ?? 'eightcap')) &&
     (chart.deskEvidence === undefined || (isTradingDesk(chart) &&
       Object.values(chart.deskEvidence).every(item => item.observedAt <= chart.asOf))) &&
+    (chart.deskStatus === undefined || (isTradingDesk(chart) &&
+      chart.deskStatus.every(item => item.observedAt === undefined || item.observedAt <= chart.asOf))) &&
+    (chart.costs === undefined || chart.costs.observedAt <= chart.asOf) &&
+    (chart.bidAsk === undefined || chart.bidAsk.time <= chart.asOf) &&
     (chart.deskSessionRanges === undefined || (isTradingDesk(chart) && chart.deskSessionRanges.every((range, i, all) =>
       range.lastTime < chart.asOf && (i === 0 || all[i - 1].lastTime < range.firstTime)))))
   .refine(chart => chart.contextFrames?.every((frame, i, frames) =>
@@ -269,9 +295,28 @@ export const analysisPlanSchema = z.object({
 });
 export type AnalysisPlan = z.infer<typeof analysisPlanSchema>;
 
+// Execution metrics are derived from verified chart refs and the captured
+// cost model, never from model prose. The client attaches this after the
+// response so an older Worker cannot hide the cost gate.
+export const deskPlanSchema = z.object({
+  direction: z.enum(['long', 'short']),
+  entry: z.number().finite(),
+  stop: z.number().finite(),
+  target: z.number().finite(),
+  grossR: z.number().finite(),
+  netR: z.number().finite(),
+  cost: z.number().finite(),
+  pass: z.boolean(),
+  notes: z.array(z.string().trim().min(1).max(160)).max(3),
+}).strict();
+export type DeskPlan = z.infer<typeof deskPlanSchema>;
+
 export const chartAnalysisResultSchema = analysisPlanSchema.extend({
   provider: z.enum(['go', 'free']),
   rules: z.array(z.object({id: z.string(), title: z.string(), source: z.string(), page: z.string()})).max(8).optional(),
+  // Filled by the source collector; never trusted as model prose.
+  deskEvidence: deskEvidenceSchema.optional().catch(undefined),
+  deskPlan: deskPlanSchema.optional().catch(undefined),
   // Filled by the verifier, never by the model: why the pass branch was
   // stopped and which contradictory marks were removed.
   blocked: z.string().trim().min(1).max(160).optional().catch(undefined),
@@ -490,6 +535,47 @@ export function resolveAnalysisPath(
   return target.length ? target : resolveConditionalPath(chart, plan);
 }
 
+// Net RR uses the full spread once plus both commission/slippage legs. The
+// entry is the verified retest before TP1 when one exists; otherwise it is the
+// confirmation price. TP1 is the first verified target only. No value here is
+// invented to make a plan pass.
+export function deskTradePlan(
+  chart: ChartAnalysis,
+  plan: Pick<ChartAnalysisResult, 'scenario' | 'bias' | 'direction' | 'triggerSide' | 'onConfirm' | 'insufficient' | 'markerRefs' | 'blocked'>,
+): DeskPlan | undefined {
+  if (!isTradingDesk(chart) || plan.blocked || !chart.costs) return undefined;
+  const path = resolveAnalysisPath(chart, plan);
+  const targetIndex = path.findIndex(point => point.kind === 'target');
+  if (targetIndex < 0) return undefined;
+  const targetPoint = path[targetIndex];
+  const entryPoint = path.slice(0, targetIndex).filter(point => point.kind === 'retest').at(-1)
+    ?? path.slice(0, targetIndex).find(point => point.kind === 'confirm')
+    ?? path.slice(0, targetIndex).find(point => point.kind === 'zone');
+  const invalidation = verifyChartAnalysisRefs(chart, plan.markerRefs ?? {})
+    .find(item => item.mark.kind === 'invalidation')?.mark;
+  if (!entryPoint || !invalidation) return undefined;
+  const entry = entryPoint.price;
+  const stop = invalidation.low;
+  const target = targetPoint.price;
+  const direction = plan.direction ?? (plan.bias === 'long' ? 'long' : plan.bias === 'short' ? 'short'
+    : target > entry ? 'long' : target < entry ? 'short' : undefined);
+  if (!direction) return undefined;
+  if (direction === 'long' ? !(stop < entry && entry < target) : !(stop > entry && entry > target)) return undefined;
+  const risk = Math.abs(entry - stop);
+  const reward = Math.abs(target - entry);
+  if (!(risk > 0) || !(reward > 0)) return undefined;
+  const costs = chart.costs;
+  const cost = costs.spread + 2 * costs.slippage + 2 * costs.commissionPerLot / costs.contractSize;
+  if (!Number.isFinite(cost) || cost < 0) return undefined;
+  const grossR = reward / risk;
+  const netR = (reward - cost) / (risk + cost);
+  const notes = ['Entry ' + (entryPoint.kind === 'retest' ? 'retest' : entryPoint.kind === 'zone' ? 'โซน' : 'confirm') +
+    ' · TP1 เดียว · ต้นทุนรวม ' + cost.toFixed(2) + ' USD/oz'];
+  if (cost >= reward) notes.push('ต้นทุนกินเป้าทั้งหมด');
+  return {direction, entry, stop, target, grossR, netR, cost, pass: netR >= 1.1 - 1e-9,
+    notes};
+}
+
 const planPricePattern = /(?<![\d.,])(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?![\d])/g;
 const planPriceToken = (text: string) => [...text.matchAll(planPricePattern)]
   .map(match => Number(match[1].replaceAll(',', ''))).filter(Number.isFinite);
@@ -523,9 +609,10 @@ export function deskExecutionBlock(chart: ChartAnalysis) {
     const close = last && candleClose(last.time, seconds, chart.calendar ?? 'eightcap');
     if (close === undefined || chart.asOf - close >= seconds) missing.push(name);
   }
-  if (!chart.deskEvidence?.dxy) missing.push('DXY');
-  if (!chart.deskEvidence?.macro) missing.push('ข่าว');
-  if (!chart.deskEvidence?.risk) missing.push('ต้นทุนและความเสี่ยง');
+  if (!chart.deskEvidence?.dxy || chart.deskEvidence.dxy.quality === 'partial') missing.push('DXY');
+  if (!chart.deskEvidence?.macro || chart.deskEvidence.macro.quality === 'partial') missing.push('ข่าว');
+  if (!chart.costs) missing.push('ต้นทุน');
+  if (!chart.deskEvidence?.risk || chart.deskEvidence.risk.quality === 'partial') missing.push('ความเสี่ยง');
   return missing.length ? 'รอหลักฐานที่ใช้ยืนยันได้ · ' + missing.join(' / ') : undefined;
 }
 
@@ -591,6 +678,12 @@ export function reviewAnalysisPlan(chart: ChartAnalysis, input: AnalysisPlan): A
     plan.deskSections = Object.fromEntries(Object.entries(plan.deskSections)
       .filter(([id]) => !deskExecutionSections.has(id)));
   }
+  const actionable = plan.bias !== 'wait' || plan.direction || plan.triggerSide || plan.onConfirm;
+  if (actionable && isTradingDesk(chart) && chart.history) {
+    const metrics = deskTradePlan(chart, plan);
+    if (!metrics) block('ยังไม่มี Entry / SL / TP1 ที่คำนวณ RR ได้');
+    else if (!metrics.pass) block('Net RR ' + metrics.netR.toFixed(2) + ' ต่ำกว่า 1.10 หลังต้นทุน');
+  }
 
   if (blocked) {
     // A stopped plan must not leak any actionable branch, level or reason.
@@ -645,6 +738,8 @@ export function captureChartAnalysis(
   context: Pick<ChartAnalysis, 'mode' | 'source' | 'symbol' | 'label' | 'market' | 'currency' | 'pricePrecision' | 'timeframeSeconds' | 'asOf'> & {
     calendar?: CandleCalendar;
     livePrice?: ChartAnalysis['livePrice'];
+    costs?: ChartAnalysis['costs'];
+    bidAsk?: ChartAnalysis['bidAsk'];
     // For Live aggregation the newest settled minute proves how far the source
     // actually reaches. A clock that passed the bar close is not enough when
     // the minute stream is delayed or has a gap.
@@ -678,7 +773,15 @@ export function captureChartAnalysis(
       indicators.push({name, drawings, rows});
     }
   }
-  const result = chartAnalysisSchema.safeParse({...context, calendar,
+  // A measured broker spread is real cost evidence. Commission and slippage
+  // are the app's documented defaults, never presented as broker facts.
+  const measuredSpread = last.spread !== undefined && Number.isFinite(last.spread) && last.spread >= 0
+    ? Math.round(last.spread) / 100 : undefined;
+  const costs = context.costs ?? (isTradingDesk(context) && measuredSpread !== undefined && measuredSpread <= 5
+    ? {spread: measuredSpread, commissionPerLot: 0, slippage: 0, contractSize: 100,
+      source: 'Spread จากแท่ง Eightcap ปิดล่าสุด · commission 0 / slippage 0 ตามค่าตั้งต้นแอป', observedAt: context.asOf}
+    : undefined);
+  const result = chartAnalysisSchema.safeParse({...context, calendar, costs,
     lastClosedTime: last.time, lastClosedAt: candleWindow(last.time, context.timeframeSeconds, calendar).close,
     bars: candles, history: isTradingDesk(context) ? summarizeAnalysisHistory(closed) : undefined, indicators,
     deskSessionRanges: isTradingDesk(context) && context.timeframeSeconds <= analysisPeriods['15m']

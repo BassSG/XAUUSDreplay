@@ -83,6 +83,7 @@ const evidence = z.object({
   source: z.string().trim().min(1).max(100),
   observedAt: time,
   summary: z.string().trim().min(1).max(600),
+  quality: z.enum(['verified', 'partial']).optional(),
 }).strict();
 
 export const deskEvidenceSchema = z.object({
@@ -92,25 +93,21 @@ export const deskEvidenceSchema = z.object({
 }).strict();
 export type DeskEvidence = z.infer<typeof deskEvidenceSchema>;
 
-const evidenceKey = 'xau-magic-desk-evidence';
+export const deskSourceStates = ['verified', 'partial', 'stale', 'missing', 'blocked'] as const;
+export type DeskSourceState = typeof deskSourceStates[number];
 
-export function readDeskEvidence(storage?: Storage): DeskEvidence {
-  try {
-    const parsed = deskEvidenceSchema.safeParse(JSON.parse((storage ?? globalThis.sessionStorage).getItem(evidenceKey) ?? '{}'));
-    return parsed.success ? parsed.data : {};
-  } catch {
-    return {};
-  }
-}
-
-export function writeDeskEvidence(value: DeskEvidence, storage?: Storage) {
-  try {
-    (storage ?? globalThis.sessionStorage).setItem(evidenceKey, JSON.stringify(value));
-    return true;
-  } catch {
-    return false;
-  }
-}
+// Every layer keeps a visible status, including the layers that produced no
+// evidence. The report shows source, observation time and the reason per layer
+// instead of hiding a missing source behind an empty section.
+export const deskSourceStatusSchema = z.object({
+  key: z.enum(['sessions', 'dxy', 'spdr', 'macro', 'dailySr', 'amm', 'carryOver', 'risk', 'audit']),
+  state: z.enum(deskSourceStates),
+  source: z.string().trim().min(1).max(100).optional(),
+  observedAt: time.optional(),
+  detail: z.string().trim().min(1).max(320),
+}).strict();
+export type DeskSourceStatus = z.infer<typeof deskSourceStatusSchema>;
+export const deskStatusSchema = z.array(deskSourceStatusSchema).max(9);
 
 export function deskEvidenceAt(input: DeskEvidence | undefined, asOf: number): DeskEvidence {
   return Object.fromEntries(Object.entries(input ?? {}).filter(([, item]) => item.observedAt <= asOf));
@@ -142,7 +139,10 @@ export function deskSectionMissing(
     '10': ['dailySr', 'amm'], '11': ['carryOver'], '14': ['risk'], '17': ['audit'],
     '18': ['dxy', 'macro', 'risk'],
   };
-  const missing = (needed[section] ?? []).filter(key => !evidence[key]).map(key => deskSourceLabels[key] as string);
+  const missing = (needed[section] ?? []).filter(key => {
+    const item = evidence[key];
+    return !item || item.quality === 'partial';
+  }).map(key => deskSourceLabels[key] as string);
   if (section === '02' && !hasSessions && !evidence.sessions) missing.push('ช่วงราคาแยกเซสชัน');
   if (section === '03' && ![604800, 86400, 14400].some(seconds => frameSeconds.has(seconds))) missing.push('กรอบใหญ่');
   if (section === '05') missing.push(...['All Indy', 'EBW Fibo'].filter(name => !indicators.has(name)));

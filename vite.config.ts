@@ -2,6 +2,7 @@ import {build, defineConfig, loadEnv, type Plugin} from 'vite';
 import react from '@vitejs/plugin-react';
 import {liveBridge} from './server/live-bridge';
 import {chartAnalysisBridge} from './server/chart-analysis';
+import {deskCalendarBridge} from './server/desk-calendar';
 // The opaque-origin Pine worker takes a standalone bundle in development too.
 function livePineDevBundle(): Plugin {
   return {name: 'live-pine-dev-bundle', apply: 'serve', configureServer(server) {
@@ -22,7 +23,7 @@ export default defineConfig(({mode}) => {
   const env = loadEnv(mode, process.cwd(), 'XAU_CHART_ANALYSIS_');
   return {
     base: '/XAUUSDreplay/',
-    plugins: [react(), liveBridge(), livePineDevBundle(), chartAnalysisBridge({
+    plugins: [react(), liveBridge(), livePineDevBundle(), deskCalendarBridge(), chartAnalysisBridge({
       key: env.XAU_CHART_ANALYSIS_KEY?.trim() ?? '',
       primary: env.XAU_CHART_ANALYSIS_PRIMARY === 'go' ? 'go' : 'free',
     })],

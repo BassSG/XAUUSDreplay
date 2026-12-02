@@ -152,6 +152,20 @@ npm run preview
 
 สำหรับ Go ให้ปิด Extra Usage ใน OpenCode Console เพื่อใช้เฉพาะโควตาแพ็กเกจ รุ่นฟรีมีให้ใช้ตามช่วงเวลาและข้อจำกัดของ OpenCode ถ้าโมเดลไม่พร้อม ระบบจะแสดงสถานะในหน้าต่างวิเคราะห์ [ข้อกำหนด Go](https://opencode.ai/docs/console/go/#where-can-i-use-it) · [รุ่นฟรี](https://opencode.ai/docs/console/models/#free-models)
 
+### ปุ่มวิเศษแบบกดครั้งเดียว
+
+กดไอคอน **✨** ครั้งเดียว ระบบจะดึงหลักฐานที่ตรวจได้เอง คำนวณระดับและ RR แล้วเปิดรายงาน Trading Desk 20 ส่วนให้ทันที ไม่มีฟอร์มกรอกหลักฐานและไม่มีปุ่มที่สอง
+
+- **DXY** ใช้ TradingView scanner `TVC:DXY` และติดป้ายผู้ให้ข้อมูล ไม่เรียกแหล่งนี้ว่า ICE โดยตรง
+- **SPDR** ใช้ API/ไฟล์ historical archive ของ SPDR Gold Shares และแสดงวันที่ข้อมูล กับ daily flow เป็นตัน
+- **ข่าว/ปฏิทิน** ใช้ TradingView Economic Calendar ซึ่งอ้างต้นทาง BLS/BEA/Fed/ISM และแสดง actual / previous / forecast เท่าที่แหล่งมี
+- **Daily SR** คำนวณจากแท่ง D1 Eightcap; **AMM** ยังเป็น `VERIFY` และไม่นำ Pivot มาป้ายว่า AMM
+- **ต้นทุน/RR** ใช้ spread ที่วัดจากแท่ง Eightcap หรือกติการอบ Replay พร้อม commission/slippage ที่ระบุว่าเป็นค่าตั้งต้นหรือค่าจำลอง; TP1 เดียวและ Net RR ≥ 1.10
+- **Replay** ใช้เฉพาะข้อมูลที่เผยแพร่ก่อนเวลาจำลอง; DXY ย้อนหลังที่ตรวจเวลาไม่ได้จะแสดง missing และคง WAIT
+- **Audit** เก็บ snapshot ของปุ่มใน localStorage ต่อ symbol/mode แล้วเทียบกับแท่งถัดไป; ไม่แตะ Journal หรือ Register
+
+ฝั่งเซิร์ฟเวอร์ในเครื่องมี `server/desk-calendar.ts` สำหรับ proxy ปฏิทินเพราะ TradingView ตรวจ Origin/Referer. ก่อนเปิดบน GitHub Pages ต้องเพิ่ม route `/api/desk-calendar` ให้ Worker `xauusd-replay-analysis` ด้วย ไม่อย่างนั้นชั้นข่าวจะแสดง missing อย่างตรงไปตรงมาและแผนจะคง WAIT.
+
 ถ้าต้องจัดเตรียมข้อมูลใหม่ ใช้ CSV ต้นฉบับที่มีชื่อทั้งหกไฟล์ตามแหล่งข้อมูล:
 
 ```bash

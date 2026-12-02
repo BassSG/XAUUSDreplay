@@ -1,10 +1,13 @@
 import {useEffect, useRef, useState} from 'react';
-import {ListChecks, Loader2, Sparkles, X} from 'lucide-react';
+import {Loader2, Sparkles, X} from 'lucide-react';
 import type {ChartAnalysisLayerContent} from './chart-analysis-layer';
-import {chartAnalysisResultSchema, analysisSteps, chartAnalysisContextPeriods, resolveChartAnalysisMarks, resolveAnalysisPath, reviewAnalysisPlan, withChartAnalysisContext, CHART_ANALYSIS_TIMEOUTS, type ChartAnalysis, type ChartAnalysisContextSource, type ChartAnalysisResult} from '../lib/chart-analysis';
-import {analysisPeriods, type AnalysisPeriod} from '../lib/chart-analysis';
-import {deskEvidenceAt, isTradingDesk, readDeskEvidence, writeDeskEvidence, type DeskEvidence} from '../lib/chart-analysis-desk';
-import {DeskAnalysisReport, DeskEvidenceEditor} from './chart-analysis-desk-panel';
+import {analysisPeriods, chartAnalysisContextPeriods, chartAnalysisResultSchema, analysisSteps,
+  deskTradePlan, resolveAnalysisPath, resolveChartAnalysisMarks, reviewAnalysisPlan, withChartAnalysisContext,
+  CHART_ANALYSIS_TIMEOUTS, type AnalysisPeriod, type ChartAnalysis, type ChartAnalysisContextSource,
+  type ChartAnalysisResult} from '../lib/chart-analysis';
+import {deskEvidenceAt, isTradingDesk, type DeskEvidence} from '../lib/chart-analysis-desk';
+import {collectDeskEvidence, collectDeskExternal, writeDeskAudit, type DeskCollection} from '../lib/desk-sources';
+import {DeskAnalysisReport, DeskSourceStatusList} from './chart-analysis-desk-panel';
 import './chart-analysis.css';
 
 const formatDate = new Intl.DateTimeFormat('th-TH', {
@@ -37,6 +40,8 @@ function marketReference(snapshot: ChartAnalysis) {
   if (snapshot.livePrice) parts.push('ราคา ' + (snapshot.livePrice.kind === 'bid' ? 'Bid ' : '') +
     priceText(snapshot.livePrice.value, precision) + ' (' + clockSeconds.format(snapshot.livePrice.time * 1000) +
     ', ' + priceStatus[snapshot.livePrice.status] + ')');
+  if (snapshot.bidAsk) parts.push('Bid/Ask ' + priceText(snapshot.bidAsk.bid, precision) + '/' +
+    priceText(snapshot.bidAsk.ask, precision));
   return parts.join(' · ');
 }
 const local = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
@@ -44,6 +49,19 @@ const production = location.origin === 'https://basssg.github.io';
 const endpoint = local ? import.meta.env.BASE_URL + 'api/chart-analysis'
   : 'https://xauusd-replay-analysis.bass1135.workers.dev/api/chart-analysis';
 const biasNames = {long: 'ให้น้ำหนักฝั่ง Long', short: 'ให้น้ำหนักฝั่ง Short', wait: 'รอดู'};
+
+function auditSnapshot(chart: ChartAnalysis, answer: ChartAnalysisResult) {
+  if (!isTradingDesk(chart)) return;
+  const marks = resolveChartAnalysisMarks(chart, answer.markerRefs);
+  const invalidation = marks.find(mark => mark.kind === 'invalidation');
+  const confirmation = marks.find(mark => mark.kind === 'confirmation');
+  const plan = answer.deskPlan;
+  writeDeskAudit({asOf: chart.asOf, mode: chart.mode, symbol: chart.symbol,
+    timeframeSeconds: chart.timeframeSeconds, bias: answer.bias,
+    direction: answer.direction ?? plan?.direction ?? (answer.bias === 'long' ? 'long' : answer.bias === 'short' ? 'short' : undefined),
+    entry: plan?.entry, stop: plan?.stop ?? invalidation?.low, target: plan?.target,
+    confirmation: confirmation?.low});
+}
 
 export default function ChartAnalysisButton({capture, loadContext, desk, disabled, beforeRun, onBegin, onPublish}: {
   capture: () => ChartAnalysis | null; disabled?: boolean; beforeRun?: () => void;
@@ -55,17 +73,19 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
   const dialog = useRef<HTMLDialogElement>(null);
   const running = useRef(false);
   const activeRequest = useRef<AbortController | null>(null);
-  useEffect(() => () => activeRequest.current?.abort(), []);
+  useEffect(() => () => {
+    activeRequest.current?.abort();
+    running.current = false;
+  }, []);
   const [snapshot, setSnapshot] = useState<ChartAnalysis>();
   const [loading, setLoading] = useState(false);
+  const [stage, setStage] = useState('');
   const [answer, setAnswer] = useState<ChartAnalysisResult>();
+  const [collection, setCollection] = useState<DeskCollection>();
   const [error, setError] = useState('');
-  const [deskEvidence, setDeskEvidence] = useState<DeskEvidence>(() => desk ? readDeskEvidence() : {});
-  const [evidenceStorageError, setEvidenceStorageError] = useState(false);
 
-  function updateDeskEvidence(value: DeskEvidence) {
-    setDeskEvidence(value);
-    setEvidenceStorageError(!writeDeskEvidence(value));
+  function openDialog() {
+    if (!dialog.current?.open) dialog.current?.showModal();
   }
 
   async function request(captured: ChartAnalysis) {
@@ -74,8 +94,13 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
     const controller = new AbortController();
     activeRequest.current = controller;
     setLoading(true);
+    setStage('กำลังดึงหลักฐานจริง');
     setError('');
     try {
+      const external = desk && isTradingDesk(captured)
+        ? collectDeskExternal(captured, {signal: controller.signal}).catch(() =>
+          ({evidence: {} as DeskEvidence, statuses: {}}))
+        : Promise.resolve({evidence: {} as DeskEvidence, statuses: {}});
       let chart = captured;
       const contextPeriods = chartAnalysisContextPeriods(captured);
       if (loadContext && contextPeriods.length) {
@@ -89,8 +114,18 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
         chart = withChartAnalysisContext(captured, sources);
       }
       if (controller.signal.aborted) return;
-      if (isTradingDesk(chart)) chart = {...chart, deskEvidence: deskEvidenceAt(deskEvidence, chart.asOf)};
+      const externalResult = await external;
+      if (controller.signal.aborted) return;
+      const deskCollection = desk && isTradingDesk(chart)
+        ? collectDeskEvidence(chart, externalResult, {signal: controller.signal}) : undefined;
+      if (deskCollection) {
+        chart = {...chart, deskEvidence: deskEvidenceAt(deskCollection.evidence, chart.asOf),
+          deskStatus: deskCollection.statuses};
+      }
       setSnapshot(chart);
+      setCollection(deskCollection);
+      openDialog();
+      setStage('กำลังวิเคราะห์');
       const response = await fetch(endpoint, {
         method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(chart),
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(CHART_ANALYSIS_TIMEOUTS.clientMs)]), redirect: 'error',
@@ -101,34 +136,45 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
         setError(typeof data?.error === 'string' ? data.error : 'บริการวิเคราะห์ไม่พร้อมใช้งาน');
         return;
       }
-      const result = chartAnalysisResultSchema.safeParse(data);
-      if (!result.success) {
+      const parsed = chartAnalysisResultSchema.safeParse(data);
+      if (!parsed.success) {
         setError('อ่านผลวิเคราะห์ไม่ได้');
       } else {
         // Verify again on the client: the chart must never draw a branch that
         // the plan itself contradicts, even with an older Worker response.
-        const review = reviewAnalysisPlan(chart, result.data);
-        const verified: ChartAnalysisResult = {...result.data, ...review.plan,
-          blocked: review.blocked ?? result.data.blocked,
-          notes: review.notes.length ? review.notes : result.data.notes,
-          rules: review.blocked ? [] : result.data.rules};
+        const review = reviewAnalysisPlan(chart, parsed.data);
+        const verifiedPlan = review.blocked ? undefined
+          : deskTradePlan(chart, {...review.plan, blocked: review.blocked});
+        const verified: ChartAnalysisResult = {...parsed.data, ...review.plan,
+          deskPlan: verifiedPlan,
+          blocked: review.blocked ?? parsed.data.blocked,
+          notes: review.notes.length ? review.notes : parsed.data.notes,
+          rules: review.blocked ? [] : parsed.data.rules};
         setAnswer(verified);
+        if (verified.bias !== 'wait' || verified.deskPlan) auditSnapshot(chart, verified);
         const marks = resolveChartAnalysisMarks(chart, verified.markerRefs);
         const path = resolveAnalysisPath(chart, verified);
         const steps = analysisSteps(verified, marks, chart.pricePrecision ?? 2, path);
         onPublish({bias: verified.bias, asOf: chart.asOf, marks, steps, path,
           lastBarTime: chart.bars.at(-1)?.time ?? chart.asOf,
           pricePrecision: chart.pricePrecision ?? 2,
-          openDetails: () => { if (!dialog.current?.open) dialog.current?.showModal(); }});
-        // The chart stays open after loading; the plan label/summary is the way
-        // back into the details instead of an automatic dialog.
+          openDetails: openDialog});
+        // Single click ends with the full report open. The chart layer stays
+        // available behind the dialog for the same snapshot.
+        openDialog();
       }
     } catch {
-      if (!controller.signal.aborted) setError('ติดต่อบริการวิเคราะห์ไม่ได้ กรุณาลองใหม่');
+      if (!controller.signal.aborted) {
+        setError('ติดต่อบริการวิเคราะห์ไม่ได้ กรุณาลองใหม่');
+        openDialog();
+      }
     } finally {
       activeRequest.current = null;
       running.current = false;
-      if (!controller.signal.aborted) setLoading(false);
+      if (!controller.signal.aborted) {
+        setLoading(false);
+        setStage('');
+      }
     }
   }
 
@@ -136,11 +182,17 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
     if (running.current || loading) return;
     beforeRun?.();
     const chart = capture();
-    if (!chart) { setError('ข้อมูลกราฟยังไม่พร้อม กรุณาลองใหม่'); return; }
+    if (!chart) {
+      setError('ข้อมูลกราฟยังไม่พร้อม กรุณาลองใหม่');
+      openDialog();
+      return;
+    }
     onBegin();
     setSnapshot(chart);
     setAnswer(undefined);
+    setCollection(undefined);
     setError('');
+    openDialog();
     void request(chart);
   }
 
@@ -149,19 +201,16 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
   return <>
     <span className="chart-analysis-trigger" data-loading={loading || undefined}>
       <button type="button" className="chart-analysis-icon" aria-label={loading ? 'กำลังวิเคราะห์กราฟ' : 'วิเคราะห์กราฟ'}
-        aria-busy={loading} title={loading ? 'กำลังวิเคราะห์' : 'วิเคราะห์กราฟ'}
+        aria-busy={loading} title={loading ? (stage || 'กำลังวิเคราะห์') : 'วิเคราะห์กราฟ'}
         disabled={disabled || loading} onClick={open}>
         {loading ? <Loader2 className="chart-analysis-spinner" size={18} aria-hidden="true"/> : <Sparkles size={18} aria-hidden="true"/>}
       </button>
-      {loading && <span className="chart-analysis-loading" role="status" aria-live="polite">กำลังวิเคราะห์</span>}
+      {loading && <span className="chart-analysis-loading" role="status" aria-live="polite">{stage || 'กำลังวิเคราะห์'}</span>}
       {error && !loading && <span className="chart-analysis-load-error" role="alert">{error}</span>}
     </span>
-    {desk && <button type="button" className="icon-button chart-analysis-context-trigger"
-      aria-label="หลักฐานประกอบปุ่มวิเศษ" title="หลักฐานประกอบปุ่มวิเศษ"
-      onClick={() => { if (!dialog.current?.open) dialog.current?.showModal(); }}><ListChecks size={16} aria-hidden="true"/></button>}
     <dialog ref={dialog} className="modal chart-analysis-dialog" aria-label="วิเคราะห์กราฟ" aria-modal="true">
       <header className="modal-head">
-        <h2>วิเคราะห์กราฟ</h2>
+        <h2>{desk ? 'Trading Desk · XAUUSD' : 'วิเคราะห์กราฟ'}</h2>
         <form method="dialog"><button type="submit" className="icon-button" aria-label="ปิด"><X size={20}/></button></form>
       </header>
       {snapshot && <p className="muted">{snapshot.label ?? snapshot.symbol ?? 'สินทรัพย์'} · {snapshot.mode === 'live' ? 'Live' : 'Replay'} · TF&nbsp;
@@ -171,7 +220,7 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
       {snapshot && <p className="muted">{marketReference(snapshot)}</p>}
       {snapshot && <p className="muted">{snapshot.indicators.length
         ? snapshot.indicators.map(indicator => indicator.name).join(' · ')
-        : 'ข้อมูลแท่งราคา'}</p>}
+        : 'ข้อมูลแท่งราคา'}{snapshot.costs ? ' · spread ' + priceText(snapshot.costs.spread, snapshot.pricePrecision ?? 2) : ''}</p>}
       {snapshot && (() => {
         const expected = chartAnalysisContextPeriods(snapshot);
         if (!expected.length) return null;
@@ -182,8 +231,9 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
           {missing.length ? ' · ไม่มีข้อมูลพอ: ' + missing.map(period => contextNames[period]).join(', ') : ''}
         </p>;
       })()}
-      {loading && <p role="status">กำลังวิเคราะห์…</p>}
+      {loading && <p role="status">{stage || 'กำลังวิเคราะห์'}…</p>}
       {error && <p className="negative" role="alert">{error}</p>}
+      {desk && collection && !answer && <DeskSourceStatusList statuses={collection.statuses}/>}
       {answer && snapshot && (() => {
         const marks = resolveChartAnalysisMarks(snapshot, answer.markerRefs);
         const path = resolveAnalysisPath(snapshot, answer);
@@ -212,16 +262,6 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
         </section>;
       })()}
       {desk && snapshot && answer && <DeskAnalysisReport chart={snapshot} answer={answer}/>}
-      {desk && !loading && <>
-        <details className="chart-analysis-desk-inputs" open={!answer ? true : undefined}>
-          <summary>ชุดหลักฐานประกอบ</summary>
-          <DeskEvidenceEditor evidence={deskEvidence} onChange={updateDeskEvidence}/>
-          {evidenceStorageError && <p role="status" className="negative">เบราว์เซอร์เก็บหลักฐานข้ามหน้ากราฟไม่ได้ ใช้ได้ในหน้ากราฟนี้</p>}
-        </details>
-        <button type="button" className="text-button chart-analysis-desk-run" onClick={open} disabled={disabled}>
-          {answer ? 'วิเคราะห์ใหม่' : 'วิเคราะห์กราฟ'}
-        </button>
-      </>}
     </dialog>
   </>;
 }

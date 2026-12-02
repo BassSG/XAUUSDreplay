@@ -203,7 +203,10 @@ export default function ReplayApp({onLive}: {onLive: () => void}){
           const asOf = candleWindow(last.time, baseTf, calendar).close;
           return captureChartAnalysis({mode: 'replay', source: ds?.id.startsWith('eightcap-') ? 'Eightcap MT5' : 'Replay dataset',
             symbol: 'XAUUSD', label: 'XAU/USD', market: 'metal', currency: 'USD', pricePrecision: 2,
-            timeframeSeconds: session.timeframe, calendar, asOf},
+            timeframeSeconds: session.timeframe, calendar, asOf,
+            costs: {spread: session.settings.spread, commissionPerLot: session.settings.commission,
+              slippage: session.settings.slippage, contractSize: session.settings.contractSize,
+              source: 'กติการอบ Replay · spread/commission/slippage', observedAt: asOf}},
           replayAnalysisBars(revealedBase, baseTf, session.timeframe, asOf, calendar), activeIndicators, {drawings: pineCompleted.drawings, tables: pineCompleted.tables,
             studies: pineCompleted.studies, current: pineCompleted.key === pineRequestedKey},
           replayAnalysisContext(revealedBase, baseTf, session.timeframe, asOf, calendar, 'XAUUSD'));
