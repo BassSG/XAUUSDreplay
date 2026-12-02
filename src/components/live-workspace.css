@@ -67,6 +67,10 @@
   color: var(--live-muted); touch-action: manipulation;
 }
 .live-header-shortcuts .live-mobile-save { display: none; color: var(--live-gold); }
+.live-header-shortcuts .live-mobile-copy { display: none; }
+.live-header-shortcuts .live-copy-feedback { display: none; }
+.live-chart-settings { position: relative; }
+.live-chart-settings .header-copy { color: var(--live-gold); }
 .live-copy-feedback {
   position: absolute; z-index: 30; inset-block-start: calc(100% + 5px); inset-inline-end: 0;
   padding: 6px 9px; border: 1px solid var(--live-border); border-radius: 6px; background: var(--live-rail);
@@ -780,6 +784,8 @@
   .live-header-shortcuts { gap: 1px; }
   .live-header-shortcuts button { min-width: 40px; min-height: 40px; padding: 4px; }
   .live-header-shortcuts .live-mobile-save { display: inline-flex; }
+  .live-header-shortcuts .live-mobile-copy { display: inline-flex; }
+  .live-header-shortcuts .live-copy-feedback { display: block; }
   .live-workspace :is(.live-chart-settings, .live-header .live-replay, .live-controls) { display: none; }
 
   .live-chart-layout { grid-template: "plot" minmax(0, 1fr) "rail" auto / minmax(0, 1fr); }

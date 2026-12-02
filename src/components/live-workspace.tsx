@@ -776,7 +776,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
           }}/>
         <button className="live-mobile-save" type="button" aria-label="บันทึกกราฟตอนนี้" title={saveTitle}
           disabled={saveState === 'saving'} onClick={() => void saveWorkingCopy.current()}><Save size={18}/></button>
-        <button className="live-copy-chart" type="button" aria-label="คัดลอกรูปกราฟ" title={snapshot.busy ? 'กำลังสร้างภาพกราฟ…' : 'คัดลอกรูปกราฟ'}
+        <button className="live-copy-chart live-mobile-copy" type="button" aria-label="คัดลอกรูปกราฟ" title={snapshot.busy ? 'กำลังสร้างภาพกราฟ…' : 'คัดลอกรูปกราฟ'}
           disabled={!bars.length || snapshot.busy} onClick={() => void captureImage('copy')}><Camera size={18}/></button>
         {snapshot.message && <span className={'live-copy-feedback' + (snapshot.error ? ' is-error' : '')} role="status" aria-live="polite">{snapshot.message}</span>}
       </div>
@@ -790,6 +790,9 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
         <button className="header-save" type="button" aria-label="บันทึกกราฟตอนนี้" title={saveTitle} disabled={saveState === 'saving'} onClick={() => void saveWorkingCopy.current()}>
           <Save size={17}/><span>บันทึก</span>
         </button>
+        <button className="live-copy-chart header-copy" type="button" aria-label="คัดลอกรูปกราฟ" title={snapshot.busy ? 'กำลังจับภาพกราฟ' : 'คัดลอกรูปกราฟ'}
+          disabled={!bars.length || snapshot.busy} onClick={() => void captureImage('copy')}><Camera size={18}/></button>
+        {snapshot.message && <span className={'live-copy-feedback header-feedback' + (snapshot.error ? ' is-error' : '')} role="status" aria-live="polite">{snapshot.message}</span>}
         <span className="live-save-status" data-state={saveState} role="status" aria-live="polite">
           {saveLabel}
         </span>
