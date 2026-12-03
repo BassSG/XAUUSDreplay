@@ -81,6 +81,19 @@ export function chartReadiness(chart: ChartAnalysis, freshness = chartFreshness(
   const quote = chart.livePrice;
   const quoteFresh = Boolean(quote && quote.status === 'live' && chart.asOf - quote.time <= 30);
   const quoteStatus = !quote ? 'missing' : quote.status;
+  const context = chart.contextFrames ?? [];
+  const frame = (seconds: number) => chart.timeframeSeconds === seconds ? chart.bars
+    : context.find(item => item.timeframeSeconds === seconds)?.bars;
+  const frameLabel = (seconds: number) => seconds >= 604800 ? 'W1' : seconds >= 86400 ? 'D1'
+    : seconds >= 14400 ? 'H4' : seconds >= 3600 ? 'H1' : seconds >= 900 ? 'M15' : 'M5';
+  const higher = context.filter(item => item.timeframeSeconds > chart.timeframeSeconds)
+    .map(item => frameLabel(item.timeframeSeconds));
+  const evidenceState = (key: 'dxy' | 'spdr' | 'macro' | 'dailySr' | 'amm') => {
+    const item = chart.deskEvidence?.[key];
+    return !item ? 'missing' : item.quality === 'partial' ? 'pending' : 'ready';
+  };
+  const evidenceDetail = (key: 'dxy' | 'spdr' | 'macro' | 'dailySr' | 'amm',
+    fallback: string) => (chart.deskEvidence?.[key]?.summary ?? fallback).slice(0, 240);
   let sourceTime: DeskReadinessStatus;
   let sourceDetail: string;
   if (!source) {
@@ -107,19 +120,26 @@ export function chartReadiness(chart: ChartAnalysis, freshness = chartFreshness(
     {id: 'indicators', label: 'Indicator ที่ส่งจริง', status: allIndy && fibo ? 'ready'
       : allIndy || fibo ? 'pending' : 'missing',
       detail: names.length ? names.join(' · ') : 'ส่งเฉพาะแท่งราคา'},
-    {id: 'higher-timeframe', label: 'Higher timeframe', status: 'missing',
-      detail: 'milestone นี้ส่ง TF ที่เปิดอยู่ TF เดียว'},
-    {id: 'execution-m5', label: 'M5 closed trigger', status: chart.timeframeSeconds === 300
-      && chart.lastClosedAt !== undefined && barCount ? 'ready' : 'missing',
-      detail: chart.timeframeSeconds === 300 ? 'ใช้แท่ง M5 ปิดของกราฟนี้'
+    {id: 'higher-timeframe', label: 'Higher timeframe', status: higher.length ? 'ready' : 'missing',
+      detail: higher.length ? 'มี ' + higher.join(' · ') + ' ใน snapshot' : 'ไม่มีการส่งกรอบใหญ่ใน snapshot นี้'},
+    {id: 'execution-m5', label: 'M5 closed trigger', status: frame(300)?.length
+      && chart.lastClosedAt !== undefined ? 'ready' : 'missing',
+      detail: frame(300)?.length ? 'มีแท่ง M5 ปิด ' + frame(300)!.length + ' แท่ง'
         : 'ยังไม่ได้รับแท่ง M5 ปิดของ setup เดียวกัน'},
-    {id: 'dxy', label: 'DXY filter', status: 'missing', detail: 'ยังไม่มีแหล่ง DXY ใน milestone นี้'},
-    {id: 'spdr', label: 'SPDR fund flow', status: 'missing', detail: 'ยังไม่มี snapshot SPDR'},
-    {id: 'news', label: 'ข่าว/ปฏิทิน', status: 'missing', detail: 'ยังไม่มี risk gate ข่าว'},
-    {id: 'daily-sr', label: 'Daily SR', status: 'missing', detail: 'ยังไม่มี layer/source ต้นฉบับ'},
-    {id: 'amm', label: 'AMM', status: 'missing', detail: 'รอสูตรหรือ import ที่ยืนยันแล้ว'},
-    {id: 'costs', label: 'ต้นทุน execution', status: 'missing',
-      detail: 'ยังไม่มี spread/commission/slippage ที่ผูกบัญชีจริง'},
+    {id: 'dxy', label: 'DXY filter', status: evidenceState('dxy'),
+      detail: evidenceDetail('dxy', 'ยังไม่มีแหล่ง DXY')},
+    {id: 'spdr', label: 'SPDR fund flow', status: evidenceState('spdr'),
+      detail: evidenceDetail('spdr', 'ยังไม่มี snapshot SPDR')},
+    {id: 'news', label: 'ข่าว/ปฏิทิน', status: evidenceState('macro'),
+      detail: evidenceDetail('macro', 'ยังไม่มี risk gate ข่าว')},
+    {id: 'daily-sr', label: 'Daily SR', status: evidenceState('dailySr'),
+      detail: evidenceDetail('dailySr', 'ยังไม่มี layer/source Daily SR')},
+    {id: 'amm', label: 'AMM', status: evidenceState('amm'),
+      detail: evidenceDetail('amm', 'รอสูตรหรือ import ที่ยืนยันแล้ว')},
+    {id: 'costs', label: 'ต้นทุน execution', status: chart.costs ? 'ready' : 'missing',
+      detail: chart.costs ? 'spread ' + chart.costs.spread + ' · commission ' +
+        chart.costs.commissionPerLot + '/lot · slippage ' + chart.costs.slippage + ' · ' + chart.costs.source
+        : 'ยังไม่มี spread/commission/slippage ที่ผูกบัญชีจริง'},
   ];
 }
 

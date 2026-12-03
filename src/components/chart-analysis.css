@@ -152,3 +152,16 @@
 }
 .chart-analysis-summary-pass { color: #bac8da; }
 @media (pointer: coarse) { .chart-analysis-summary { font-size: 12px; max-width: 70%; } }
+
+.chart-analysis-context-trigger {width: 28px; min-width: 28px; height: 32px; padding: 0;}
+.chart-analysis-desk-report {margin-block: 1rem;}
+.chart-analysis-desk-report h3, .chart-analysis-desk-sources h3 {margin: .6rem 0;}
+.chart-analysis-desk-list {padding-inline-start: 1.25rem; margin-block: .4rem .8rem;}
+.chart-analysis-desk-list li {margin-block: .25rem; overflow-wrap: anywhere;}
+.chart-analysis-desk-sections details, .chart-analysis-desk-inputs {border-top: 1px solid var(--line, #334155); padding-block: .55rem;}
+.chart-analysis-desk-sections summary, .chart-analysis-desk-inputs > summary {cursor: pointer;}
+.chart-analysis-desk-sections p {margin: .45rem 0 0; overflow-wrap: anywhere;}
+.chart-analysis-desk-sources label {display: grid; gap: .25rem; margin: .45rem 0;}
+.chart-analysis-desk-sources :is(input, select, textarea) {min-width: 0; max-width: 100%; width: 100%;}
+.chart-analysis-desk-actions {display: flex; flex-wrap: wrap; gap: .5rem;}
+.chart-analysis-desk-run {margin-top: .5rem;}

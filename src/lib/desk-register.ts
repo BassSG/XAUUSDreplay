@@ -14,6 +14,9 @@ import {
 export const DESK_REGISTER_VERSION = 1;
 export const DESK_REGISTER_DATABASE = 'xau-desk-register-v1';
 export const DESK_REGISTER_STORE = 'records';
+export const DESK_PROMPT_VERSION = 'chart-analysis-v1';
+export const DESK_SCHEMA_VERSION = 1;
+export const DESK_TIMEZONE = 'UTC' as const;
 
 export type DeskRecordMode = 'replay' | 'simulated' | 'actual';
 export type DeskDecisionValue = 'PASS' | 'WAIT' | 'REJECT' | 'NO_TRADE';
@@ -24,6 +27,10 @@ export type DeskForecast = {
   revision: number;
   createdAt: number;
   recordedAt: number;
+  /** Last moment this forecast is allowed to drive a new decision. */
+  cutoffAt: number;
+  /** Stable short ID derived from evidence.snapshotHash. */
+  snapshotId: string;
   source: string;
   timeframeSeconds: number;
   bias: 'long' | 'short' | 'wait';
@@ -35,7 +42,7 @@ export type DeskForecast = {
     retest?: {price?: number; low?: number; high?: number}};
   evidenceHash: string;
   evidence: DeskChartEvidence;
-  model: {provider: 'go' | 'free'; modelId: string | null; promptVersion: string;
+  model: {provider: 'go' | 'free'; modelId: string; promptVersion: string; promptHash: string;
     schemaVersion: number; ruleVersion: string};
   validation: {status: 'passed' | 'blocked' | 'insufficient'; blocked?: string;
     notes: string[]; markerCount: number; pathPoints: number};
@@ -100,6 +107,9 @@ export type DeskRecord = {
   setupId: string;
   symbol: string;
   mode: DeskRecordMode;
+  /** ICT session encoded in the setup ID. Timestamps remain UTC epoch. */
+  session: 'ASIA' | 'LONDON' | 'NY' | 'OFF';
+  timezone: 'UTC';
   ruleVersion: string;
   schemaVersion: number;
   createdAt: number;
@@ -141,7 +151,8 @@ const evidenceSchema = z.object({
 });
 const forecastSchema = z.object({
   revision: z.number().int().nonnegative(), createdAt: z.number().int().positive(),
-  recordedAt: z.number().int().positive(), source: z.string().max(120),
+  recordedAt: z.number().int().positive(), cutoffAt: z.number().int().positive(),
+  snapshotId: z.string().regex(/^SNAP-[a-f0-9]{16}$/), source: z.string().max(120),
   timeframeSeconds: z.number().int().positive(), bias: z.enum(['long', 'short', 'wait']),
   direction: z.enum(['long', 'short']).optional(), triggerSide: z.enum(['above', 'below']).optional(),
   triggerTimeframe: z.string().max(8).optional(),
@@ -153,8 +164,8 @@ const forecastSchema = z.object({
     retest: z.object({price: z.number().finite().positive().optional(),
       low: z.number().finite().positive().optional(), high: z.number().finite().positive().optional()}).optional()}),
   evidenceHash: hexHash, evidence: evidenceSchema,
-  model: z.object({provider: z.enum(['go', 'free']), modelId: z.string().max(80).nullable(),
-    promptVersion: z.string().max(40), schemaVersion: z.number().int().positive(),
+  model: z.object({provider: z.enum(['go', 'free']), modelId: z.string().min(1).max(80),
+    promptVersion: z.string().max(40), promptHash: hexHash, schemaVersion: z.number().int().positive(),
     ruleVersion: z.string().max(16)}),
   validation: z.object({status: z.enum(['passed', 'blocked', 'insufficient']),
     blocked: z.string().max(160).optional(), notes: z.array(z.string().max(160)).max(8),
@@ -185,6 +196,7 @@ const outcomeSchema = z.object({id: z.string().min(1).max(96), at: z.number().in
   note: z.string().max(500).optional(), sequence: z.array(z.string().max(40)).max(20)});
 export const deskRecordSchema = z.object({setupId: z.string().regex(/^XAU-\d{8}-(ASIA|LONDON|NY|OFF)-F\d{2,}$/),
   symbol: z.string().min(1).max(32), mode: z.enum(['replay', 'simulated', 'actual']),
+  session: z.enum(['ASIA', 'LONDON', 'NY', 'OFF']), timezone: z.literal('UTC'),
   ruleVersion: z.string().max(16), schemaVersion: z.number().int().positive(),
   createdAt: z.number().int().positive(), updatedAt: z.number().int().positive(),
   forecasts: z.array(forecastSchema).min(1).max(200), decisions: z.array(decisionSchema).max(200),
@@ -203,6 +215,7 @@ export type RegisterAnalysisInput = {
   evidence?: DeskChartEvidence;
   now?: number;
   setupId?: string;
+  cutoffAt?: number;
   executionReady?: boolean;
 };
 
@@ -217,6 +230,7 @@ function normalizeRecord(value: unknown): DeskRecord {
 
 function forecastHashPayload(forecast: Omit<DeskForecast, 'forecastHash'>) {
   return {revision: forecast.revision, createdAt: forecast.createdAt, recordedAt: forecast.recordedAt,
+    cutoffAt: forecast.cutoffAt, snapshotId: forecast.snapshotId,
     source: forecast.source, timeframeSeconds: forecast.timeframeSeconds, bias: forecast.bias,
     direction: forecast.direction ?? null, triggerSide: forecast.triggerSide ?? null,
     triggerTimeframe: forecast.triggerTimeframe ?? null, plan: forecast.plan, levels: forecast.levels,
@@ -229,6 +243,7 @@ export async function computeForecastHash(forecast: Omit<DeskForecast, 'forecast
 
 function recordHashInput(record: DeskRecord) {
   return {setupId: record.setupId, symbol: record.symbol, mode: record.mode,
+    session: record.session, timezone: record.timezone,
     ruleVersion: record.ruleVersion, schemaVersion: record.schemaVersion, createdAt: record.createdAt,
     forecasts: record.forecasts, decisions: record.decisions, triggers: record.triggers,
     executions: record.executions, outcomes: record.outcomes};
@@ -242,6 +257,11 @@ export async function computeRecordHash(record: DeskRecord): Promise<string> {
  * in a static schema. This runs on save, append and import. */
 export async function validateDeskRecord(record: DeskRecord): Promise<DeskRecord> {
   const parsed = normalizeRecord(record);
+  const setupSession = /^XAU-\d{8}-(ASIA|LONDON|NY|OFF)-F\d{2,}$/.exec(parsed.setupId)?.[1];
+  if (setupSession !== parsed.session)
+    throw new DeskConflictError('Setup ID session does not match record session', 'invalid');
+  if (parsed.session !== ictSession(parsed.createdAt))
+    throw new DeskConflictError('Record session does not match its UTC creation time', 'invalid');
   const ids = new Set<string>();
   for (const item of [...parsed.decisions, ...parsed.triggers, ...parsed.executions, ...parsed.outcomes]) {
     if (ids.has(item.id)) throw new DeskConflictError('Duplicate event id: ' + item.id, 'invalid');
@@ -268,6 +288,14 @@ export async function validateDeskRecord(record: DeskRecord): Promise<DeskRecord
       throw new DeskConflictError('Evidence snapshot hash mismatch at revision ' + index, 'invalid');
     if (forecast.source !== evidence.source || forecast.timeframeSeconds !== evidence.timeframeSeconds)
       throw new DeskConflictError('Forecast source/timeframe does not match evidence', 'invalid');
+    if (forecast.snapshotId !== 'SNAP-' + evidence.snapshotHash.slice(0, 16))
+      throw new DeskConflictError('Forecast snapshot ID does not match evidence', 'invalid');
+    if (forecast.cutoffAt < forecast.createdAt)
+      throw new DeskConflictError('Forecast cutoff predates its creation', 'invalid');
+    const expectedPromptHash = await sha256Hex({promptVersion: forecast.model.promptVersion,
+      schemaVersion: forecast.model.schemaVersion, ruleVersion: forecast.model.ruleVersion});
+    if (forecast.model.promptHash !== expectedPromptHash)
+      throw new DeskConflictError('Forecast prompt/schema hash mismatch', 'invalid');
     const expectedEvidenceMode = parsed.mode === 'replay' ? 'replay' : 'live';
     if (evidence.mode !== expectedEvidenceMode)
       throw new DeskConflictError('Record mode does not match evidence mode at revision ' + index, 'invalid');
@@ -315,6 +343,7 @@ export async function validateDeskRecord(record: DeskRecord): Promise<DeskRecord
     }
   }
   const filled = parsed.executions.filter(execution => execution.status === 'filled');
+  const terminalByExecution = new Set<string>();
   for (const outcome of parsed.outcomes) {
     const linked = outcome.executionId
       ? filled.find(execution => execution.id === outcome.executionId) : undefined;
@@ -327,9 +356,14 @@ export async function validateDeskRecord(record: DeskRecord): Promise<DeskRecord
         throw new DeskConflictError('Outcome cannot happen before its fill', 'invalid');
       if (outcome.at < linked.at)
         throw new DeskConflictError('Outcome cannot be recorded before its execution', 'invalid');
+      if (['tp', 'sl', 'invalidated'].includes(outcome.kind)) {
+        if (terminalByExecution.has(linked.id))
+          throw new DeskConflictError('A filled execution can have only one terminal outcome', 'invalid');
+        terminalByExecution.add(linked.id);
+      }
     }
-    if (outcome.kind === 'no-trigger' && parsed.triggers.length)
-      throw new DeskConflictError('No-trigger outcome conflicts with a recorded trigger', 'invalid');
+    if (outcome.kind === 'no-trigger' && (parsed.triggers.length || parsed.executions.length))
+      throw new DeskConflictError('No-trigger outcome conflicts with a recorded trigger or execution', 'invalid');
     if (outcome.kind === 'no-fill') {
       if (!parsed.triggers.length || filled.length)
         throw new DeskConflictError('No-fill outcome requires a trigger and no filled execution', 'invalid');
@@ -355,7 +389,7 @@ function compareArray<T>(previous: readonly T[], next: readonly T[]): 'equal' | 
  * only appended history can replace the stored snapshot. */
 export function compareAppendOnly(previous: DeskRecord, next: DeskRecord):
   'equal' | 'older' | 'append' | 'conflict' {
-  for (const key of ['setupId', 'symbol', 'mode', 'ruleVersion', 'schemaVersion', 'createdAt'] as const) {
+  for (const key of ['setupId', 'symbol', 'mode', 'session', 'timezone', 'ruleVersion', 'schemaVersion', 'createdAt'] as const) {
     if (previous[key] !== next[key]) return 'conflict';
   }
   const states = [
@@ -431,10 +465,18 @@ export async function newDeskRecordFromAnalysis(input: RegisterAnalysisInput): P
   const path = input.path ?? [];
   const draft = evaluateDecision({result, evidence, executionReady: input.executionReady ?? false});
   const setupId = input.setupId ?? setupIdFor(chart.asOf);
+  const promptHash = await sha256Hex({promptVersion: DESK_PROMPT_VERSION,
+    schemaVersion: DESK_SCHEMA_VERSION, ruleVersion: DESK_RULE_VERSION});
+  const cutoffAt = positiveTime(input.cutoffAt ?? chart.asOf + chart.timeframeSeconds);
+  const snapshotId = 'SNAP-' + evidence.snapshotHash.slice(0, 16);
+  const modelId = result.modelId ?? (result.provider === 'go'
+    ? 'deepseek-v4.1-flash' : 'deepseek-v4.1-flash-free');
   const base: Omit<DeskForecast, 'forecastHash'> = {
     revision: 0,
     createdAt: positiveTime(chart.asOf),
     recordedAt: now,
+    cutoffAt,
+    snapshotId,
     source: evidence.source,
     timeframeSeconds: chart.timeframeSeconds,
     bias: result.bias,
@@ -446,14 +488,15 @@ export async function newDeskRecordFromAnalysis(input: RegisterAnalysisInput): P
     levels: levelsFromPlan(marks, path),
     evidenceHash: evidence.snapshotHash,
     evidence,
-    model: {provider: result.provider, modelId: null, promptVersion: 'chart-analysis-v1',
-      schemaVersion: 1, ruleVersion: DESK_RULE_VERSION},
+    model: {provider: result.provider, modelId, promptVersion: DESK_PROMPT_VERSION, promptHash,
+      schemaVersion: DESK_SCHEMA_VERSION, ruleVersion: DESK_RULE_VERSION},
     validation: {status: result.blocked ? 'blocked' : result.insufficient ? 'insufficient' : 'passed',
       blocked: result.blocked, notes: result.notes ?? [], markerCount: marks.length, pathPoints: path.length},
   };
   const forecast: DeskForecast = {...base, forecastHash: await computeForecastHash(base)};
   const record: DeskRecord = {
     setupId, symbol: evidence.symbol, mode: chart.mode === 'replay' ? 'replay' : 'simulated',
+    session: ictSession(chart.asOf), timezone: DESK_TIMEZONE,
     ruleVersion: DESK_RULE_VERSION, schemaVersion: DESK_REGISTER_VERSION,
     createdAt: positiveTime(chart.asOf), updatedAt: now,
     forecasts: [forecast],
@@ -475,7 +518,7 @@ function retargetRecord(record: DeskRecord, setupId: string): DeskRecord {
 }
 
 export async function reviseDeskForecast(record: DeskRecord,
-  changes: Partial<Pick<DeskForecast, 'bias' | 'direction' | 'triggerSide' | 'triggerTimeframe' | 'plan' | 'levels'>>,
+  changes: Partial<Pick<DeskForecast, 'bias' | 'direction' | 'triggerSide' | 'triggerTimeframe' | 'plan' | 'levels' | 'cutoffAt'>>,
   {at, note}: {at: number; note?: string}): Promise<DeskRecord> {
   const previous = record.forecasts.at(-1);
   if (!previous) throw new DeskConflictError('Register has no original forecast', 'invalid');
@@ -554,9 +597,13 @@ export function addOutcome(record: DeskRecord, outcome: Omit<DeskOutcome, 'id'>)
       throw new DeskConflictError('Outcome cannot happen before its fill', 'invalid');
     if (outcome.at < linked.at)
       throw new DeskConflictError('Outcome cannot be recorded before its execution', 'invalid');
+    if (['tp', 'sl', 'invalidated'].includes(outcome.kind) &&
+      record.outcomes.some(item => item.executionId === linked.id &&
+        ['tp', 'sl', 'invalidated'].includes(item.kind)))
+      throw new DeskConflictError('A filled execution can have only one terminal outcome', 'invalid');
   }
-  if (outcome.kind === 'no-trigger' && record.triggers.length)
-    throw new DeskConflictError('No-trigger outcome conflicts with a trigger', 'invalid');
+  if (outcome.kind === 'no-trigger' && (record.triggers.length || record.executions.length))
+    throw new DeskConflictError('No-trigger outcome conflicts with a recorded trigger or execution', 'invalid');
   if (outcome.kind === 'no-fill') {
     if (!record.triggers.length || filled.length)
       throw new DeskConflictError('No-fill outcome requires a trigger and no filled execution', 'invalid');

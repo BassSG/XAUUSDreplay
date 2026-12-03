@@ -358,6 +358,73 @@ test('import round-trip preserves records and skips an older/newer equal snapsho
   assert.equal((await getDeskRecord(base.setupId)).updatedAt, base.updatedAt);
 });
 
+test('forecast stores snapshot ID, cutoff, UTC/ICT session and model provenance', async () => {
+  const base = await record({cutoffAt: asOf + 7200});
+  assert.equal(base.session, 'NY');
+  assert.equal(base.timezone, 'UTC');
+  const forecast = base.forecasts[0];
+  assert.equal(forecast.cutoffAt, asOf + 7200);
+  assert.equal(forecast.snapshotId, 'SNAP-' + forecast.evidence.snapshotHash.slice(0, 16));
+  assert.equal(forecast.model.modelId, 'deepseek-v4.1-flash');
+  assert.match(forecast.model.promptHash, /^[a-f0-9]{64}$/);
+  await assert.rejects(() => validateDeskRecord({...base, session: 'ASIA'}), /session/);
+  await assert.rejects(() => newDeskRecordFromAnalysis({chart, result, marks,
+    cutoffAt: chart.asOf - 1}), /cutoff/);
+});
+
+test('a filled execution cannot carry two terminal outcomes', async () => {
+  await fresh();
+  const base = await record({setupId: 'XAU-20261201-NY-F01'});
+  const withTrigger = addTrigger(base, {at: asOf + 70, timeframeSeconds: 300, close: 3590,
+    kind: 'M5-close', source: 'Eightcap MT5', evidenceHash: base.forecasts[0].evidenceHash});
+  const filled = addExecution(withTrigger, {at: asOf + 75, status: 'filled',
+    triggerId: withTrigger.triggers[0].id, filledAt: asOf + 75, side: 'long', entry: 3590,
+    sl: 3585, tp1: 3598, lots: 0.1, costs: {spread: 0.16, commission: 0, slippage: 0}, mode: 'simulated'});
+  const withTp = addOutcome(filled, {at: asOf + 90, kind: 'tp', executionId: filled.executions[0].id,
+    exitPrice: 3598, realizedR: 1.6, sequence: ['TP']});
+  assert.throws(() => addOutcome(withTp, {at: asOf + 91, kind: 'sl',
+    executionId: filled.executions[0].id, exitPrice: 3585, realizedR: -1, sequence: ['SL']}),
+  /only one terminal outcome/);
+  await assert.rejects(() => validateDeskRecord({...withTp, outcomes: [
+    ...withTp.outcomes, {id: base.setupId + '-O99', at: asOf + 91, kind: 'sl',
+      executionId: filled.executions[0].id, exitPrice: 3585, realizedR: -1, sequence: ['SL']},
+  ]}), /only one terminal outcome/);
+});
+
+test('a no-trigger outcome cannot coexist with a not-filled execution', async () => {
+  await fresh();
+  const base = await record();
+  const notFilled = addExecution(base, {at: asOf + 20, status: 'not-filled', side: 'long',
+    entry: 3590, sl: 3585, tp1: 3598, lots: 0.1,
+    costs: {spread: 0.16, commission: 0, slippage: 0}, mode: 'simulated'});
+  assert.throws(() => addOutcome(notFilled, {at: asOf + 30, kind: 'no-trigger', sequence: ['no trigger']}),
+    /trigger or execution/);
+  await assert.rejects(() => validateDeskRecord({...notFilled, outcomes: [
+    {id: base.setupId + '-O99', at: asOf + 30, kind: 'no-trigger', sequence: ['no trigger']},
+  ]}), /trigger or execution/);
+});
+
+test('readiness uses context frames, costs and supplied desk evidence', async () => {
+  const contextChart = {...chart,
+    contextFrames: [{timeframeSeconds: 86400, bars: bars.slice(-16)}],
+    costs: {spread: 0.16, commissionPerLot: 0, slippage: 0, contractSize: 100,
+      source: 'fixture measured spread', observedAt: asOf},
+    deskEvidence: {
+      dxy: {source: 'TradingView TVC:DXY', observedAt: asOf, summary: 'DXY 104.7', quality: 'verified'},
+      spdr: {source: 'SPDR official', observedAt: asOf, summary: '1,031.58 t', quality: 'verified'},
+      macro: {source: 'TradingView calendar', observedAt: asOf, summary: 'ISM 55.4', quality: 'verified'},
+      dailySr: {source: 'Eightcap D1', observedAt: asOf, summary: 'Pivot 3620', quality: 'verified'},
+    }};
+  const evidence = await chartEvidence(contextChart);
+  assert.equal(evidence.readiness.find(item => item.id === 'higher-timeframe').status, 'ready');
+  assert.equal(evidence.readiness.find(item => item.id === 'costs').status, 'ready');
+  assert.equal(evidence.readiness.find(item => item.id === 'dxy').status, 'ready');
+  assert.equal(evidence.readiness.find(item => item.id === 'spdr').status, 'ready');
+  assert.equal(evidence.readiness.find(item => item.id === 'news').status, 'ready');
+  assert.equal(evidence.readiness.find(item => item.id === 'daily-sr').status, 'ready');
+  assert.equal(evidence.readiness.find(item => item.id === 'amm').status, 'missing');
+});
+
 test('Setup IDs are session/date scoped and unique per sequence', async () => {
   assert.equal(setupIdFor(Date.parse('2026-12-01T22:15:00+07:00') / 1000), 'XAU-20261201-NY-F01');
   assert.equal(setupIdFor(Date.parse('2026-12-01T22:15:00+07:00') / 1000,
