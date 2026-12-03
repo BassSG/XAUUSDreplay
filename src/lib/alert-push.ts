@@ -1,8 +1,10 @@
+import {registerAppWorker} from './app-worker';
+
 const base = import.meta.env.BASE_URL;
 
 async function getAlertWorker() {
   if (!('serviceWorker' in navigator)) throw Error('เบราว์เซอร์นี้ยังไม่รองรับแจ้งเตือน');
-  const registration = await navigator.serviceWorker.register(base + 'sw.js', {scope: base});
+  const registration = await registerAppWorker();
   if (registration.active) await registration.update().catch(() => {});
   for (let attempt = 0; attempt < 20; attempt++) {
     registration.waiting?.postMessage('SKIP_WAITING');

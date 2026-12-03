@@ -12,38 +12,34 @@ const run = promisify(execFile);
 const root = fileURLToPath(new URL('../', import.meta.url));
 const origin = 'https://basssg.github.io';
 const base = '/XAUUSDreplay/';
-let fixture, worker;
+let fixture, worker, shell, release;
 
 before(async () => {
   fixture = await mkdtemp(path.join(tmpdir(), 'xau-replay-pwa-tests-'));
   await mkdir(path.join(fixture, 'dist/assets'), {recursive: true});
   await mkdir(path.join(fixture, 'dist/data/m1'), {recursive: true});
-  await writeFile(path.join(fixture, 'dist/index.html'), '<main>offline replay shell</main>');
+  await writeFile(path.join(fixture, 'dist/index.html'), '<head></head><main>offline replay shell</main>');
   await writeFile(path.join(fixture, 'dist/assets/app-abc.js'), 'console.log("replay");');
   await writeFile(path.join(fixture, 'dist/data/catalog.json'), '{"datasets":[]}');
   await writeFile(path.join(fixture, 'dist/data/catalog-v2.json'), '{"version":2,"datasets":[]}');
   await writeFile(path.join(fixture, 'dist/data/m1/000.json.gz'), 'lazy market data');
   await run(process.execPath, [path.join(root, 'scripts/build-sw.mjs')], {cwd: fixture});
   worker = await readFile(path.join(fixture, 'dist/sw.js'), 'utf8');
+  shell = await readFile(path.join(fixture, 'dist/index.html'), 'utf8');
+  release = shell.match(/name="ebw-release" content="([a-f0-9]{12})"/)[1];
 });
 
 after(async () => {
   if (fixture) await rm(fixture, {recursive: true, force: true});
 });
 
-function harness(network = async request => new Response('network: ' + key(request))) {
+function harness(network = async request => new Response('network: ' + key(request)), installResponse) {
   const handlers = new Map(), stores = new Map(), calls = [], precached = [];
   const counters = {skipWaiting: 0, claim: 0};
   const cache = name => {
     if (!stores.has(name)) stores.set(name, new Map());
     const entries = stores.get(name);
     return {
-      async addAll(urls) {
-        for (const url of urls) {
-          precached.push(url);
-          entries.set(key(url), new Response(url.endsWith('index.html') ? '<main>offline replay shell</main>' : 'cached: ' + url));
-        }
-      },
       async match(request) { return entries.get(key(request))?.clone(); },
       async put(request, response) { entries.set(key(request), response.clone()); },
     };
@@ -52,12 +48,6 @@ function harness(network = async request => new Response('network: ' + key(reque
     async open(name) { return cache(name); },
     async keys() { return [...stores.keys()]; },
     async delete(name) { return stores.delete(name); },
-    async match(request) {
-      for (const entries of stores.values()) {
-        const response = entries.get(key(request));
-        if (response) return response.clone();
-      }
-    },
   };
   const notifications = [], opened = [];
   const self = {
@@ -69,7 +59,14 @@ function harness(network = async request => new Response('network: ' + key(reque
   };
   vm.runInNewContext(worker, {
     self, caches, URL, Response, AbortController, setTimeout, clearTimeout,
-    fetch: async (...args) => { calls.push(args[0]); return network(...args); },
+    fetch: async (req, options = {}) => {
+      if (options.cache === 'reload') {
+        precached.push(req);
+        return installResponse?.(req) ?? new Response(req.endsWith('index.html') ? shell : 'cached: ' + req);
+      }
+      calls.push({request: req, options});
+      return network(req, options);
+    },
   });
   return {
     stores, counters, calls, precached, notifications, opened,
@@ -90,10 +87,10 @@ function request(url, options = {}) {
   return {url: new URL(url, origin).href, method: 'GET', mode: 'cors', ...options};
 }
 
-test('install caches a scoped offline shell and catalog without eagerly downloading all history or activating', async () => {
+test('install completes a scoped, matching shell before taking over and leaves history lazy', async () => {
   const h = harness();
   await h.dispatch('install');
-  assert.equal(h.counters.skipWaiting, 0);
+  assert.equal(h.counters.skipWaiting, 1);
   assert.equal(h.counters.claim, 0);
   assert.ok(h.precached.includes(base + 'index.html'));
   assert.ok(h.precached.includes(base + 'data/catalog.json'));
@@ -124,36 +121,59 @@ test('a 204 data chunk is not cached and its retry can reach the network', async
   assert.equal(await retry.text(), 'chunk');
 });
 
+test('an incomplete or mixed release never replaces the active document', async () => {
+  for (const fixtureResponse of [
+    url => url.endsWith('index.html') ? new Response('<head></head>old HTML') : undefined,
+    url => url.endsWith('app-abc.js') ? new Response(null, {status: 204}) : undefined,
+    url => url.endsWith('app-abc.js') ? new Response('wrong', {headers: {'content-type':'text/html'}}) : undefined,
+  ]) {
+    const h = harness(undefined, fixtureResponse);
+    await assert.rejects(h.dispatch('install'), /Incomplete app release/);
+    assert.equal(h.counters.skipWaiting, 0);
+    assert.equal(h.stores.size, 0);
+  }
+});
+
 test('a 204 navigation falls back to the cached application shell', async () => {
   const h = harness(async () => new Response(null, {status: 204}));
   await h.dispatch('install');
   const response = await h.dispatch('fetch', {request: request(base, {mode: 'navigate'})});
   assert.equal(response.status, 200);
-  assert.equal(await response.text(), '<main>offline replay shell</main>');
+  assert.equal(await response.text(), shell);
 });
 
-test('updates wait until an explicit SKIP_WAITING message', async () => {
+test('a window can identify the controlling release and the legacy update action is still accepted', async () => {
   const h = harness();
-  await h.dispatch('install');
+  const replies = [];
+  await h.dispatch('message', {data: 'EBW_CHECK_RELEASE', source: {postMessage: message => replies.push(message)}});
+  assert.equal(replies[0].type, 'EBW_WORKER_RELEASE');
+  assert.equal(replies[0].release, release);
   await h.dispatch('message', {data: 'unrelated'});
   assert.equal(h.counters.skipWaiting, 0);
   await h.dispatch('message', {data: 'SKIP_WAITING'});
   assert.equal(h.counters.skipWaiting, 1);
 });
 
-test('activation removes only stale caches owned by this app on the shared GitHub Pages origin', async () => {
+test('activation retains older app bundles and offline history for open tabs without touching other apps', async () => {
   const h = harness();
   await h.dispatch('install');
   const [activeCache] = h.stores.keys();
-  h.stores.set('xau-replay-old-build', new Map());
-  h.stores.set('another-app-assets', new Map());
-  h.stores.set('workbox-precache-v2', new Map());
+  const oldBundle = base + 'assets/app-old.js';
+  const oldHistory = base + 'data/m1/000.json.gz';
+  h.stores.set('xau-replay-0123456789ab', new Map([
+    [key(oldBundle), new Response('old bundle')],
+    [key(oldHistory), new Response('downloaded history')],
+  ]));
+  h.stores.set('another-app-assets', new Map([[key(base + 'assets/app-unrelated.js'), new Response('wrong app')]]));
   await h.dispatch('activate');
   assert.ok(h.stores.has(activeCache));
-  assert.ok(!h.stores.has('xau-replay-old-build'));
+  assert.ok(h.stores.has('xau-replay-0123456789ab'));
   assert.ok(h.stores.has('another-app-assets'));
-  assert.ok(h.stores.has('workbox-precache-v2'));
   assert.equal(h.counters.claim, 1);
+  assert.equal(await (await h.dispatch('fetch', {request: request(oldBundle)})).text(), 'old bundle');
+  assert.equal(await (await h.dispatch('fetch', {request: request(oldHistory)})).text(), 'downloaded history');
+  assert.equal(h.calls.length, 0);
+  assert.match(await (await h.dispatch('fetch', {request: request(base + 'assets/app-unrelated.js')})).text(), /^network:/);
 });
 
 test('offline and failed navigations open the cached application shell at nested app URLs', async () => {
@@ -162,15 +182,20 @@ test('offline and failed navigations open the cached application shell at nested
     await h.dispatch('install');
     const response = await h.dispatch('fetch', {request: request(base + 'rounds/example', {mode: 'navigate'})});
     assert.equal(response.status, 200);
-    assert.equal(await response.text(), '<main>offline replay shell</main>');
+    assert.equal(await response.text(), shell);
   }
 });
 
-test('online navigation uses the fresh response instead of hiding a new deployment behind the old shell', async () => {
-  const h = harness(async () => new Response('<main>new replay shell</main>'));
+test('online navigation revalidates HTTP HTML and serves the shell of the controlling release', async () => {
+  let document = shell.replace('offline replay shell', 'revalidated replay shell');
+  const h = harness(async () => new Response(document));
   await h.dispatch('install');
   const response = await h.dispatch('fetch', {request: request(base, {mode: 'navigate'})});
-  assert.equal(await response.text(), '<main>new replay shell</main>');
+  assert.equal(h.calls[0].options.cache, 'no-cache');
+  assert.equal(await response.text(), document);
+  document = shell.replace(release, 'aaaaaaaaaaaa');
+  const duringPublish = await h.dispatch('fetch', {request: request(base, {mode: 'navigate'})});
+  assert.equal(await duringPublish.text(), shell);
 });
 
 test('the worker ignores external requests, other apps on the same origin, and writes', async () => {
@@ -242,4 +267,17 @@ test('installed identity is EBW XAUUSD and its updated maskable icon resolves to
   const icon = manifest.icons.find(icon => icon.purpose === 'maskable');
   assert.notEqual(icon.src, 'icons/icon-maskable-512.png');
   assert.ok((await readFile(path.join(root, 'public', icon.src))).length > 1000);
+});
+
+test('the generated release is repeatable and changes when the application bytes change', async () => {
+  const output = file => readFile(path.join(fixture, 'dist', file), 'utf8');
+  const build = () => run(process.execPath, [path.join(root, 'scripts/build-sw.mjs')], {cwd: fixture});
+  await build();
+  assert.equal(await output('sw.js'), worker);
+  assert.equal(await output('index.html'), shell);
+  await writeFile(path.join(fixture, 'dist/assets/app-abc.js'), 'console.log("new release");');
+  await build();
+  const updated = (await output('index.html')).match(/name="ebw-release" content="([a-f0-9]{12})"/)[1];
+  assert.notEqual(updated, release);
+  assert.match(await output('sw.js'), new RegExp('RELEASE = "' + updated + '"'));
 });

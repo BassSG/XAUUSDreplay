@@ -5,6 +5,7 @@ import ReplayChart,{type ChartLevel} from './replay-chart';
 import {focusedDefaults,prepareFocusedIndicators} from '../lib/focused-defaults';
 import {focusBarCount,focusHistoryTarget,isFocusedIndicator} from '../lib/focused-indicators';
 import AppTools from './app-tools';
+import AppUpdateNotice from './app-update-notice';
 import TradeCards from './trade-cards';
 import JournalStatsPanel from './journal-stats-panel';
 import PineInputs from './pine-inputs';
@@ -175,6 +176,7 @@ export default function ReplayApp({onLive}: {onLive: () => void}){
  function exportCsv(){const header=['trade_id','side','entry_time_utc','entry','lots','initial_sl','tp','initial_risk_usd','realized_pnl_usd','realized_R','status','ambiguous','setup','note'];const rows=engine.trades.map(t=>[t.id,t.side,new Date(t.time*1000).toISOString(),t.entry,t.lots,t.initialSL,t.tp,t.risk,t.pnl,t.pnl/t.risk,t.remaining?'open':'closed',t.exits.some(e=>e.ambiguous),session?.setups?.[t.id]||'',session?.notes[t.id]||'']);const escape=(v:any)=>'"'+String(v).replaceAll('"','""')+'"';download('xauusd-trades.csv','\uFEFF'+[header,...rows].map(row=>row.map(escape).join(',')).join('\r\n'),'text/csv;charset=utf-8');}
 
  return <main className={'app'+(mobileTrade?' trading':'')}>
+  <AppUpdateNotice beforeReload={async()=>{setPlaying(false);await flush()}}/>
   {busy&&<div className="interaction-lock" aria-hidden="true"/>}
   <header className="topbar"><a className="brand" href={import.meta.env.BASE_URL} aria-label="EBW · Gold Replay"><img className="brand-icon" src={import.meta.env.BASE_URL+'icons/ebw-mark.png'} alt="" width={66} height={18}/><span>Gold Replay</span></a><nav><button className="nav" onClick={()=>void openLive()} disabled={!!busy}><Activity size={17}/>Live</button><button className={view==='replay'?'nav active':'nav'} onClick={()=>{setView('replay');setMobileTrade(false)}}><ChartCandlestick size={17}/>Replay</button><button className={view==='journal'?'nav active':'nav'} onClick={()=>{setView('journal');setMobileTrade(false);setPlaying(false)}}><BookOpen size={17}/>Journal</button><button className="nav" onClick={()=>{setModal('data');setPlaying(false);void catalog().catch(e=>setError(e.message))}}><Database size={17}/>Data</button></nav><div className="top-actions">
       {view !== 'journal' && <ChartAnalysisButton key={analysisScope} desk onBegin={analysis.clear} onPublish={analysis.publish} disabled={!session || !visible.length || Boolean(busy)}
