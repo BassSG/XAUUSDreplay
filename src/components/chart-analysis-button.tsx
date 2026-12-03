@@ -179,8 +179,8 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
           pricePrecision: chart.pricePrecision ?? 2,
           openDetails: () => { if (!dialog.current?.open) dialog.current?.showModal(); }});
         try {
-          const evidence = await chartEvidence(chart);
-          const record = await registerAnalysisForecast({chart, result: verified, marks, path, evidence});
+          const evidence = await chartEvidence(requestChart);
+          const record = await registerAnalysisForecast({chart: requestChart, result: verified, marks, path, evidence});
           if (!controller.signal.aborted) {
             setRegister(record);
             setRegisterError('');
