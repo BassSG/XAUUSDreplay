@@ -99,7 +99,7 @@ export function chartDeskReportPlanMetrics(plan: DeskPlan) {
 /** Remove cost-only clauses from user-facing AI prose unless broker costs were verified. */
 export function chartDeskVisibleText(text: string | undefined, costsVerified: boolean) {
   if (!text || costsVerified) return text;
-  const visible = text.split(/(?<=[.!?。;])\s*/u)
+  const visible = text.split(/(?<=[!?。;])\s*|(?<=\.)(?=\s|$)\s*/u)
     .filter(sentence => !/(?:bid\s*\/\s*ask|\bnet\s*rr\b|ต้นทุนจริง|ต้นทุน)/i.test(sentence))
     .join(' ').trim();
   return visible || 'WAIT';

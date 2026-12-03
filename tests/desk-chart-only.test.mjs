@@ -79,6 +79,7 @@ test('verified chart costs expose Net RR while unverified plans expose only Gros
   assert.deepEqual(chartDeskReportExecution(chart, unverified), {state: 'WAIT'});
   assert.equal(chartDeskVisibleText('โครงสร้างยังรอ. ยังไม่ยืนยันต้นทุนจริง · WAIT', false), 'โครงสร้างยังรอ.');
   assert.equal(chartDeskVisibleText('ยังไม่ยืนยันต้นทุนจริง · WAIT', false), 'WAIT');
+  assert.equal(chartDeskVisibleText('รอ M15 ปิดเหนือ 3658.18 หรือใต้ 3647.80. ยังไม่ยืนยันต้นทุนจริง', false), 'รอ M15 ปิดเหนือ 3658.18 หรือใต้ 3647.80.');
   assert.equal(chartDeskVisibleText('Net RR 1.20 จากต้นทุนจริง', true), 'Net RR 1.20 จากต้นทุนจริง');
 });
 
