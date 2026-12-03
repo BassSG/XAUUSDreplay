@@ -158,6 +158,10 @@
 .chart-analysis-desk-report h3, .chart-analysis-desk-sources h3 {margin: .6rem 0;}
 .chart-analysis-desk-list {padding-inline-start: 1.25rem; margin-block: .4rem .8rem;}
 .chart-analysis-desk-list li {margin-block: .25rem; overflow-wrap: anywhere;}
+.chart-analysis-structure {margin-block: .8rem; padding: .7rem .8rem; border: 1px solid var(--line, #334155); border-radius: 8px; background: #121923; overflow-wrap: anywhere;}
+.chart-analysis-structure > p {margin: .3rem 0 .4rem; font-size: 12px; line-height: 1.4;}
+.chart-analysis-structure .chart-analysis-desk-list {margin-block-end: 0; font-size: 12px;}
+.chart-analysis-structure .chart-analysis-desk-list li {font-variant-numeric: tabular-nums;}
 .chart-analysis-desk-sections details, .chart-analysis-desk-inputs {border-top: 1px solid var(--line, #334155); padding-block: .55rem;}
 .chart-analysis-desk-sections summary, .chart-analysis-desk-inputs > summary {cursor: pointer;}
 .chart-analysis-desk-sections p {margin: .45rem 0 0; overflow-wrap: anywhere;}

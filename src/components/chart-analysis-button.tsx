@@ -1,5 +1,5 @@
 import {useEffect, useRef, useState} from 'react';
-import {ListChecks, Loader2, Sparkles, X} from 'lucide-react';
+import {Loader2, Sparkles, X} from 'lucide-react';
 import type {ChartAnalysisLayerContent} from './chart-analysis-layer';
 import {
   analysisPeriods,
@@ -17,12 +17,13 @@ import {
   type ChartAnalysisContextSource,
   type ChartAnalysisResult,
 } from '../lib/chart-analysis';
-import {deskEvidenceAt, isTradingDesk, type DeskEvidence} from '../lib/chart-analysis-desk';
+import {isTradingDesk} from '../lib/chart-analysis-desk';
+import {chartDeskVisibleText} from '../lib/desk-chart-levels';
 import {chartEvidence, type DeskChartEvidence} from '../lib/desk-chart-evidence';
-import {collectDeskEvidence, collectDeskExternal, deskEvidenceForWorker, writeDeskAudit, type DeskCollection} from '../lib/desk-sources';
+import {writeDeskAudit} from '../lib/desk-sources';
 import {registerAnalysisForecast, type DeskRecord} from '../lib/desk-register';
 import {ChartAnalysisRegister} from './chart-analysis-register';
-import {DeskAnalysisReport, DeskSourceStatusList} from './chart-analysis-desk-panel';
+import {DeskAnalysisReport} from './chart-analysis-desk-panel';
 import './chart-analysis.css';
 
 const formatDate = new Intl.DateTimeFormat('th-TH', {
@@ -82,7 +83,6 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
   const [loading, setLoading] = useState(false);
   const [stage, setStage] = useState('');
   const [answer, setAnswer] = useState<ChartAnalysisResult>();
-  const [collection, setCollection] = useState<DeskCollection>();
   const [error, setError] = useState('');
   const [readiness, setReadiness] = useState<DeskChartEvidence>();
   const [register, setRegister] = useState<DeskRecord>();
@@ -105,12 +105,9 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
     const controller = new AbortController();
     activeRequest.current = controller;
     setLoading(true);
-    setStage('กำลังดึงข้อมูลประกอบ');
+    setStage('กำลังโหลดกรอบเวลา');
     setError('');
     try {
-      const external = desk && isTradingDesk(captured)
-        ? collectDeskExternal(captured, {signal: controller.signal}).catch(() => ({evidence: {} as DeskEvidence, statuses: {}}))
-        : Promise.resolve({evidence: {} as DeskEvidence, statuses: {}});
       let chart = captured;
       const contextPeriods = chartAnalysisContextPeriods(captured);
       if (loadContext && contextPeriods.length) {
@@ -124,19 +121,10 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
         chart = withChartAnalysisContext(captured, sources);
       }
       if (controller.signal.aborted) return;
-      const externalResult = await external;
-      if (controller.signal.aborted) return;
-      const deskCollection = desk && isTradingDesk(chart)
-        ? collectDeskEvidence(chart, externalResult, {signal: controller.signal}) : undefined;
-      if (deskCollection) chart = {...chart,
-        deskEvidence: deskEvidenceAt(deskCollection.evidence, chart.asOf), deskStatus: deskCollection.statuses};
       setSnapshot(chart);
-      setCollection(deskCollection);
       setStage('กำลังวิเคราะห์');
-      const requestEvidence = deskEvidenceForWorker(chart.deskEvidence);
-      const requestChart = requestEvidence ? {...chart, deskEvidence: requestEvidence} : chart;
       const response = await fetch(endpoint, {
-        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(requestChart),
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(chart),
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(CHART_ANALYSIS_TIMEOUTS.clientMs)]), redirect: 'error',
       });
       const data = await response.json();
@@ -179,8 +167,8 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
           pricePrecision: chart.pricePrecision ?? 2,
           openDetails: () => { if (!dialog.current?.open) dialog.current?.showModal(); }});
         try {
-          const evidence = await chartEvidence(requestChart);
-          const record = await registerAnalysisForecast({chart: requestChart, result: verified, marks, path, evidence});
+          const evidence = await chartEvidence(chart);
+          const record = await registerAnalysisForecast({chart, result: verified, marks, path, evidence});
           if (!controller.signal.aborted) {
             setRegister(record);
             setRegisterError('');
@@ -214,7 +202,6 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
     onBegin();
     setSnapshot(chart);
     setAnswer(undefined);
-    setCollection(undefined);
     setError('');
     setRegister(undefined);
     setRegisterError('');
@@ -234,9 +221,6 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
       {(registerError || (error && !loading)) && <span className="chart-analysis-load-error" role="alert"
         data-chart-register-error={registerError || undefined}>{registerError || error}</span>}
     </span>
-    {desk && <button type="button" className="icon-button chart-analysis-context-trigger"
-      aria-label="หลักฐานประกอบปุ่มวิเศษ" title="หลักฐานประกอบปุ่มวิเศษ"
-      onClick={() => { if (!dialog.current?.open) dialog.current?.showModal(); }}><ListChecks size={16} aria-hidden="true"/></button>}
     <dialog ref={dialog} className="modal chart-analysis-dialog" aria-label="ปุ่มวิเศษ · วิเคราะห์กราฟ" aria-modal="true">
       <header className="modal-head">
         <h2>ปุ่มวิเศษ</h2>
@@ -253,9 +237,7 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
         ข้อมูลส่งจริง · {readiness.sourceAvailable ? readiness.source : 'ไม่ระบุ source'} · TF {timeframeLabel(snapshot.timeframeSeconds)}
         {' · '}แท่งปิด {readiness.barCount} · {readiness.freshness === 'fresh' ? 'สด'
           : readiness.freshness === 'aging' ? 'ใกล้เก่า' : readiness.freshness === 'stale' ? 'เก่า' : 'ไม่ระบุเวลา'}
-        {' · '}ส่ง: แท่งราคา{readiness.indicatorNames.length ? ' + ' + readiness.indicatorNames.join(' + ') : ' (ไม่มี indicator)'}
-        {' · '}พร้อม {readiness.readinessSummary.ready} · รอ {readiness.readinessSummary.pending}
-        {' · '}ขาด {readiness.readinessSummary.missing}
+        {' · '}ส่ง: แท่งราคา{readiness.indicatorNames.length ? ' + ' + readiness.indicatorNames.join(' + ') : ''}
       </p>}
       {desk && <ChartAnalysisRegister currentRecord={register} onCurrentRecordChange={setRegister}
         onSaveFailure={message => setRegisterError(message)}/>}
@@ -264,23 +246,37 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
         const expected = chartAnalysisContextPeriods(snapshot);
         if (!expected.length) return null;
         const available = expected.filter(period => snapshot.contextFrames?.some(frame => frame.timeframeSeconds === analysisPeriods[period]));
-        const missing = expected.filter(period => !available.includes(period));
         return <p className="muted">
           ภาพกว้าง: {available.length ? available.map(period => contextNames[period]).join(' · ') : 'ใช้ประวัติกรอบที่เปิด'}
-          {missing.length ? ' · ไม่มีข้อมูลพอ: ' + missing.map(period => contextNames[period]).join(', ') : ''}
         </p>;
       })()}
       {loading && <p role="status">{stage || 'กำลังวิเคราะห์'}…</p>}
       {error && <p className="negative" role="alert">{error}</p>}
-      {desk && collection && !answer && <DeskSourceStatusList statuses={collection.statuses}/>}
       {answer && snapshot && (() => {
         const marks = resolveChartAnalysisMarks(snapshot, answer.markerRefs);
         const path = resolveAnalysisPath(snapshot, answer);
-        const steps = analysisSteps(answer, marks, snapshot.pricePrecision ?? 2, path);
+        const costsVerified = answer.deskPlan?.netQuality === 'verified' && answer.deskPlan.netR !== undefined;
+        const visibleAnswer = !desk || costsVerified ? answer : {
+          ...answer,
+          overview: chartDeskVisibleText(answer.overview, false),
+          reason: chartDeskVisibleText(answer.reason, false)!,
+          watch: chartDeskVisibleText(answer.watch, false)!,
+          confirmation: chartDeskVisibleText(answer.confirmation, false)!,
+          invalidation: chartDeskVisibleText(answer.invalidation, false)!,
+          action: chartDeskVisibleText(answer.action, false),
+          trigger: chartDeskVisibleText(answer.trigger, false),
+          onConfirm: chartDeskVisibleText(answer.onConfirm, false),
+          onFail: chartDeskVisibleText(answer.onFail, false),
+          insufficient: chartDeskVisibleText(answer.insufficient, false),
+          deskSections: answer.deskSections ? Object.fromEntries(Object.entries(answer.deskSections)
+            .map(([id, text]) => [id, chartDeskVisibleText(text, false)!])) : undefined,
+          notes: answer.notes?.map(note => chartDeskVisibleText(note, false)!),
+        };
+        const steps = analysisSteps(visibleAnswer, marks, snapshot.pricePrecision ?? 2, path);
         return <section aria-live="polite">
           <p className="chart-analysis-model">{answer.provider === 'free' ? 'DeepSeek V4.1 Flash Free' : 'DeepSeek V4.1 Flash · Go'}</p>
           <strong className="chart-analysis-bias" data-bias={answer.bias}>Bias · {biasNames[answer.bias]}</strong>
-          {answer.overview && <p><strong>ภาพรวม</strong> {answer.overview}</p>}
+          {visibleAnswer.overview && <p><strong>ภาพรวม</strong> {visibleAnswer.overview}</p>}
           {answer.blocked ? <>
             <p className="negative" role="status">หยุดแผน: {answer.blocked}</p>
             <p className="chart-analysis-blocked-wait">ทวนอีกครั้งเมื่อหลักฐานครบ</p>
@@ -290,9 +286,9 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
               <div><dt>2 · รอให้เกิด</dt><dd>{steps.wait}</dd></div>
               <div><dt>3 · ถ้าผ่านแล้ว</dt><dd>{steps.pathText || steps.pass || 'รอประเมินใหม่หลังแท่งปิด'}</dd></div>
               <div><dt>4 · ถ้าไม่ผ่าน</dt><dd>{steps.fail || 'ยังไม่มีจุดยกเลิกที่ตรวจได้'}</dd></div>
-              <div><dt>เหตุผล</dt><dd>{answer.reason}</dd></div>
+              <div><dt>เหตุผล</dt><dd>{visibleAnswer.reason}</dd></div>
             </dl>
-            {answer.notes?.map(note => <p key={note} className="muted">{note}</p>)}
+            {visibleAnswer.notes?.map(note => <p key={note} className="muted">{note}</p>)}
             {steps.insufficient && <p className="negative">ข้อมูลไม่พอ: {steps.insufficient}</p>}
             {steps.legacy && <p className="muted">ผลรูปแบบเดิม ไม่มีขั้นตอนหลังยืนยันแยกมาให้</p>}
             {answer.rules?.length ? <p className="muted">หลักที่ใช้: {answer.rules.map(rule =>

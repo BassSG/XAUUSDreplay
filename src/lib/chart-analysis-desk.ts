@@ -140,6 +140,16 @@ export const deskSections = [
   ['19', 'สรุปสิ่งที่ต้องติดตาม'], ['20', 'ผลประเมินสุดท้าย'],
 ] as const;
 
+// The chart-only magic button reports these sections. IDs stay stable for
+// Register/older records; source-only topics (DXY/SPDR/news/AMM) are omitted.
+export const chartDeskSections = [
+  ['01', 'ข้อสรุปสำหรับตัดสินใจ'], ['02', 'เปรียบเทียบแต่ละเซสชัน'], ['03', 'มุมมองหลายกรอบเวลา'],
+  ['04', 'ภาวะตลาดและความผันผวน'], ['05', 'All Indy และ EBW Fibo'], ['10', 'Daily SR จากแท่ง D1'],
+  ['11', 'ระดับจากเซสชันก่อน'], ['12', 'แนวคิดเข้าตามเงื่อนไข'], ['13', 'โซนรอและโซนงดเทรด'],
+  ['14', 'แผนและการตรวจ RR'], ['15', 'เงื่อนไขยกเลิกแผน'], ['16', 'เงื่อนไขติดตามแต่ละสถานการณ์'],
+  ['18', 'รายการตรวจก่อนเข้า'], ['19', 'สรุปสิ่งที่ต้องติดตาม'], ['20', 'ผลประเมินสุดท้าย'],
+] as const;
+
 export const deskSectionTextSchema = z.record(
   z.string().regex(/^(0[1-9]|1[0-9]|20)$/), z.string().trim().min(1).max(260),
 );
