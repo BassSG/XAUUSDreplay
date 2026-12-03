@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {handleDeskCalendarRequest, parseCalendarIcs} from '../server/desk-calendar.ts';
-import worker from '../server/chart-analysis-worker.ts';
+import worker, {handleChartAnalysis} from '../server/chart-analysis-worker.ts';
 
 const origin = 'https://basssg.github.io';
 const range = 'from=2026-12-01T00%3A00%3A00.000Z&to=2026-12-06T00%3A00%3A00.000Z';
@@ -39,6 +39,10 @@ test('calendar handler validates origin, method, range, and rate before upstream
     new Request(url, {method, headers: from ? {Origin: from} : {}});
   assert.equal((await handleDeskCalendarRequest(request(undefined, 'GET', 'https://evil.example'), options)).status, 403);
   assert.equal((await handleDeskCalendarRequest(request(undefined, 'POST'), options)).status, 405);
+  const preflight = await handleDeskCalendarRequest(request(undefined, 'OPTIONS'), options);
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get('Access-Control-Allow-Origin'), origin);
+  assert.equal(await preflight.text(), '');
   assert.equal((await handleDeskCalendarRequest(request('https://worker.example/api/desk-calendar?from=2026-01-01&to=2026-02-01'), options)).status, 400);
   limited = true;
   assert.equal((await handleDeskCalendarRequest(request(), options)).status, 429);
@@ -52,14 +56,24 @@ test('calendar handler validates origin, method, range, and rate before upstream
 
 test('Worker routes GET /api/desk-calendar through the shared handler', async () => {
   const calls = [];
-  const response = await worker.fetch(new Request(`https://worker.example/api/desk-calendar?${range}`, {
+  const fetches = [];
+  const workerRange = 'from=2026-12-01T00%3A01%3A00.000Z&to=2026-12-06T00%3A00%3A00.000Z';
+  const response = await handleChartAnalysis(new Request(`https://worker.example/api/desk-calendar?${workerRange}`, {
     headers: {Origin: origin, 'CF-Connecting-IP': '203.0.113.4'},
   }), {ANALYSIS_LIMIT: {limit: async ({key}) => { calls.push(key); return {success: true}; }}},
-  async url => new Response(ics, {status: 200, headers: {'Content-Type': 'text/calendar'}}));
+  async (url, init) => {
+    fetches.push({url, redirect: init.redirect});
+    if (init.redirect === 'error') throw new TypeError('Unsupported Workers redirect mode');
+    if (url.includes('bls.gov')) return new Response(null, {status: 302, headers: {Location: 'https://example.org'}});
+    return new Response(ics, {status: 200, headers: {'Content-Type': 'text/calendar'}});
+  });
   const body = await response.json();
   assert.equal(response.status, 200);
   assert.equal(body.events[0].title, 'Gross Domestic Product');
-  assert.ok(['https://www.bls.gov/schedule/', 'https://www.bea.gov/news/schedule'].includes(body.events[0].source_url));
+  assert.equal(body.events[0].source_url, source.page);
+  assert.deepEqual(body.feeds.map(feed => feed.status), [302, 200]);
+  assert.equal(fetches.length, 2);
+  assert.ok(fetches.every(fetch => fetch.redirect === 'manual'));
   assert.deepEqual(calls, ['203.0.113.4:desk-calendar']);
 });
 

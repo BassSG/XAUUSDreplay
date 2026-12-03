@@ -109,7 +109,7 @@ async function loadEvents(from: number, to: number, send: typeof fetch) {
   if (hit && Date.now() - hit.at < 60_000) return hit.result;
   const feeds = await Promise.all(DESK_CALENDAR_SOURCES.map(async source => {
     try {
-      const response = await send(source.url, {redirect: 'error', credentials: 'omit', cache: 'no-store',
+      const response = await send(source.url, {redirect: 'manual', cache: 'no-store',
         signal: AbortSignal.timeout(8000), headers: {Accept: 'text/calendar'}});
       if (!response.ok) {
         await response.body?.cancel();
@@ -132,10 +132,11 @@ async function loadEvents(from: number, to: number, send: typeof fetch) {
   return result;
 }
 
-function json(status: number, body: object, origin: string) {
-  return Response.json(body, {status, headers: {'Access-Control-Allow-Origin': origin,
+function json(status: number, body: object | null, origin: string) {
+  const headers = {'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Headers': 'Content-Type', 'Access-Control-Allow-Methods': 'GET, OPTIONS',
-    'Cache-Control': 'no-store', Vary: 'Origin'}});
+    'Cache-Control': 'no-store', Vary: 'Origin'};
+  return body === null ? new Response(null, {status, headers}) : Response.json(body, {status, headers});
 }
 
 function parseWindow(request: Request) {
@@ -158,7 +159,7 @@ export async function handleDeskCalendarRequest(request: Request, options: {
   const allowed = options.allowOrigin ? options.allowOrigin(request) : incoming === options.origin;
   if (!allowed) return new Response(null, {status: 403});
   const origin = incoming ?? options.origin;
-  if (request.method === 'OPTIONS') return json(204, {}, origin);
+  if (request.method === 'OPTIONS') return json(204, null, origin);
   if (request.method !== 'GET') return json(405, {error: 'คำขอปฏิทินไม่ถูกต้อง'}, origin);
   const window = parseWindow(request);
   if (!window) return json(400, {error: 'ช่วงเวลาปฏิทินไม่ถูกต้อง'}, origin);
