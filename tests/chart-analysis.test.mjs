@@ -375,6 +375,8 @@ test('a working Go response returns its plan and provider', async () => {
   });
   assert.equal(calls, 1);
   assert.equal(answer.provider, 'go');
+  assert.equal(answer.modelId, 'deepseek-v4.1-flash');
+  assert.match(answer.promptHash, /^[a-f0-9]{64}$/);
   assert.equal(answer.bias, 'wait');
   assert.equal(answer.watch, '3048–3050');
   assert.equal(answer.invalidation, 'หลุดโซน 3048');

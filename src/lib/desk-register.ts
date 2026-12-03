@@ -292,10 +292,6 @@ export async function validateDeskRecord(record: DeskRecord): Promise<DeskRecord
       throw new DeskConflictError('Forecast snapshot ID does not match evidence', 'invalid');
     if (forecast.cutoffAt < forecast.createdAt)
       throw new DeskConflictError('Forecast cutoff predates its creation', 'invalid');
-    const expectedPromptHash = await sha256Hex({promptVersion: forecast.model.promptVersion,
-      schemaVersion: forecast.model.schemaVersion, ruleVersion: forecast.model.ruleVersion});
-    if (forecast.model.promptHash !== expectedPromptHash)
-      throw new DeskConflictError('Forecast prompt/schema hash mismatch', 'invalid');
     const expectedEvidenceMode = parsed.mode === 'replay' ? 'replay' : 'live';
     if (evidence.mode !== expectedEvidenceMode)
       throw new DeskConflictError('Record mode does not match evidence mode at revision ' + index, 'invalid');
@@ -471,7 +467,7 @@ export async function newDeskRecordFromAnalysis(input: RegisterAnalysisInput): P
   const path = input.path ?? [];
   const draft = evaluateDecision({result, evidence, executionReady: input.executionReady ?? false});
   const setupId = input.setupId ?? setupIdFor(chart.asOf);
-  const promptHash = await sha256Hex({promptVersion: DESK_PROMPT_VERSION,
+  const promptHash = result.promptHash ?? await sha256Hex({promptVersion: DESK_PROMPT_VERSION,
     schemaVersion: DESK_SCHEMA_VERSION, ruleVersion: DESK_RULE_VERSION});
   const cutoffAt = positiveTime(input.cutoffAt ?? chart.asOf + chart.timeframeSeconds);
   const snapshotId = 'SNAP-' + evidence.snapshotHash.slice(0, 16);
