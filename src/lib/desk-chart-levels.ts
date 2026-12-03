@@ -1,5 +1,6 @@
 import {deskExecutionBlock, type ChartAnalysis, type DeskPlan} from './chart-analysis.ts';
 import {summarizeDeskSessions} from './chart-analysis-desk.ts';
+import {deriveDeskStructure, type DeskStructureLevel} from './desk-chart-structure.ts';
 
 const D1 = 86400;
 const M15 = 900;
@@ -8,6 +9,7 @@ const price = (value: number, digits = 2) => new Intl.NumberFormat('en-US', {
   minimumFractionDigits: digits, maximumFractionDigits: digits,
 }).format(value);
 const day = new Intl.DateTimeFormat('th-TH', {timeZone: 'Asia/Bangkok', day: 'numeric', month: 'short', year: 'numeric'});
+const dateTime = new Intl.DateTimeFormat('th-TH', {timeZone: 'Asia/Bangkok', dateStyle: 'short', timeStyle: 'short'});
 const sessionName = {asia: 'Asia', london: 'London', newyork: 'NY'} as const;
 
 function frame(chart: ChartAnalysis, seconds: number) {
@@ -16,6 +18,8 @@ function frame(chart: ChartAnalysis, seconds: number) {
 }
 
 export type ChartDeskLevels = {
+  structure?: {timeframeSeconds: number; barCount: number; firstTime: number; lastTime: number;
+    levels: DeskStructureLevel[]};
   dailySr?: {summary: string; asOf: number; high: number; low: number; close: number;
     pivot: number; r1: number; s1: number; swingHigh: number; swingLow: number};
   carryOver?: {summary: string; asOf: number};
@@ -25,6 +29,10 @@ export type ChartDeskLevels = {
 /** Daily SR and prior-session levels derive only from the chart snapshot. */
 export function chartDeskLevels(chart: ChartAnalysis): ChartDeskLevels {
   const out: ChartDeskLevels = {sessions: []};
+  const structureBars = chart.structureBars;
+  if (structureBars?.length) out.structure = {timeframeSeconds: chart.timeframeSeconds,
+    barCount: structureBars.length, firstTime: structureBars[0].time, lastTime: structureBars.at(-1)!.time,
+    levels: deriveDeskStructure(structureBars)};
   const d1 = frame(chart, D1);
   if (d1 && d1.length >= 3) {
     const recent = d1.slice(-5);
@@ -80,13 +88,21 @@ export function chartDeskChecklist(chart: ChartAnalysis, plan?: DeskPlan): Chart
     {label: 'Entry / SL / TP1', pass: Boolean(plan),
       detail: plan ? 'Entry ' + price(plan.entry) + ' · SL ' + price(plan.stop) + ' · TP1 ' + price(plan.target)
         : 'ยังไม่มีแผนที่ตรวจระดับได้'},
-    {label: 'Net RR หลังต้นทุน', pass: Boolean(plan && plan.netQuality === 'verified' && plan.pass),
-      detail: plan?.netQuality === 'verified' && plan.netR !== undefined
-        ? 'Net RR ' + plan.netR.toFixed(2) + ' · ต้นทุน ' + (plan.cost ?? 0).toFixed(2)
-        : 'รอ Bid/Ask และต้นทุนจริง'},
-    {label: 'Bid/Ask + ต้นทุนจริง', pass: Boolean(plan && plan.netQuality === 'verified'),
-      detail: plan?.netQuality === 'verified' ? 'ใช้ quote/ต้นทุนที่ timestamp สด' : 'ยังไม่ยืนยันต้นทุนจริง'},
   ];
+}
+
+export function chartDeskReportPlanMetrics(plan: DeskPlan) {
+  return {grossR: plan.grossR, netR: plan.netQuality === 'verified' ? plan.netR : undefined,
+    pass: plan.netQuality === 'verified' && plan.pass};
+}
+
+/** Remove cost-only clauses from user-facing AI prose unless broker costs were verified. */
+export function chartDeskVisibleText(text: string | undefined, costsVerified: boolean) {
+  if (!text || costsVerified) return text;
+  const visible = text.split(/(?<=[.!?。;])\s*/u)
+    .filter(sentence => !/(?:bid\s*\/\s*ask|\bnet\s*rr\b|ต้นทุนจริง|ต้นทุน)/i.test(sentence))
+    .join(' ').trim();
+  return visible || 'WAIT';
 }
 
 export function chartDeskExecutionWait(chart: ChartAnalysis, plan?: DeskPlan, blocked?: string) {
@@ -97,4 +113,14 @@ export function chartDeskExecutionWait(chart: ChartAnalysis, plan?: DeskPlan, bl
   if (plan.netQuality !== 'verified') return 'ยังไม่ยืนยันต้นทุนจริง';
   if (!plan.pass) return 'Net RR ' + (plan.netR ?? 0).toFixed(2) + ' ต่ำกว่า 1.10';
   return undefined;
+}
+
+/** Hide cost-source placeholders in the report while preserving the internal WAIT reason. */
+export function chartDeskReportExecution(chart: ChartAnalysis, plan?: DeskPlan, blocked?: string):
+  {state: 'WAIT' | 'CONDITIONAL'; reason?: string} {
+  const reason = chartDeskExecutionWait(chart, plan, blocked);
+  if (!reason) return {state: 'CONDITIONAL'};
+  if (plan && plan.netQuality !== 'verified' && !blocked && !deskExecutionBlock(chart))
+    return {state: 'WAIT'};
+  return {state: 'WAIT', reason};
 }

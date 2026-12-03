@@ -18,6 +18,7 @@ import {
   type ChartAnalysisResult,
 } from '../lib/chart-analysis';
 import {isTradingDesk} from '../lib/chart-analysis-desk';
+import {chartDeskVisibleText} from '../lib/desk-chart-levels';
 import {chartEvidence, type DeskChartEvidence} from '../lib/desk-chart-evidence';
 import {writeDeskAudit} from '../lib/desk-sources';
 import {registerAnalysisForecast, type DeskRecord} from '../lib/desk-register';
@@ -254,11 +255,28 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
       {answer && snapshot && (() => {
         const marks = resolveChartAnalysisMarks(snapshot, answer.markerRefs);
         const path = resolveAnalysisPath(snapshot, answer);
-        const steps = analysisSteps(answer, marks, snapshot.pricePrecision ?? 2, path);
+        const costsVerified = answer.deskPlan?.netQuality === 'verified' && answer.deskPlan.netR !== undefined;
+        const visibleAnswer = !desk || costsVerified ? answer : {
+          ...answer,
+          overview: chartDeskVisibleText(answer.overview, false),
+          reason: chartDeskVisibleText(answer.reason, false)!,
+          watch: chartDeskVisibleText(answer.watch, false)!,
+          confirmation: chartDeskVisibleText(answer.confirmation, false)!,
+          invalidation: chartDeskVisibleText(answer.invalidation, false)!,
+          action: chartDeskVisibleText(answer.action, false),
+          trigger: chartDeskVisibleText(answer.trigger, false),
+          onConfirm: chartDeskVisibleText(answer.onConfirm, false),
+          onFail: chartDeskVisibleText(answer.onFail, false),
+          insufficient: chartDeskVisibleText(answer.insufficient, false),
+          deskSections: answer.deskSections ? Object.fromEntries(Object.entries(answer.deskSections)
+            .map(([id, text]) => [id, chartDeskVisibleText(text, false)!])) : undefined,
+          notes: answer.notes?.map(note => chartDeskVisibleText(note, false)!),
+        };
+        const steps = analysisSteps(visibleAnswer, marks, snapshot.pricePrecision ?? 2, path);
         return <section aria-live="polite">
           <p className="chart-analysis-model">{answer.provider === 'free' ? 'DeepSeek V4.1 Flash Free' : 'DeepSeek V4.1 Flash · Go'}</p>
           <strong className="chart-analysis-bias" data-bias={answer.bias}>Bias · {biasNames[answer.bias]}</strong>
-          {answer.overview && <p><strong>ภาพรวม</strong> {answer.overview}</p>}
+          {visibleAnswer.overview && <p><strong>ภาพรวม</strong> {visibleAnswer.overview}</p>}
           {answer.blocked ? <>
             <p className="negative" role="status">หยุดแผน: {answer.blocked}</p>
             <p className="chart-analysis-blocked-wait">ทวนอีกครั้งเมื่อหลักฐานครบ</p>
@@ -268,9 +286,9 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
               <div><dt>2 · รอให้เกิด</dt><dd>{steps.wait}</dd></div>
               <div><dt>3 · ถ้าผ่านแล้ว</dt><dd>{steps.pathText || steps.pass || 'รอประเมินใหม่หลังแท่งปิด'}</dd></div>
               <div><dt>4 · ถ้าไม่ผ่าน</dt><dd>{steps.fail || 'ยังไม่มีจุดยกเลิกที่ตรวจได้'}</dd></div>
-              <div><dt>เหตุผล</dt><dd>{answer.reason}</dd></div>
+              <div><dt>เหตุผล</dt><dd>{visibleAnswer.reason}</dd></div>
             </dl>
-            {answer.notes?.map(note => <p key={note} className="muted">{note}</p>)}
+            {visibleAnswer.notes?.map(note => <p key={note} className="muted">{note}</p>)}
             {steps.insufficient && <p className="negative">ข้อมูลไม่พอ: {steps.insufficient}</p>}
             {steps.legacy && <p className="muted">ผลรูปแบบเดิม ไม่มีขั้นตอนหลังยืนยันแยกมาให้</p>}
             {answer.rules?.length ? <p className="muted">หลักที่ใช้: {answer.rules.map(rule =>

@@ -1283,6 +1283,46 @@ test('whole-set XAUUSD capture includes an older extreme and separates the lower
   assert.equal(chart.history.blocks.at(-1).lastTime, asOf - 900);
   assert.equal(chart.contextFrames.find(frame => frame.timeframeSeconds === 300).history.barCount, 40);
   assert.ok(!chart.bars.some(bar => bar.high === 3890), 'distant context is not a drawing anchor');
+  assert.equal(chart.structureBars.length, 219);
+  assert.equal(chart.structureBars.at(-1).time, asOf - 900);
+  assert.ok(chart.structureBars.every(bar => bar.time < asOf));
+  assert.match(analysisPrompt(chart), /structureBars/);
+  assert.match(analysisPrompt(chart), /structureLevels/);
+  assert.match(analysisPrompt(chart), /bars 24 แท่งอย่างเดียว/);
+});
+
+test('Worker sends 300 closed active-timeframe bars and verifiable swing refs under the existing byte cap', async () => {
+  const start = Date.parse('2026-11-01T00:00:00Z') / 1000;
+  const asOf = start + 300 * 900;
+  const active = Array.from({length: 301}, (_, index) => ({time: start + index * 900,
+    open: 3505, high: index === 42 ? 3880 : 3520, low: index === 76 ? 3470 : 3500, close: 3508, volume: 12}));
+  const chart = captureChartAnalysis({mode: 'replay', symbol: 'XAUUSD', source: 'Eightcap MT5',
+    calendar: 'utc', timeframeSeconds: 900, asOf}, active, [], {drawings: [], tables: [], studies: [], current: true});
+  assert.equal(chart.structureBars.length, 300);
+  let providerBytes = 0;
+  const response = await handleChartAnalysis(new Request('https://worker.example/api/chart-analysis', {
+    method: 'POST', headers: {Origin: 'https://basssg.github.io', 'Content-Type': 'application/json'},
+    body: JSON.stringify(chart),
+  }), {XAU_CHART_ANALYSIS_KEY: 'fixture-key', ANALYSIS_PRIMARY: 'go',
+    ANALYSIS_LIMIT: {limit: async () => ({success: true})}}, async (_, options) => {
+    providerBytes = new TextEncoder().encode(options.body).byteLength;
+    const providerBody = JSON.parse(options.body);
+    const input = JSON.parse(providerBody.messages[1].content);
+    assert.equal(input.structureBars.length, 300);
+    assert.equal(input.structureBars[0].ref, 'sb1');
+    assert.equal(input.structureBars.at(-1).time, asOf - 900);
+    assert.ok(input.structureBars.every(bar => bar.time < asOf));
+    const swing = input.structureLevels.find(level => level.kind === 'swing-high' && level.price === 3880);
+    assert.ok(swing);
+    assert.equal(swing.time, start + 42 * 900);
+    assert.equal(swing.timeframe, '15m');
+    assert.equal(swing.sourceRef, 'sb43.high');
+    assert.ok(providerBody.messages[0].content.includes('structureLevels'));
+    return Response.json({choices: [{message: {content: JSON.stringify({bias: 'wait', reason: 'รอแท่งปิด',
+      watch: 'รอ', confirmation: 'รอ', invalidation: 'รอ'})}}]});
+  });
+  assert.equal(response.status, 200);
+  assert.ok(providerBytes > 0 && providerBytes < 64000, `UTF-8 provider request bytes: ${providerBytes}`);
 });
 
 test('whole-set Worker keeps the wider report but removes execution when evidence is missing', async () => {

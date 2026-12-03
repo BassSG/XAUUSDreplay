@@ -3,6 +3,7 @@ import type {PineDrawing, PineTable} from '../components/replay-chart';
 import {brokerTimeToUtc, utcToBrokerTime, type Bar, type CandleCalendar, type IndicatorSpec} from './engine.ts';
 import {candleWindow, periods} from './live-market.ts';
 import type {StudyStatus} from './pine-fallback';
+import {deriveDeskStructure} from './desk-chart-structure.ts';
 import {analysisHistorySchema, deskEvidenceSchema, deskSectionTextSchema, deskSessionRangesSchema, isTradingDesk,
   deskExecutionSections, deskStatusSchema, summarizeAnalysisHistory, summarizeDeskSessions} from './chart-analysis-desk.ts';
 
@@ -90,6 +91,9 @@ export const chartAnalysisSchema = z.object({
   }).optional(),
   bidAsk: bidAskSchema.optional(),
   bars: z.array(barSchema).min(1).max(24),
+  // Historical, closed bars from the active chart TF. Kept apart from the
+  // detailed 24-bar execution window and optional for older saved records.
+  structureBars: z.array(barSchema).max(300).optional(),
   indicators: z.array(indicatorSchema).max(2),
   costs: costModelSchema.optional(),
   history: analysisHistorySchema.optional(),
@@ -113,6 +117,13 @@ export const chartAnalysisSchema = z.object({
     chart.bars.every(bar => {
       const close = candleClose(bar.time, chart.timeframeSeconds, chart.calendar ?? 'eightcap');
       return close !== undefined && close <= chart.asOf;
+    })))
+  .refine(chart => chart.structureBars === undefined || (isTradingDesk(chart) &&
+    chart.structureBars.at(-1)?.time === chart.bars.at(-1)?.time &&
+    chart.structureBars.every((bar, i, all) => {
+      const close = candleClose(bar.time, chart.timeframeSeconds, chart.calendar ?? 'eightcap');
+      return close !== undefined && close <= chart.asOf &&
+        (i === 0 || all[i - 1].time < bar.time);
     })))
   .refine(chart => (chart.history === undefined ||
     historyMatches(chart.history, chart.bars, chart.timeframeSeconds, chart.asOf, chart.calendar ?? 'eightcap')) &&
@@ -220,6 +231,15 @@ function chartAnchors(chart: ChartAnalysis) {
     const ref = 'b' + (index + 1);
     for (const field of ['open', 'high', 'low', 'close'] as const) add(ref + '.' + field, bar.time, bar[field]);
     add(ref + '.range', bar.time, bar.low, bar.high);
+  });
+  chart.structureBars?.forEach((bar, index) => {
+    const ref = 'sb' + (index + 1);
+    for (const field of ['open', 'high', 'low', 'close'] as const) add(ref + '.' + field, bar.time, bar[field]);
+    add(ref + '.range', bar.time, bar.low, bar.high);
+  });
+  deriveDeskStructure(chart.structureBars ?? []).forEach(level => {
+    add(level.ref + '.price', level.time, level.price);
+    add(level.ref + '.zone', level.time, level.zoneLow, level.zoneHigh);
   });
   const time = chart.bars[chart.bars.length - 1].time;
   chart.indicators.forEach((indicator, i) => indicator.drawings.forEach((drawing, j) => {
@@ -764,6 +784,8 @@ export function captureChartAnalysis(
   if (!last) return null;
   const candles = closed.slice(-24)
     .map(({time, open, high, low, close}) => ({time, open, high, low, close}));
+  const structureBars = isTradingDesk(context) ? closed.slice(-300)
+    .map(({time, open, high, low, close}) => ({time, open, high, low, close})) : undefined;
   const indicators: ChartAnalysis['indicators'] = [];
   if (frame.current) {
     for (const [id, name] of Object.entries(analysisNames)) {
@@ -784,7 +806,7 @@ export function captureChartAnalysis(
   const livePrice = context.livePrice && context.livePrice.time <= context.asOf ? context.livePrice : undefined;
   const result = chartAnalysisSchema.safeParse({...context, calendar, costs, bidAsk, livePrice,
     lastClosedTime: last.time, lastClosedAt: candleWindow(last.time, context.timeframeSeconds, calendar).close,
-    bars: candles, history: isTradingDesk(context) ? summarizeAnalysisHistory(closed) : undefined, indicators,
+    bars: candles, structureBars, history: isTradingDesk(context) ? summarizeAnalysisHistory(closed) : undefined, indicators,
     deskSessionRanges: isTradingDesk(context) && context.timeframeSeconds <= analysisPeriods['15m']
       ? summarizeDeskSessions(closed) : undefined});
   if (!result.success) return null;

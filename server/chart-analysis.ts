@@ -4,6 +4,7 @@ import {MAX_CHART_ANALYSIS_BODY_BYTES} from './chart-analysis-limits.ts';
 import {analysisPlanSchema, chartAnalysisSchema, CHART_ANALYSIS_TIMEOUTS, analysisPeriods, chartAnalysisContextPeriods, resolveChartAnalysisPath, reviewAnalysisPlan, verifyChartAnalysisRefs, type ChartAnalysis, type ChartAnalysisResult} from '../src/lib/chart-analysis.ts';
 import {selectAnalysisRules, selectRuleRefs} from './analysis-rules.ts';
 import {chartDeskSections, isTradingDesk} from '../src/lib/chart-analysis-desk.ts';
+import {deriveDeskStructure} from '../src/lib/desk-chart-structure.ts';
 
 const providers = {
   go: {url: 'https://opencode.ai/inference/go/openai/v1/chat/completions', model: 'deepseek-v4.1-flash'},
@@ -71,10 +72,12 @@ export function analysisPrompt(chart: ChartAnalysis) {
     'ถ้า conflicts ไม่ว่าง ให้บอกว่าข้อมูลขัดกันและต้องรอยืนยัน ห้ามสรุปฝั่งที่ยังขัดกัน',
     ...(desk ? [
       'สำหรับ XAUUSD ให้ระบุ strategicBias, tacticalBias เป็น long, short หรือ wait แยกจาก execution. ใช้ W1/D1/H4 วางกรอบ H1/M15 หาโครงสร้าง M15 ต้องยืนยัน setup และ M5 ปิดแท่งยืนยันจังหวะก่อนพิจารณาเข้า M1 ใช้ช่วยจับจังหวะเท่านั้น',
+      'ถ้ามี structureBars ให้ใช้แท่ง OHLC ปิดของ TF ที่เปิดทั้งชุด (สูงสุด 300 และน้อยกว่านั้นได้ตามข้อมูลจริง) หา swing และกรอบจากแท่งทั้งหมด. structureLevels คำนวณจากชุดเดียวกัน มี ref, ราคา, zone, เวลา, TF และ sourceRef ที่ชี้กลับไปยัง OHLC; ใช้ระดับเหล่านี้ตั้ง watch, confirmation, invalidation และเงื่อนไขแผน โดยระบุ ref/TF/เวลาและอย่าอ้างระดับที่ไม่มีในชุด',
+      'structureBars คือภาพกว้างของ TF เปิด; bars คือ 24 แท่งปิดท้ายสำหรับจังหวะล่าสุด. ใช้ทั้งสองส่วนตามหน้าที่ ห้ามสรุปโครงสร้างจาก bars 24 แท่งอย่างเดียว และห้ามใช้แท่งที่ยังไม่ปิดหรือข้อมูลหลัง asOf',
       'deskSessionRanges คือช่วงราคา XAU ตามรอบเวลาไทยที่แอปใช้ คำนวณจากแท่งปิดที่มี เป็นช่วงข้อมูลจริงบนกราฟ ห้ามสรุปว่าทุกเซสชันปิด',
       'deskSections ให้ค่าตาม key ใน deskSectionNames เฉพาะหัวข้อที่อนุมานได้จากแท่งปิดและ indicator ใน JSON นี้ สรุปสั้นภาษาไทย และเว้นหัวข้อที่ไม่มีข้อมูล ห้ามสร้างหัวข้อหรือค่าที่ไม่ได้มาจากกราฟ',
       'ใช้เฉพาะข้อมูลกราฟใน JSON นี้เท่านั้น ห้ามอ้าง DXY, SPDR, ข่าว/ปฏิทิน, AMM, ต้นทุน broker หรือแหล่งภายนอก และห้ามกล่าวถึงข้อมูลที่ไม่ได้ส่งมา',
-      'ถ้ามีแผนที่ตรวจได้ ใช้ structural SL, TP1 เดียว, gross RR จากระดับบนกราฟ และแยก Execution เป็น WAIT เมื่อ Bid/Ask หรือต้นทุนจริงยังไม่ครบ ห้ามแต่งค่าหรือให้ผ่านเอง',
+      'ถ้ามีแผนที่ตรวจได้ ใช้ structural SL, TP1 เดียว และ gross RR จากระดับบนกราฟ. แสดง Net RR ได้เฉพาะเมื่อ bidAsk และ costs ที่ยืนยันจาก broker มีครบและสด; มิฉะนั้นให้ Execution เป็น WAIT โดยไม่กล่าวถึง placeholder หรือแหล่งต้นทุนที่ไม่มี และห้ามแต่งค่าหรือให้ผ่านเอง',
     ] : ['RRR 1:3 เป็นแนวทางจากหลัก SnD ที่ให้มา ไม่ใช่กฎสากล ห้ามแต่งเป้าหมายหรือราคาเพื่อให้ครบ RRR']),
     'เพิ่ม markerRefs เป็น object เลือก key watch, confirmation, invalidation ที่วาดได้อย่างละหนึ่งจุด ค่าคือ ref จากข้อมูลตามด้วย suffix',
     'แท่ง b1 ใช้ .open, .high, .low, .close หรือ .range เช่น b1.high ส่วน box d1.1 ใช้ .zone, .low หรือ .high',
@@ -165,6 +168,7 @@ export async function analyzeChart(chart: ChartAnalysis, key: string, primary: P
     .filter(period => !chart.contextFrames?.some(frame => frame.timeframeSeconds === analysisPeriods[period]))
     .map(period => timeframeName(analysisPeriods[period]));
   const desk = isTradingDesk(chart) && Boolean(chart.history);
+  const structureLevels = deriveDeskStructure(chart.structureBars ?? []);
   // Chart-only path: never forward legacy supplementary evidence to the model.
   const {deskEvidence: _deskEvidence, deskStatus: _deskStatus, ...chartOnly} = chart;
   const chartForModel = {...chartOnly, missingContextTimeframes,
@@ -174,6 +178,10 @@ export async function analyzeChart(chart: ChartAnalysis, key: string, primary: P
     livePrice: chart.livePrice ? {...chart.livePrice, time: bangkok.format(chart.livePrice.time * 1000) + ' (เวลาไทย)'} : undefined,
     bidAsk: chart.bidAsk ? {...chart.bidAsk, time: bangkok.format(chart.bidAsk.time * 1000) + ' (เวลาไทย)'} : undefined,
     bars: chart.bars.map((bar, i) => ({...bar, ref: 'b' + (i + 1), time: bangkok.format(bar.time * 1000)})),
+    structureTimeframe: chart.structureBars?.length ? timeframeName(chart.timeframeSeconds) : undefined,
+    structureBars: chart.structureBars?.map((bar, i) => ({...bar, ref: 'sb' + (i + 1)})),
+    structureLevels: structureLevels.map(level => ({...level,
+      sourceTime: bangkok.format(level.time * 1000), timeframe: timeframeName(chart.timeframeSeconds)})),
     contextFrames: chart.contextFrames?.map(frame => ({...frame, timeframe: timeframeName(frame.timeframeSeconds),
       bars: frame.bars.map(bar => ({...bar, time: bangkok.format(bar.time * 1000)}))})),
     indicators: chart.indicators.map((indicator, i) => ({...indicator, drawings: indicator.drawings.map((drawing, j) =>
