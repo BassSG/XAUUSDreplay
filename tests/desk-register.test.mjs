@@ -65,6 +65,22 @@ async function fresh() {
 async function record(extra = {}) {
   return newDeskRecordFromAnalysis({chart, result, marks, setupId: 'XAU-20261201-NY-F01', ...extra});
 }
+const replayAsOf = Date.parse('2026-09-30T03:46:00Z') / 1000;
+const replayRecordedAt = Date.parse('2026-12-03T02:18:59Z') / 1000;
+const replayChart = (() => {
+  const {livePrice: _livePrice, ...base} = chart;
+  const replayBars = Array.from({length: 24}, (_, index) => {
+    const time = replayAsOf - (23 - index) * 60;
+    const open = 3600 + index;
+    return {time, open, high: open + 2, low: open - 2, close: open + 1};
+  });
+  return {...base, mode: 'replay', asOf: replayAsOf, lastClosedTime: replayAsOf - 60,
+    lastClosedAt: replayAsOf, bars: replayBars};
+})();
+async function historicalReplayRecord() {
+  return newDeskRecordFromAnalysis({chart: replayChart, result, marks,
+    setupId: 'XAU-20260930-ASIA-F01', now: replayRecordedAt, cutoffAt: replayAsOf + 60});
+}
 function readyCosts(evidence) {
   return {...evidence, readiness: evidence.readiness.map(item => item.id === 'costs'
     ? {...item, status: 'ready', detail: 'explicit fixture costs'} : item)};
@@ -384,27 +400,131 @@ test('a decision or trigger after the forecast cutoff must use a new revision', 
   await assert.rejects(() => appendDeskRecord(lateTrigger), /cutoff/);
 });
 
-test('recordDeskDecision appends a forecast revision before a late post-cutoff decision', async () => {
+test('a late user decision keeps the original forecast cutoff and evidence', async () => {
   await fresh();
   const base = await record({cutoffAt: asOf + 60});
   await saveDeskRecord(base);
 
-  const {record: saved, revisedAfterCutoff} = await recordDeskDecision(base,
-    {at: asOf + 120, decision: 'NO_TRADE', reasons: ['NT03'], note: 'No close confirmation'});
+  const {record: saved, afterCutoff} = await recordDeskDecision(base,
+    {at: asOf + 120, recordedAt: asOf + 130, decision: 'NO_TRADE', reasons: ['NT03'], note: 'No close confirmation'});
 
-  assert.equal(revisedAfterCutoff, true);
-  assert.equal(saved.forecasts.length, 2);
+  assert.equal(afterCutoff, true);
+  assert.equal(saved.forecasts.length, 1);
   assert.equal(saved.forecasts[0].forecastHash, base.forecasts[0].forecastHash);
-  assert.equal(saved.forecasts[1].revision, 1);
-  assert.equal(saved.decisions.at(-2).decision, 'WAIT');
-  assert.equal(saved.decisions.at(-2).forecastRevision, 1);
   assert.equal(saved.decisions.at(-1).decision, 'NO_TRADE');
   assert.equal(saved.decisions.at(-1).note, 'No close confirmation');
-  assert.equal(saved.decisions.at(-1).forecastRevision, 1);
-  assert.equal(saved.decisions.at(-1).at, asOf + 121);
-  assert.ok(saved.decisions.at(-1).at <= saved.forecasts.at(-1).cutoffAt);
+  assert.equal(saved.decisions.at(-1).forecastRevision, 0);
+  assert.equal(saved.decisions.at(-1).at, asOf + 120);
+  assert.equal(saved.decisions.at(-1).recordedAt, asOf + 130);
+  assert.equal(saved.decisions.at(-1).afterCutoff, true);
+  assert.equal(saved.forecasts[0].cutoffAt, asOf + 60);
   assert.deepEqual((await getDeskRecord(base.setupId)).forecasts.map(item => item.forecastHash),
     saved.forecasts.map(item => item.forecastHash));
+});
+
+test('Replay decision and same-second revision keep cursor time separate from real recording time', async () => {
+  await fresh();
+  const base = await historicalReplayRecord();
+  await saveDeskRecord(base);
+  const {record: decided, afterCutoff} = await recordDeskDecision(base,
+    {at: replayAsOf, recordedAt: replayRecordedAt, decision: 'NO_TRADE', reasons: ['NT03'], note: 'cursor decision'});
+
+  assert.equal(afterCutoff, false);
+  assert.equal(decided.forecasts.length, 1);
+  assert.equal(decided.forecasts[0].createdAt, replayAsOf);
+  assert.equal(decided.forecasts[0].eventAt, replayAsOf);
+  assert.equal(decided.forecasts[0].recordedAt, replayRecordedAt);
+  assert.equal(decided.forecasts[0].cutoffAt, replayAsOf + 60);
+  assert.equal(decided.decisions.at(-1).at, replayAsOf);
+  assert.equal(decided.decisions.at(-1).recordedAt, replayRecordedAt);
+
+  const revised = await reviseDeskForecast(decided,
+    {plan: {...decided.forecasts.at(-1).plan, reason: 'same replay snapshot, revised note'}},
+    {at: replayAsOf, recordedAt: replayRecordedAt, note: 'same-second revision'});
+  const saved = await appendDeskRecord(revised);
+  assert.deepEqual(saved.forecasts.map(item => item.createdAt), [replayAsOf, replayAsOf]);
+  assert.deepEqual(saved.forecasts.map(item => item.eventAt), [replayAsOf, replayAsOf]);
+  assert.deepEqual(saved.forecasts.map(item => item.recordedAt), [replayRecordedAt, replayRecordedAt]);
+  assert.deepEqual(saved.forecasts.map(item => item.cutoffAt), [replayAsOf + 60, replayAsOf + 60]);
+  assert.deepEqual(saved.forecasts.map(item => item.evidence.asOf), [replayAsOf, replayAsOf]);
+  assert.deepEqual(saved.decisions.map(item => item.at), [replayAsOf, replayAsOf, replayAsOf]);
+  assert.deepEqual(saved.decisions.map(item => item.recordedAt),
+    [replayRecordedAt, replayRecordedAt, replayRecordedAt]);
+  assert.deepEqual(saved.decisions.map(item => item.id), [
+    'XAU-20260930-ASIA-F01-D01', 'XAU-20260930-ASIA-F01-D02', 'XAU-20260930-ASIA-F01-REV-01',
+  ]);
+  assert.equal(saved.decisions[1].decision, 'NO_TRADE');
+  assert.equal(saved.decisions[2].decision, 'WAIT');
+  assert.equal(saved.executions.length, 0);
+
+  const exported = await exportDeskRegister();
+  await clearDeskRegister();
+  assert.deepEqual(await importDeskRegister(exported), {imported: 1, skipped: 0});
+  const reopened = await getDeskRecord(base.setupId);
+  assert.deepEqual(reopened.decisions.map(item => item.id), saved.decisions.map(item => item.id));
+  assert.deepEqual(reopened.decisions.map(item => item.at), [replayAsOf, replayAsOf, replayAsOf]);
+  assert.deepEqual(reopened.decisions.map(item => item.recordedAt),
+    [replayRecordedAt, replayRecordedAt, replayRecordedAt]);
+  assert.equal(reopened.forecasts.at(-1).cutoffAt, replayAsOf + 60);
+  assert.equal(reopened.mode, 'replay');
+});
+
+test('a Live decision recorded after cutoff stays linked to its old evidence without extending cutoff', async () => {
+  await fresh();
+  const base = await record({cutoffAt: asOf + 60});
+  await saveDeskRecord(base);
+  const originalCutoff = base.forecasts[0].cutoffAt;
+  const decisionAt = originalCutoff + 1;
+  const recordedAt = decisionAt + 2;
+
+  const {record: saved, afterCutoff} = await recordDeskDecision(base,
+    {at: decisionAt, recordedAt, decision: 'NO_TRADE', reasons: ['NT13'], note: 'late live choice'});
+
+  assert.equal(afterCutoff, true);
+  assert.equal(saved.forecasts.length, 1);
+  assert.equal(saved.forecasts[0].cutoffAt, originalCutoff);
+  assert.equal(saved.forecasts[0].evidenceHash, base.forecasts[0].evidenceHash);
+  assert.equal(saved.decisions.at(-1).at, decisionAt);
+  assert.equal(saved.decisions.at(-1).recordedAt, recordedAt);
+  assert.equal(saved.decisions.at(-1).afterCutoff, true);
+  assert.equal(saved.executions.length, 0);
+
+  const revised = await reviseDeskForecast(saved,
+    {plan: {...saved.forecasts[0].plan, reason: 'post-cutoff user revision'}},
+    {at: decisionAt, recordedAt: recordedAt + 5, note: 'late live revision'});
+  const revisedSaved = await appendDeskRecord(revised);
+  assert.equal(revisedSaved.forecasts[1].createdAt, base.forecasts[0].createdAt);
+  assert.equal(revisedSaved.forecasts[1].eventAt, decisionAt);
+  assert.equal(revisedSaved.forecasts[1].recordedAt, recordedAt + 5);
+  assert.equal(revisedSaved.forecasts[1].cutoffAt, originalCutoff);
+  assert.equal(revisedSaved.forecasts[1].evidence.asOf, base.forecasts[0].evidence.asOf);
+  assert.equal(revisedSaved.decisions.at(-1).at, decisionAt);
+  assert.equal(revisedSaved.decisions.at(-1).recordedAt, recordedAt + 5);
+  assert.equal(revisedSaved.decisions.at(-1).afterCutoff, true);
+  assert.deepEqual(revisedSaved.decisions.map(item => item.at), [asOf, decisionAt, decisionAt]);
+  assert.equal(revisedSaved.executions.length, 0);
+});
+
+test('legacy Register timestamps without eventAt or decision audit fields remain importable', async () => {
+  await fresh();
+  const base = await record();
+  const legacy = structuredClone(base);
+  delete legacy.forecasts[0].eventAt;
+  const {forecastHash: _oldForecastHash, ...legacyForecast} = legacy.forecasts[0];
+  legacy.forecasts[0].forecastHash = await computeForecastHash(legacyForecast);
+  delete legacy.decisions[0].recordedAt;
+  delete legacy.decisions[0].afterCutoff;
+  const exported = JSON.parse(await exportDeskRegister());
+  exported.records = [legacy];
+  const payload = JSON.stringify(exported);
+
+  assert.deepEqual(await importDeskRegister(payload), {imported: 1, skipped: 0});
+  const reopened = await getDeskRecord(base.setupId);
+  assert.equal(reopened.forecasts[0].eventAt, undefined);
+  assert.equal(reopened.forecasts[0].forecastHash, legacy.forecasts[0].forecastHash);
+  assert.equal(reopened.decisions[0].at, base.decisions[0].at);
+  assert.equal(reopened.decisions[0].recordedAt, undefined);
+  assert.equal(reopened.decisions[0].afterCutoff, undefined);
 });
 
 test('confirming a plan records PASS without fabricating an execution or fill', async () => {
@@ -412,10 +532,10 @@ test('confirming a plan records PASS without fabricating an execution or fill', 
   const base = await record({cutoffAt: asOf + 60});
   await saveDeskRecord(base);
 
-  const {record: saved, revisedAfterCutoff} = await recordDeskDecision(base,
+  const {record: saved, afterCutoff} = await recordDeskDecision(base,
     {at: asOf + 1, decision: 'PASS', reasons: [], note: 'ยืนยันแผนจำลอง'});
 
-  assert.equal(revisedAfterCutoff, false);
+  assert.equal(afterCutoff, false);
   assert.equal(saved.decisions.at(-1).decision, 'PASS');
   assert.deepEqual(saved.decisions.at(-1).reasons, []);
   assert.equal(saved.executions.length, 0);

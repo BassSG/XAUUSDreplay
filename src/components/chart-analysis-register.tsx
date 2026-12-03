@@ -91,7 +91,8 @@ export function ChartAnalysisRegister({currentRecord, onCurrentRecordChange, onS
 
   const selected = records.find(record => record.setupId === selectedSetupId);
   const latest = selected?.forecasts.at(-1);
-  const late = Boolean(latest && now > latest.cutoffAt);
+  const eventAt = selected?.mode === 'replay' && latest ? latest.evidence.asOf : now;
+  const late = Boolean(latest && eventAt > latest.cutoffAt);
 
   useEffect(() => {
     if (!latest) return;
@@ -111,7 +112,7 @@ export function ChartAnalysisRegister({currentRecord, onCurrentRecordChange, onS
 
   async function saveDecision(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!selected || selected.setupId !== currentRecord?.setupId) {
+    if (!selected || !latest || selected.setupId !== currentRecord?.setupId) {
       setError('การตัดสินใจต้องผูกกับ Setup ปัจจุบันจากปุ่มวิเศษ');
       return;
     }
@@ -119,19 +120,22 @@ export function ChartAnalysisRegister({currentRecord, onCurrentRecordChange, onS
     setError('');
     setFeedback('');
     try {
-      const at = Math.floor(Date.now() / 1000);
+      const recordedAt = Math.floor(Date.now() / 1000);
+      const at = selected.mode === 'replay' ? latest.evidence.asOf : recordedAt;
       const result = await recordDeskDecision(selected, {
         at,
+        recordedAt,
         decision,
         reasons: decision === 'PASS' || !reason ? [] : [reason],
         note: note.trim() || undefined,
       });
       acceptRecord(result.record);
+      setNow(recordedAt);
       onSaveFailure('');
       setNote('');
-      setFeedback(result.revisedAfterCutoff
-        ? 'บันทึกแล้ว โดยเพิ่ม Forecast revision ก่อนการตัดสินใจหลัง cutoff'
-        : 'บันทึกการตัดสินใจแล้ว');
+      setFeedback(result.afterCutoff
+        ? 'บันทึกการตัดสินใจหลัง cutoff แล้ว โดยคงหลักฐานและ cutoff เดิม ไม่สร้าง fill'
+        : 'บันทึกการตัดสินใจแล้ว โดยแยกเวลาเหตุการณ์กับเวลาบันทึกจริง');
     } catch {
       const message = 'บันทึก Register ไม่สำเร็จ ตรวจพื้นที่จัดเก็บของเบราว์เซอร์แล้วลองใหม่';
       setError(message);
@@ -152,7 +156,8 @@ export function ChartAnalysisRegister({currentRecord, onCurrentRecordChange, onS
     setError('');
     setFeedback('');
     try {
-      const at = Math.floor(Date.now() / 1000);
+      const recordedAt = Math.floor(Date.now() / 1000);
+      const at = selected.mode === 'replay' ? latest.evidence.asOf : recordedAt;
       const revised = await reviseDeskForecast(selected, {
         bias: revisionBias,
         direction: revisionBias === 'wait' ? undefined : revisionBias,
@@ -164,11 +169,14 @@ export function ChartAnalysisRegister({currentRecord, onCurrentRecordChange, onS
           invalidation: revisionInvalidation.trim() || undefined,
           reason: revisionReason.trim(),
         },
-      }, {at, note: 'Forecast revised from Register panel'});
+      }, {at, recordedAt, note: 'Forecast revised from Register panel'});
       const saved = await appendDeskRecord(revised);
       acceptRecord(saved);
+      setNow(recordedAt);
       onSaveFailure('');
-      setFeedback('เพิ่ม Forecast revision แล้ว ประวัติเดิมยังอยู่ครบ');
+      setFeedback(at > latest.cutoffAt
+        ? 'เพิ่ม Forecast revision หลัง cutoff แล้ว โดยคง cutoff และหลักฐานเดิม ประวัติยังอยู่ครบ'
+        : 'เพิ่ม Forecast revision แล้ว โดยแยกเวลาเหตุการณ์กับเวลาบันทึกจริง ประวัติเดิมยังอยู่ครบ');
     } catch {
       const message = 'บันทึก Forecast revision ไม่สำเร็จ รายการเดิมยังคงอยู่';
       setError(message);
@@ -252,7 +260,7 @@ export function ChartAnalysisRegister({currentRecord, onCurrentRecordChange, onS
         <span className="chart-analysis-register-mode" data-mode={selected.mode}>{modeName[selected.mode]}</span>
       </div>
       <p className="muted chart-analysis-register-cutoff">
-        Source cutoff · {showDate(latest.evidence.asOf)} ICT · {latest.source} · revision {latest.revision}
+        Snapshot asOf {showDate(latest.evidence.asOf)} ICT · Forecast cutoff {showDate(latest.cutoffAt)} ICT · {latest.source} · revision {latest.revision}
       </p>
 
       {selected.setupId === currentRecord?.setupId ? <form className="chart-analysis-register-form" onSubmit={saveDecision}>
@@ -279,9 +287,11 @@ export function ChartAnalysisRegister({currentRecord, onCurrentRecordChange, onS
         <p className="muted">NT01–NT16 เป็นรหัสข้อเสนอของ Desk; การยืนยันแผนจำลองไม่บันทึก No-Trade code</p>
         <label>หมายเหตุ <textarea value={note} maxLength={500} rows={2} disabled={busy}
           onChange={event => setNote(event.target.value)} placeholder="บันทึกเหตุผลเพิ่มเติม (ไม่เกิน 500 ตัวอักษร)"/></label>
-        <p className="muted">เวลาบันทึก {date.format(now * 1000)} ICT · Replay ใช้ cutoff ของ Forecast ตามเดิม</p>
+        <p className="muted" data-register-event-time>
+          เวลาเหตุการณ์{selected.mode === 'replay' ? ' (Replay cursor)' : ''} {showDate(eventAt)} ICT · เวลาบันทึกจริง {showDate(now)} ICT
+        </p>
         {late && <p className="chart-analysis-register-cutoff-warning" role="status">
-          เลย cutoff {showDate(latest.cutoffAt)} แล้ว ระบบจะเพิ่ม Forecast revision ก่อนบันทึกการตัดสินใจ
+          เวลาเหตุการณ์เลย cutoff {showDate(latest.cutoffAt)} แล้ว การตัดสินใจจะผูกกับหลักฐานเดิมและไม่เลื่อน cutoff
         </p>}
         <button type="submit" disabled={busy}>{busy ? 'กำลังบันทึก…' : 'บันทึกการตัดสินใจ'}</button>
       </form> : <p className="muted">รายการย้อนหลังเป็นแบบอ่านอย่างเดียว การตัดสินใจใหม่ต้องมาจาก Setup ปัจจุบันบนกราฟ</p>}
@@ -308,9 +318,9 @@ export function ChartAnalysisRegister({currentRecord, onCurrentRecordChange, onS
         </form> : <p className="muted">Actual แก้ได้เมื่อมีข้อมูลจาก broker เท่านั้น</p>}
         <ol className="chart-analysis-register-revision-list">
           {selected.forecasts.map(forecast => <li key={forecast.revision} data-forecast-revision={forecast.revision}>
-            <strong>Revision {forecast.revision} · {forecast.bias.toUpperCase()} · {showDate(forecast.createdAt)} ICT</strong>
+            <strong>Revision {forecast.revision} · {forecast.bias.toUpperCase()} · เวลาเหตุการณ์ {showDate(forecast.eventAt ?? forecast.createdAt)} ICT</strong>
             <p>{forecastSummary(forecast)}</p>
-            <small>Model ID {forecast.model.modelId} · cutoff {showDate(forecast.cutoffAt)} ICT · {forecast.snapshotId}</small>
+            <small>บันทึกจริง {showDate(forecast.recordedAt)} ICT · Snapshot asOf {showDate(forecast.evidence.asOf)} ICT · cutoff {showDate(forecast.cutoffAt)} ICT · Model ID {forecast.model.modelId} · {forecast.snapshotId}</small>
           </li>)}
         </ol>
       </details>
@@ -318,11 +328,11 @@ export function ChartAnalysisRegister({currentRecord, onCurrentRecordChange, onS
       <details className="chart-analysis-register-history">
         <summary>ประวัติการตัดสินใจ · {selected.decisions.length}</summary>
         {selected.decisions.length ? <ol>
-          {selected.decisions.map(item => <li key={item.id} data-decision-id={item.id}>
-            <strong>{decisionName[item.decision]} · {showDate(item.at)} ICT</strong>
+          {selected.decisions.map((item, index) => <li key={item.id} data-decision-id={item.id} data-append-order={index + 1}>
+            <strong>#{index + 1} · {decisionName[item.decision]} · เวลาเหตุการณ์ {showDate(item.at)} ICT</strong>
             <span>{item.reasons.length ? item.reasons.join(', ') : 'ไม่มี reason code'}</span>
             {item.note && <p>{item.note}</p>}
-            <small>Forecast revision {item.forecastRevision} · {selected.mode === 'replay' ? 'Replay cutoff เดิม' : 'บันทึกเวลา UTC'}</small>
+            <small>บันทึกจริง {item.recordedAt === undefined ? 'ไม่มีใน record รุ่นเก่า' : `${showDate(item.recordedAt)} ICT`} · Forecast revision {item.forecastRevision} · {item.afterCutoff === undefined ? 'สถานะ cutoff ไม่ระบุใน record รุ่นเก่า' : item.afterCutoff ? 'หลัง cutoff' : 'ภายใน cutoff'}</small>
           </li>)}
         </ol> : <p className="muted">ยังไม่มีการตัดสินใจ</p>}
       </details>

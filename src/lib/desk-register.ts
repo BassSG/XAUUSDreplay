@@ -26,6 +26,8 @@ export type DeskExecutionStatus = 'filled' | 'not-filled';
 export type DeskForecast = {
   revision: number;
   createdAt: number;
+  /** Event time of this forecast version; absent on legacy revisions. */
+  eventAt?: number;
   recordedAt: number;
   /** Last moment this forecast is allowed to drive a new decision. */
   cutoffAt: number;
@@ -52,6 +54,10 @@ export type DeskForecast = {
 export type DeskDecision = {
   id: string;
   at: number;
+  /** Actual time this decision was persisted; absent only on legacy records. */
+  recordedAt?: number;
+  /** User decision came after the linked forecast expired; it is not a new signal. */
+  afterCutoff?: boolean;
   decision: DeskDecisionValue;
   reasons: string[];
   note?: string;
@@ -151,6 +157,7 @@ const evidenceSchema = z.object({
 });
 const forecastSchema = z.object({
   revision: z.number().int().nonnegative(), createdAt: z.number().int().positive(),
+  eventAt: z.number().int().positive().optional(),
   recordedAt: z.number().int().positive(), cutoffAt: z.number().int().positive(),
   snapshotId: z.string().regex(/^SNAP-[a-f0-9]{16}$/), source: z.string().max(120),
   timeframeSeconds: z.number().int().positive(), bias: z.enum(['long', 'short', 'wait']),
@@ -173,6 +180,7 @@ const forecastSchema = z.object({
   forecastHash: hexHash,
 });
 const decisionSchema = z.object({id: z.string().min(1).max(96), at: z.number().int().positive(),
+  recordedAt: z.number().int().positive().optional(), afterCutoff: z.boolean().optional(),
   decision: z.enum(['PASS', 'WAIT', 'REJECT', 'NO_TRADE']), reasons: z.array(z.string().max(24)).max(12),
   note: z.string().max(500).optional(), forecastRevision: z.number().int().nonnegative(), evidenceHash: hexHash});
 const triggerSchema = z.object({id: z.string().min(1).max(96), at: z.number().int().positive(),
@@ -229,7 +237,8 @@ function normalizeRecord(value: unknown): DeskRecord {
 }
 
 function forecastHashPayload(forecast: Omit<DeskForecast, 'forecastHash'>) {
-  return {revision: forecast.revision, createdAt: forecast.createdAt, recordedAt: forecast.recordedAt,
+  return {revision: forecast.revision, createdAt: forecast.createdAt,
+    ...(forecast.eventAt === undefined ? {} : {eventAt: forecast.eventAt}), recordedAt: forecast.recordedAt,
     cutoffAt: forecast.cutoffAt, snapshotId: forecast.snapshotId,
     source: forecast.source, timeframeSeconds: forecast.timeframeSeconds, bias: forecast.bias,
     direction: forecast.direction ?? null, triggerSide: forecast.triggerSide ?? null,
@@ -303,8 +312,11 @@ export async function validateDeskRecord(record: DeskRecord): Promise<DeskRecord
     const forecast = parsed.forecasts[decision.forecastRevision];
     if (decision.evidenceHash !== forecast?.evidenceHash)
       throw new DeskConflictError('Decision evidence reference mismatch', 'invalid');
-    if (forecast && decision.at > forecast.cutoffAt)
+    const afterCutoff = Boolean(forecast && decision.at > forecast.cutoffAt);
+    if (afterCutoff && decision.afterCutoff !== true)
       throw new DeskConflictError('Decision is after the forecast cutoff', 'invalid');
+    if (!afterCutoff && decision.afterCutoff === true)
+      throw new DeskConflictError('Decision is incorrectly marked after the forecast cutoff', 'invalid');
   }
   const allowedExecutionMode = parsed.mode === 'actual' ? 'actual' : 'simulated';
   const forecastEvidence = new Set(parsed.forecasts.map(forecast => forecast.evidenceHash));
@@ -476,6 +488,7 @@ export async function newDeskRecordFromAnalysis(input: RegisterAnalysisInput): P
   const base: Omit<DeskForecast, 'forecastHash'> = {
     revision: 0,
     createdAt: positiveTime(chart.asOf),
+    eventAt: positiveTime(chart.asOf),
     recordedAt: now,
     cutoffAt,
     snapshotId,
@@ -502,7 +515,8 @@ export async function newDeskRecordFromAnalysis(input: RegisterAnalysisInput): P
     ruleVersion: DESK_RULE_VERSION, schemaVersion: DESK_REGISTER_VERSION,
     createdAt: positiveTime(chart.asOf), updatedAt: now,
     forecasts: [forecast],
-    decisions: [{id: setupId + '-D01', at: positiveTime(chart.asOf), decision: draft.decision,
+    decisions: [{id: setupId + '-D01', at: positiveTime(chart.asOf), recordedAt: now, afterCutoff: false,
+      decision: draft.decision,
       reasons: draft.reasons, note: draft.note, forecastRevision: 0, evidenceHash: evidence.snapshotHash}],
     triggers: [], executions: [], outcomes: [],
   };
@@ -520,31 +534,36 @@ function retargetRecord(record: DeskRecord, setupId: string): DeskRecord {
 }
 
 export async function reviseDeskForecast(record: DeskRecord,
-  changes: Partial<Pick<DeskForecast, 'bias' | 'direction' | 'triggerSide' | 'triggerTimeframe' | 'plan' | 'levels' | 'cutoffAt'>>,
-  {at, note}: {at: number; note?: string}): Promise<DeskRecord> {
+  changes: Partial<Pick<DeskForecast, 'bias' | 'direction' | 'triggerSide' | 'triggerTimeframe' | 'plan' | 'levels'>>,
+  {at, recordedAt: recordedAtInput, note}: {at: number; recordedAt?: number; note?: string}): Promise<DeskRecord> {
   const previous = record.forecasts.at(-1);
   if (!previous) throw new DeskConflictError('Register has no original forecast', 'invalid');
+  const timestamp = positiveTime(at);
+  const recordedAt = positiveTime(recordedAtInput ?? Date.now() / 1000);
   const base: Omit<DeskForecast, 'forecastHash'> = {...structuredClone(previous),
-    revision: previous.revision + 1, createdAt: positiveTime(at), recordedAt: positiveTime(at),
-    cutoffAt: Math.max(previous.cutoffAt, positiveTime(at) + previous.timeframeSeconds)};
+    revision: previous.revision + 1, eventAt: timestamp, recordedAt,
+    cutoffAt: previous.cutoffAt};
   Object.assign(base, changes);
   if (changes.plan) base.plan = {...previous.plan, ...changes.plan};
   if (changes.levels) base.levels = {...previous.levels, ...changes.levels};
   const forecast: DeskForecast = {...base, forecastHash: await computeForecastHash(base)};
-  return validateDeskRecord({...record, updatedAt: Math.max(record.updatedAt, positiveTime(at)),
+  const afterCutoff = timestamp > base.cutoffAt;
+  return validateDeskRecord({...record, updatedAt: Math.max(record.updatedAt, recordedAt),
     forecasts: [...record.forecasts, forecast],
     decisions: [...record.decisions, {id: record.setupId + '-REV-' + String(base.revision).padStart(2, '0'),
-      at: positiveTime(at), decision: 'WAIT', reasons: ['NT03'],
+      at: timestamp, recordedAt, afterCutoff, decision: 'WAIT', reasons: ['NT03'],
       note: note ?? 'appended forecast revision', forecastRevision: base.revision,
       evidenceHash: base.evidenceHash}]});
 }
 
-export function addDecision(record: DeskRecord, draft: DecisionDraft & {at: number}): DeskRecord {
+export function addDecision(record: DeskRecord,
+  draft: DecisionDraft & {at: number; recordedAt?: number; afterCutoff?: boolean}): DeskRecord {
   const last = record.forecasts.at(-1);
   if (!last) throw new DeskConflictError('Register has no forecast', 'invalid');
-  return normalizeRecord({...record, updatedAt: Math.max(record.updatedAt, positiveTime(draft.at)),
+  return normalizeRecord({...record, updatedAt: Math.max(record.updatedAt, positiveTime(draft.recordedAt ?? draft.at)),
     decisions: [...record.decisions, {id: record.setupId + '-D' + String(record.decisions.length + 1).padStart(2, '0'),
-      at: positiveTime(draft.at), decision: draft.decision, reasons: draft.reasons, note: draft.note,
+      at: positiveTime(draft.at), recordedAt: draft.recordedAt, afterCutoff: draft.afterCutoff,
+      decision: draft.decision, reasons: draft.reasons, note: draft.note,
       forecastRevision: last.revision, evidenceHash: last.evidenceHash}]});
 }
 
@@ -660,25 +679,17 @@ function openDeskDatabase(): Promise<IDBDatabase> {
   });
 }
 
-/** Record a user decision against the latest forecast. If its point-in-time is
- * past the current cutoff, append a new forecast revision first in the same
- * candidate so the decision remains linked to valid evidence without moving
- * the original Replay cutoff or rewriting prior history. */
+/** Keep the event time separate from when the decision is persisted. A late
+ * user decision stays linked to original evidence and does not extend cutoff. */
 export async function recordDeskDecision(record: DeskRecord,
-  draft: DecisionDraft & {at: number}): Promise<{record: DeskRecord; revisedAfterCutoff: boolean}> {
+  draft: DecisionDraft & {at: number; recordedAt?: number}): Promise<{record: DeskRecord; afterCutoff: boolean}> {
   const timestamp = positiveTime(draft.at);
+  const recordedAt = positiveTime(draft.recordedAt ?? Date.now() / 1000);
   const latest = record.forecasts.at(-1);
   if (!latest) throw new DeskConflictError('Register has no forecast', 'invalid');
-  const revisedAfterCutoff = timestamp > latest.cutoffAt;
-  let candidate = record;
-  let decisionAt = timestamp;
-  if (revisedAfterCutoff) {
-    candidate = await reviseDeskForecast(record, {}, {at: timestamp,
-      note: 'New forecast revision appended before the post-cutoff decision'});
-    decisionAt += 1;
-  }
-  candidate = addDecision(candidate, {...draft, at: decisionAt});
-  return {record: await appendDeskRecord(candidate), revisedAfterCutoff};
+  const afterCutoff = timestamp > latest.cutoffAt;
+  const candidate = addDecision(record, {...draft, at: timestamp, recordedAt, afterCutoff});
+  return {record: await appendDeskRecord(candidate), afterCutoff};
 }
 
 let deskDatabase: Promise<IDBDatabase> | undefined;
