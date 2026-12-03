@@ -179,10 +179,11 @@ const forecastSchema = z.object({
     markerCount: z.number().int().nonnegative(), pathPoints: z.number().int().nonnegative()}),
   forecastHash: hexHash,
 });
+const DECISION_NOTE_MAX_LENGTH = 500;
 const decisionSchema = z.object({id: z.string().min(1).max(96), at: z.number().int().positive(),
   recordedAt: z.number().int().positive().optional(), afterCutoff: z.boolean().optional(),
   decision: z.enum(['PASS', 'WAIT', 'REJECT', 'NO_TRADE']), reasons: z.array(z.string().max(24)).max(12),
-  note: z.string().max(500).optional(), forecastRevision: z.number().int().nonnegative(), evidenceHash: hexHash});
+  note: z.string().max(DECISION_NOTE_MAX_LENGTH).optional(), forecastRevision: z.number().int().nonnegative(), evidenceHash: hexHash});
 const triggerSchema = z.object({id: z.string().min(1).max(96), at: z.number().int().positive(),
   timeframeSeconds: z.number().int().positive(), close: z.number().finite().positive(),
   kind: z.enum(['M15-close', 'M5-close', 'manual']), source: z.string().max(120),
@@ -460,7 +461,10 @@ export function evaluateDecision({result, evidence, executionReady = false, cost
   if (!costs) reasons.push('NT13');
   if (executionReady && (result.bias === 'wait' || !result.direction)) reasons.push('NT03');
   if (!reasons.length) return {decision: 'PASS', reasons: []};
-  return {decision: 'WAIT', reasons: reasonSet(reasons), note: result.reason};
+  // Keep the reasoning intact in forecast.plan.reason. The decision note is a shorter preview.
+  const note = result.reason.length <= DECISION_NOTE_MAX_LENGTH ? result.reason
+    : result.reason.slice(0, DECISION_NOTE_MAX_LENGTH - 1).replace(/[\uD800-\uDBFF]$/u, '').trimEnd() + '…';
+  return {decision: 'WAIT', reasons: reasonSet(reasons), note};
 }
 
 export function levelsFromPlan(marks: readonly ChartAnalysisMark[],

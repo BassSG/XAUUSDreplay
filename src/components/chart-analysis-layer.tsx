@@ -11,6 +11,7 @@ export type ChartAnalysisLayerContent = {
   path: AnalysisPathPoint[];
   lastBarTime: number;
   pricePrecision: number;
+  executionWait?: string;
   openDetails: () => void;
 };
 
@@ -44,13 +45,13 @@ const prices = new Intl.NumberFormat('en-US', {minimumFractionDigits: 2, maximum
 
 export function ChartAnalysisSummary({layer}: {layer: ChartAnalysisLayer}) {
   if (layer.hidden) return null;
-  const {steps} = layer;
-  const waitText = steps.insufficient ? 'ข้อมูลไม่พอ: ' + steps.insufficient : steps.wait;
+  const {steps, executionWait} = layer;
+  const waitText = executionWait ?? (steps.insufficient ? 'ข้อมูลไม่พอ: ' + steps.insufficient : steps.wait);
   const wait = /^รอ/.test(waitText) ? waitText : 'รอ: ' + waitText;
   const guidance = buildAnalysisGuidance({marks: layer.marks, path: layer.path, side: steps.direction,
     triggerSide: steps.triggerSide, timeframe: steps.timeframe, pricePrecision: layer.pricePrecision});
   const passPath = guidance?.retest.text ?? steps.pathText ?? steps.pass;
-  const pass = passPath ? (guidance
+  const pass = executionWait ? '' : passPath ? (guidance
     ? (/^ถ้าผ่าน/.test(passPath) ? passPath : 'ถ้าผ่าน: ' + passPath)
     : 'ผ่าน: ' + passPath)
     : steps.insufficient ? 'ยังไม่สร้างแผนจนมีข้อมูล'

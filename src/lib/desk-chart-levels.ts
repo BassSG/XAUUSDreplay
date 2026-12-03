@@ -1,4 +1,4 @@
-import {deskExecutionBlock, type ChartAnalysis, type DeskPlan} from './chart-analysis.ts';
+import {analysisPeriodWindow, type ChartAnalysis, type DeskPlan} from './chart-analysis.ts';
 import {summarizeDeskSessions} from './chart-analysis-desk.ts';
 import {deriveDeskStructure, type DeskStructureLevel} from './desk-chart-structure.ts';
 
@@ -70,11 +70,11 @@ export type ChartDeskCheck = {label: string; pass: boolean; detail: string};
 function freshFrame(chart: ChartAnalysis, seconds: number, name: string) {
   const bars = frame(chart, seconds);
   const last = bars?.at(-1);
-  const close = last ? last.time + seconds : undefined;
-  const fresh = close !== undefined && chart.asOf - close < seconds;
+  const close = last ? analysisPeriodWindow(last.time, seconds, chart.calendar ?? 'eightcap').close : undefined;
+  const fresh = close !== undefined && close <= chart.asOf && chart.asOf - close < seconds;
   return {label: name + ' ปิดล่าสุด', pass: fresh,
-    detail: last ? (fresh ? 'พร้อมใช้เป็น ' + (seconds === M15 ? 'setup' : 'trigger')
-      : 'รอแท่งปิดถัดไป') : 'รอข้อมูล ' + name};
+    detail: last ? (fresh ? 'ข้อมูลแท่งพร้อม · ไม่ใช่หลักฐานยืนยัน ' + (seconds === M15 ? 'Setup' : 'Trigger')
+      : 'ไม่มีแท่งปิดล่าสุดที่ใช้ได้ ณ เวลา snapshot') : 'รอข้อมูล ' + name};
 }
 
 /** Entry checklist stays chart-only; no supplementary source gates. */
@@ -105,22 +105,36 @@ export function chartDeskVisibleText(text: string | undefined, costsVerified: bo
   return visible || 'WAIT';
 }
 
-export function chartDeskExecutionWait(chart: ChartAnalysis, plan?: DeskPlan, blocked?: string) {
-  if (blocked) return blocked;
-  const frameWait = deskExecutionBlock(chart);
-  if (frameWait) return frameWait;
-  if (!plan) return 'ยังไม่มี Entry / SL / TP1';
-  if (plan.netQuality !== 'verified') return 'ยังไม่ยืนยันต้นทุนจริง';
-  if (!plan.pass) return 'Net RR ' + (plan.netR ?? 0).toFixed(2) + ' ต่ำกว่า 1.10';
-  return undefined;
+/** The current Worker supplies commentary and chart references, not structured, verified setup/trigger events. */
+export function chartDeskDecision(chart: ChartAnalysis, plan?: DeskPlan, blocked?: string) {
+  const m15 = freshFrame(chart, M15, 'M15');
+  const m5 = freshFrame(chart, 300, 'M5');
+  const bars = [m15, m5];
+  const rr = !plan || plan.netQuality !== 'verified' || plan.netR === undefined ? 'UNKNOWN'
+    : plan.pass ? 'PASS' : 'FAIL';
+  const missingFrames = [!m15.pass && 'M15', !m5.pass && 'M5'].filter(Boolean).join(' / ');
+  const reason = blocked || (missingFrames ? 'ข้อมูลแท่งปิดล่าสุดยังไม่พร้อม (' + missingFrames + ')'
+    : rr === 'FAIL' ? 'Net RR ต่ำกว่า 1.10'
+    : !plan ? 'ยังไม่มี Entry / SL / TP1 ที่ตรวจได้'
+    : rr === 'UNKNOWN' ? 'ยังยืนยัน Net RR หลังต้นทุนไม่ได้' : 'ยังไม่ยืนยัน M15 Setup และ M5 Trigger');
+  const next = rr === 'FAIL' ? 'รอแผนที่ Net RR ถึงเกณฑ์ แล้วทวน M15 Setup และ M5 Trigger'
+    : blocked ? 'รอประเมินแผนใหม่เมื่อแท่งปิด แล้วทวน M15 Setup และ M5 Trigger'
+    : missingFrames ? 'รอแท่ง ' + missingFrames + ' ปิด แล้วทวน M15 Setup และ M5 Trigger'
+    : 'รอ M15 ยืนยัน Setup แล้วจึงตรวจ M5 ปิดยืนยัน Trigger';
+  return {decision: 'WAIT', execution: 'BLOCKED', rr, reason, next, bars,
+    setup: m15.pass ? 'PENDING' : 'UNKNOWN',
+    trigger: m5.pass ? 'PENDING' : 'UNKNOWN'} as const;
 }
 
-/** Hide cost-source placeholders in the report while preserving the internal WAIT reason. */
-export function chartDeskReportExecution(chart: ChartAnalysis, plan?: DeskPlan, blocked?: string):
-  {state: 'WAIT' | 'CONDITIONAL'; reason?: string} {
-  const reason = chartDeskExecutionWait(chart, plan, blocked);
-  if (!reason) return {state: 'CONDITIONAL'};
-  if (plan && plan.netQuality !== 'verified' && !blocked && !deskExecutionBlock(chart))
-    return {state: 'WAIT'};
-  return {state: 'WAIT', reason};
+export function chartDeskFrameRows(chart: ChartAnalysis) {
+  return [604800, 86400, 14400, 3600, 900, 300, 60].map(seconds => {
+    const window = (frame(chart, seconds) ?? []).flatMap(bar => {
+      const closedAt = analysisPeriodWindow(bar.time, seconds, chart.calendar ?? 'eightcap').close;
+      return closedAt !== undefined && closedAt <= chart.asOf ? [{bar, closedAt}] : [];
+    });
+    const latest = window.at(-1);
+    const previous = window.at(-2);
+    return {seconds, close: latest?.bar.close, closedAt: latest?.closedAt,
+      delta: latest && previous ? latest.bar.close - previous.bar.close : undefined};
+  });
 }

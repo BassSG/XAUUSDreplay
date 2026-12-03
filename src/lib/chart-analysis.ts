@@ -633,7 +633,7 @@ export function deskExecutionBlock(chart: ChartAnalysis) {
       : chart.contextFrames?.find(frame => frame.timeframeSeconds === seconds)?.bars;
     const last = bars?.at(-1);
     const close = last && candleClose(last.time, seconds, chart.calendar ?? 'eightcap');
-    if (close === undefined || chart.asOf - close >= seconds) missing.push(name);
+    if (close === undefined || close > chart.asOf || chart.asOf - close >= seconds) missing.push(name);
   }
   return missing.length ? 'รอแท่งปิด ' + missing.join(' / ') + ' ก่อนยืนยัน Entry' : undefined;
 }

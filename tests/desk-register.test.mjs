@@ -602,3 +602,21 @@ test('Setup IDs are session/date scoped and unique per sequence', async () => {
   assert.equal(deskRecordSchema.safeParse({}).success, false);
   assert.equal(await sha256Hex({a: 1}), await sha256Hex({a: 1}));
 });
+
+test('long WAIT analysis saves to IndexedDB without losing the full forecast reason', async () => {
+  await fresh();
+  const prefix = 'ร'.repeat(498);
+  for (const reason of ['ร'.repeat(500), prefix + '📈X', 'ท'.repeat(650)]) {
+    const row = await registerAnalysisForecast({chart, result: {...result, reason}, marks});
+    const saved = await getDeskRecord(row.setupId);
+    assert.equal(saved.forecasts[0].plan.reason, reason);
+    assert.equal(saved.decisions[0].decision, 'WAIT');
+    assert.ok(saved.decisions[0].note.length <= 500);
+    if (reason.length <= 500) assert.equal(saved.decisions[0].note, reason);
+    else {
+      assert.ok(saved.decisions[0].note.endsWith('…'));
+      assert.doesNotMatch(saved.decisions[0].note, /[\uD800-\uDBFF]…/u);
+    }
+  }
+  assert.equal((await listDeskRecords()).length, 3);
+});

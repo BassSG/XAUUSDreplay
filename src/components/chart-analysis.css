@@ -51,6 +51,7 @@
   text-align: center;
   box-shadow: 0 8px 24px #0008;
 }
+.chart-analysis-trigger:has(+ .chart-analysis-dialog[open]) .chart-analysis-load-error { display: none; }
 @media (prefers-reduced-motion: reduce) {
   .chart-analysis-spinner { animation: none; }
 }
@@ -213,4 +214,34 @@
   .chart-analysis-register-mode {grid-column: 2; grid-row: 1;}
   .chart-analysis-register-form {grid-template-columns: minmax(0, 1fr);}
   .chart-analysis-register-form > * {grid-column: 1 / -1;}
+}
+
+.desk-executive {border: 1px solid var(--line, #475569); border-radius: 12px; padding: .85rem; margin-bottom: 1rem;}
+.desk-executive-head {display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .35rem .8rem;}
+.desk-wait-chip {color: #fde68a; background: #78350f; border-radius: .4rem; padding: .2rem .65rem;}
+.desk-decision-matrix {display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .55rem; margin: .6rem 0;}
+.desk-decision-matrix > div {border: 1px solid var(--line, #475569); border-radius: .4rem; padding: .5rem;}
+.desk-decision-matrix dt {font-size: .85em;}
+.desk-decision-matrix dd {margin: .15rem 0 0; font-weight: 700;}
+.desk-diagnostics {margin: .7rem 0;}
+.desk-diagnostics > summary {cursor: pointer;}
+.desk-table-scroll {overflow-x: auto; margin: .5rem 0;}
+.desk-table-scroll table {width: 100%; text-align: start; border-collapse: collapse; font-variant-numeric: tabular-nums;}
+.desk-table-scroll :is(th, td) {text-align: start; border-bottom: 1px solid var(--line, #475569); padding: .4rem; min-width: 4rem;}
+.desk-table-scroll caption {text-align: start; padding-bottom: .35rem;}
+.desk-session-bar {display: block; width: 5rem; height: .65rem; margin-top: .2rem;}
+
+.chart-analysis-dialog-desk .desk-executive-action > p {margin: .3rem 0;}
+.chart-analysis-dialog-desk .desk-register-saved {font-weight: normal;}
+@media (max-width: 480px) {
+  .chart-analysis-dialog-desk .modal-head {margin-bottom: .4rem;}
+  .chart-analysis-dialog-desk .chart-analysis-desk-report {margin-top: .35rem;}
+  .chart-analysis-dialog-desk .desk-executive {padding: .65rem;}
+  .chart-analysis-dialog-desk .desk-executive p {margin-block: .25rem;}
+  .chart-analysis-dialog-desk .desk-executive-head h3 {margin: .15rem 0;}
+  .chart-analysis-dialog-desk .desk-decision-matrix {gap: .35rem; margin: .45rem 0;}
+  .chart-analysis-dialog-desk .desk-decision-matrix > div {padding: .35rem .45rem;}
+}
+.chart-analysis-dialog-desk :is(.desk-full-report, .chart-analysis-context, .desk-register-panel) > summary {
+  padding-block: .65rem;
 }
