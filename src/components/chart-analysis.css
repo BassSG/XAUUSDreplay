@@ -229,3 +229,19 @@
 .desk-table-scroll :is(th, td) {text-align: start; border-bottom: 1px solid var(--line, #475569); padding: .4rem; min-width: 4rem;}
 .desk-table-scroll caption {text-align: start; padding-bottom: .35rem;}
 .desk-session-bar {display: block; width: 5rem; height: .65rem; margin-top: .2rem;}
+
+.chart-analysis-dialog-desk .desk-executive-context {margin: .15rem 0 .45rem; font-size: .875rem;}
+.chart-analysis-dialog-desk .desk-executive-action > p {margin: .3rem 0;}
+.chart-analysis-dialog-desk .desk-register-saved {font-weight: normal;}
+@media (max-width: 480px) {
+  .chart-analysis-dialog-desk .modal-head {margin-bottom: .4rem;}
+  .chart-analysis-dialog-desk .chart-analysis-desk-report {margin-top: .35rem;}
+  .chart-analysis-dialog-desk .desk-executive {padding: .65rem;}
+  .chart-analysis-dialog-desk .desk-executive p {margin-block: .25rem;}
+  .chart-analysis-dialog-desk .desk-executive-head h3 {margin: .15rem 0;}
+  .chart-analysis-dialog-desk .desk-decision-matrix {gap: .35rem; margin: .45rem 0;}
+  .chart-analysis-dialog-desk .desk-decision-matrix > div {padding: .35rem .45rem;}
+}
+.chart-analysis-dialog-desk :is(.desk-full-report, .chart-analysis-context, .desk-register-panel) > summary {
+  padding-block: .65rem;
+}

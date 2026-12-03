@@ -196,7 +196,10 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
     beforeRun?.();
     const chart = capture();
     if (!chart) { setError('ข้อมูลกราฟยังไม่พร้อม กรุณาลองใหม่'); return; }
-    if (!dialog.current?.open) dialog.current?.showModal();
+    if (dialog.current) {
+      if (!dialog.current.open) dialog.current.showModal();
+      dialog.current.scrollTop = 0;
+    }
     onBegin();
     setSnapshot(chart);
     setAnswer(undefined);
@@ -205,6 +208,32 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
     setRegisterError('');
     void request(chart);
   }
+
+  const chartContext = snapshot && <>
+      <p className="muted">{snapshot.label ?? snapshot.symbol ?? 'สินทรัพย์'} · {snapshot.mode === 'live' ? 'Live' : 'Replay'} · TF&nbsp;
+        {timeframeLabel(snapshot.timeframeSeconds)}
+        {' · '}วิเคราะห์ {formatDate.format(snapshot.asOf * 1000)} น.</p>
+      <p className="muted">{marketReference(snapshot)}</p>
+      <p className="muted">{snapshot.indicators.length
+        ? snapshot.indicators.map(indicator => indicator.name).join(' · ')
+        : 'ข้อมูลแท่งราคา'}</p>
+      {readiness && <p className="muted" data-desk-readiness={readiness.readinessSummary.core}>
+        ข้อมูลส่งจริง · {readiness.sourceAvailable ? readiness.source : 'ไม่ระบุ source'} · TF {timeframeLabel(snapshot.timeframeSeconds)}
+        {' · '}{snapshot.structureBars?.length
+          ? 'โครงสร้าง ' + snapshot.structureBars.length + ' แท่งปิด · จังหวะล่าสุด ' + readiness.barCount + ' แท่ง'
+          : 'แท่งปิด ' + readiness.barCount} · {readiness.freshness === 'fresh' ? 'สด'
+          : readiness.freshness === 'aging' ? 'ใกล้เก่า' : readiness.freshness === 'stale' ? 'เก่า' : 'ไม่ระบุเวลา'}
+        {' · '}ส่ง: แท่งราคา{readiness.indicatorNames.length ? ' + ' + readiness.indicatorNames.join(' + ') : ''}
+      </p>}
+      {(() => {
+        const expected = chartAnalysisContextPeriods(snapshot);
+        if (!expected.length) return null;
+        const available = expected.filter(period => snapshot.contextFrames?.some(frame => frame.timeframeSeconds === analysisPeriods[period]));
+        return <p className="muted">
+          ภาพกว้าง: {available.length ? available.map(period => contextNames[period]).join(' · ') : 'ใช้ประวัติกรอบที่เปิด'}
+        </p>;
+      })()}
+  </>;
 
   if (!local && !production) return null;
 
@@ -219,41 +248,21 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
       {(registerError || (error && !loading)) && <span className="chart-analysis-load-error" role="alert"
         data-chart-register-error={registerError || undefined}>{registerError || error}</span>}
     </span>
-    <dialog ref={dialog} className="modal chart-analysis-dialog" aria-label="ปุ่มวิเศษ · วิเคราะห์กราฟ" aria-modal="true">
+    <dialog ref={dialog} className={'modal chart-analysis-dialog' + (desk ? ' chart-analysis-dialog-desk' : '')} aria-label="ปุ่มวิเศษ · วิเคราะห์กราฟ" aria-modal="true">
       <header className="modal-head">
         <h2>ปุ่มวิเศษ</h2>
         <form method="dialog"><button type="submit" className="icon-button" aria-label="ปิด"><X size={20}/></button></form>
       </header>
-      {snapshot && <p className="muted">{snapshot.label ?? snapshot.symbol ?? 'สินทรัพย์'} · {snapshot.mode === 'live' ? 'Live' : 'Replay'} · TF&nbsp;
-        {timeframeLabel(snapshot.timeframeSeconds)}
-        {' · '}วิเคราะห์ {formatDate.format(snapshot.asOf * 1000)} น.</p>}
-      {registerError && <p className="negative" data-desk-register-error role="alert">{registerError}</p>}
-      {desk && snapshot && answer && <>
-        <p className="chart-analysis-model">{answer.provider === 'free' ? 'DeepSeek V4.1 Flash Free' : 'DeepSeek V4.1 Flash · Go'}</p>
-        <DeskAnalysisReport chart={snapshot} answer={answer}/>
-      </>}
-      {snapshot && <p className="muted">{marketReference(snapshot)}</p>}
-      {snapshot && <p className="muted">{snapshot.indicators.length
-        ? snapshot.indicators.map(indicator => indicator.name).join(' · ')
-        : 'ข้อมูลแท่งราคา'}</p>}
-      {snapshot && readiness && <p className="muted" data-desk-readiness={readiness.readinessSummary.core}>
-        ข้อมูลส่งจริง · {readiness.sourceAvailable ? readiness.source : 'ไม่ระบุ source'} · TF {timeframeLabel(snapshot.timeframeSeconds)}
-        {' · '}{snapshot.structureBars?.length
-          ? 'โครงสร้าง ' + snapshot.structureBars.length + ' แท่งปิด · จังหวะล่าสุด ' + readiness.barCount + ' แท่ง'
-          : 'แท่งปิด ' + readiness.barCount} · {readiness.freshness === 'fresh' ? 'สด'
-          : readiness.freshness === 'aging' ? 'ใกล้เก่า' : readiness.freshness === 'stale' ? 'เก่า' : 'ไม่ระบุเวลา'}
-        {' · '}ส่ง: แท่งราคา{readiness.indicatorNames.length ? ' + ' + readiness.indicatorNames.join(' + ') : ''}
-      </p>}
-      {snapshot && (() => {
-        const expected = chartAnalysisContextPeriods(snapshot);
-        if (!expected.length) return null;
-        const available = expected.filter(period => snapshot.contextFrames?.some(frame => frame.timeframeSeconds === analysisPeriods[period]));
-        return <p className="muted">
-          ภาพกว้าง: {available.length ? available.map(period => contextNames[period]).join(' · ') : 'ใช้ประวัติกรอบที่เปิด'}
-        </p>;
-      })()}
+      {desk && snapshot && answer && <DeskAnalysisReport chart={snapshot} answer={answer}
+        registerError={registerError}/>}
       {loading && <p role="status">{stage || 'กำลังวิเคราะห์'}…</p>}
       {error && <p className="negative" role="alert">{error}</p>}
+      {snapshot && (desk ? <details className="desk-diagnostics chart-analysis-context" key={snapshot.asOf}>
+        <summary>รายละเอียดข้อมูลกราฟและโมเดล</summary>
+        {answer && <p className="chart-analysis-model">{answer.provider === 'free'
+          ? 'DeepSeek V4.1 Flash Free' : 'DeepSeek V4.1 Flash · Go'}</p>}
+        {chartContext}
+      </details> : chartContext)}
       {answer && snapshot && !desk && (() => {
         const marks = resolveChartAnalysisMarks(snapshot, answer.markerRefs);
         const path = resolveAnalysisPath(snapshot, answer);
@@ -282,8 +291,8 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
           </>}
         </section>;
       })()}
-      {desk && (answer || !loading) && <details className="desk-diagnostics">
-        <summary>Forecast-to-Outcome Register</summary>
+      {desk && (answer || !loading) && <details className="desk-diagnostics desk-register-panel">
+        <summary>Register · ประวัติการวิเคราะห์และ Audit{register && <small className="desk-register-saved"> · บันทึกแล้ว</small>}</summary>
         <ChartAnalysisRegister currentRecord={register} onCurrentRecordChange={setRegister}
           onSaveFailure={message => setRegisterError(message)}/>
       </details>}

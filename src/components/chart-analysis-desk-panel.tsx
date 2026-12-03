@@ -35,7 +35,9 @@ function planBlock(plan: DeskPlan | undefined, precision: number) {
   </div>;
 }
 
-export function DeskAnalysisReport({chart, answer}: {chart: ChartAnalysis; answer: ChartAnalysisResult}) {
+export function DeskAnalysisReport({chart, answer, registerError}: {
+  chart: ChartAnalysis; answer: ChartAnalysisResult; registerError?: string;
+}) {
   const coverage = [{timeframeSeconds: chart.timeframeSeconds, history: chart.history}, ...(chart.contextFrames ?? [])]
     .sort((a, b) => b.timeframeSeconds - a.timeframeSeconds);
   const levels = chartDeskLevels(chart);
@@ -64,19 +66,26 @@ export function DeskAnalysisReport({chart, answer}: {chart: ChartAnalysis; answe
   }
 
   return <section className="chart-analysis-desk-report">
-    <div className="desk-executive">
+    <div className="desk-executive" aria-live="polite">
       <div className="desk-executive-head"><h3>Trading Desk · TD-v2.0</h3><strong className="desk-wait-chip">WAIT</strong></div>
-      <p className="muted">PARTIAL · วิเคราะห์จากกราฟ · ชุดข้อมูลเสริมยังไม่ครบ · {chart.mode === 'replay' ? 'Replay' : 'Live'} · {date.format(chart.asOf * 1000)} ICT</p>
+      <p className="desk-executive-context muted">
+        {chart.symbol ?? 'XAUUSD'} · {chart.mode === 'replay' ? 'Replay' : 'Live'} · {labels[chart.timeframeSeconds] ?? chart.timeframeSeconds + 's'} · {date.format(chart.asOf * 1000)} ICT
+      </p>
+      <div className="desk-executive-action">
+        <p><strong>ทำไมยังเข้าไม่ได้:</strong> {decision.reason}</p>
+        {decision.reason !== decision.next && <p><strong>รออะไรต่อ:</strong> {decision.next}</p>}
+      </div>
       <dl className="desk-decision-matrix">
-        <div><dt>Strategic Bias</dt><dd>{answer.strategicBias ? biasLabel[answer.strategicBias] : 'ยังไม่สรุป'}</dd></div>
-        <div><dt>Tactical Bias</dt><dd>{answer.tacticalBias ? biasLabel[answer.tacticalBias] : 'ยังไม่สรุป'}</dd></div>
+        <div><dt>Bias ภาพใหญ่</dt><dd>{answer.strategicBias ? biasLabel[answer.strategicBias] : 'ยังไม่สรุป'}</dd></div>
+        <div><dt>Bias ระหว่างวัน</dt><dd>{answer.tacticalBias ? biasLabel[answer.tacticalBias] : 'ยังไม่สรุป'}</dd></div>
         <div><dt>Net RR Gate</dt><dd>{decision.rr}</dd></div>
         <div><dt>Execution</dt><dd>{decision.execution}</dd></div>
       </dl>
-      <p><strong>Market Phase (จากการวิเคราะห์):</strong> {chartDeskVisibleText(answer.deskSections?.['04'], costsVerified) ?? 'ยังไม่ยืนยัน'}</p>
-      <p><strong>เหตุผลที่ยังเข้าไม่ได้:</strong> {decision.reason}</p>
-      {decision.reason !== decision.next && <p><strong>รออะไรต่อ:</strong> {decision.next}</p>}
+      <p className="desk-executive-context muted">PARTIAL · วิเคราะห์จากกราฟ · ชุดข้อมูลเสริมยังไม่ครบ</p>
     </div>
+    {registerError && <p className="negative" data-desk-register-error role="alert">{registerError}</p>}
+    <details className="desk-diagnostics desk-full-report">
+      <summary>รายงานฉบับเต็ม · 20 หัวข้อ</summary>
     <p className="muted">แท่งปิด Eightcap MT5 · TF {labels[chart.timeframeSeconds] ?? chart.timeframeSeconds + 's'}
       {chart.source && chart.source !== 'Eightcap MT5' ? ' · ' + chart.source : ''}</p>
     <details className="desk-diagnostics"><summary>หลักฐานราคา · เวลาและจำนวนแท่ง</summary>
@@ -97,7 +106,7 @@ export function DeskAnalysisReport({chart, answer}: {chart: ChartAnalysis; answe
         const modelText = chartDeskVisibleText(answer.deskSections?.[id], costsVerified);
         const computed = id === '10' ? 'SR ภายในจาก D1: ' + (levels.dailySr?.summary ?? 'ยังไม่มีแท่ง D1 พอ')
           + ' · Daily SR ภายนอก / AMM: ยังไม่ได้ยืนยัน' : id === '11' ? levels.carryOver?.summary : undefined;
-        return <details key={id} open={id === '02' || id === '03'}>
+        return <details key={id}>
           <summary>{id} · {label}</summary>
           {id === '14' ? planBlock(answer.deskPlan, precision)
             : id === '18' ? <ul className="chart-analysis-desk-list" aria-label="ตรวจหลักฐานก่อนเข้า ไม่ใช่คะแนน">
@@ -154,5 +163,6 @@ export function DeskAnalysisReport({chart, answer}: {chart: ChartAnalysis; answe
         </details>;
       })}
     </div>
+    </details>
   </section>;
 }
