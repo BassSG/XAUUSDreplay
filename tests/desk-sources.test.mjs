@@ -135,6 +135,22 @@ test('SPDR archive dates are not publication timestamps; only timestamped rows e
   assert.ok(Math.abs(after.changeTonnes + 0.86) < 1e-9);
 });
 
+test('Live displays official SPDR holdings without a publication time as reference only', async () => {
+  const fetch = async url => String(url).includes('/api/v1/data')
+    ? Response.json({...currentPayload, metadata: {generatedDate: '2026-12-02 12:00:01'}})
+    : mocks()(url);
+  const options = {fetch, calendarUrl: 'https://example.test/desk-calendar'};
+  const live = await collectDeskExternal(chartFor('live'), options);
+  assert.equal(live.statuses.spdr.state, 'partial');
+  assert.match(live.statuses.spdr.detail, /1,031\.58/);
+  assert.match(live.statuses.spdr.detail, /เวลาเผยแพร่ยังยืนยันไม่ได้/);
+  assert.equal(live.statuses.spdr.observedAt, undefined);
+  assert.equal(live.evidence.spdr, undefined);
+  const replay = await collectDeskExternal(chartFor('replay'), options);
+  assert.equal(replay.statuses.spdr.state, 'missing');
+  assert.equal(replay.evidence.spdr, undefined);
+});
+
 test('calendar values require explicit publication and revision timestamps', () => {
   const events = selectCalendarEvents(calendarPayload, asOf - 48 * 3600, asOf);
   assert.deepEqual(events.map(event => event.title), ['ISM Manufacturing PMI', 'JOLTs Job Openings']);
