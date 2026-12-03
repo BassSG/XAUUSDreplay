@@ -1,4 +1,4 @@
-import {deskExecutionBlock, type ChartAnalysis, type DeskPlan} from './chart-analysis.ts';
+import {analysisPeriodWindow, deskExecutionBlock, type ChartAnalysis, type DeskPlan} from './chart-analysis.ts';
 import {summarizeDeskSessions} from './chart-analysis-desk.ts';
 import {deriveDeskStructure, type DeskStructureLevel} from './desk-chart-structure.ts';
 
@@ -70,11 +70,11 @@ export type ChartDeskCheck = {label: string; pass: boolean; detail: string};
 function freshFrame(chart: ChartAnalysis, seconds: number, name: string) {
   const bars = frame(chart, seconds);
   const last = bars?.at(-1);
-  const close = last ? last.time + seconds : undefined;
-  const fresh = close !== undefined && chart.asOf - close < seconds;
+  const close = last ? analysisPeriodWindow(last.time, seconds, chart.calendar ?? 'eightcap').close : undefined;
+  const fresh = close !== undefined && close <= chart.asOf && chart.asOf - close < seconds;
   return {label: name + ' ปิดล่าสุด', pass: fresh,
-    detail: last ? (fresh ? 'พร้อมใช้เป็น ' + (seconds === M15 ? 'setup' : 'trigger')
-      : 'รอแท่งปิดถัดไป') : 'รอข้อมูล ' + name};
+    detail: last ? (fresh ? 'ข้อมูลแท่งพร้อม · ไม่ใช่หลักฐานยืนยัน ' + (seconds === M15 ? 'Setup' : 'Trigger')
+      : 'ไม่มีแท่งปิดล่าสุดที่ใช้ได้ ณ เวลา snapshot') : 'รอข้อมูล ' + name};
 }
 
 /** Entry checklist stays chart-only; no supplementary source gates. */
@@ -123,4 +123,33 @@ export function chartDeskReportExecution(chart: ChartAnalysis, plan?: DeskPlan, 
   if (plan && plan.netQuality !== 'verified' && !blocked && !deskExecutionBlock(chart))
     return {state: 'WAIT'};
   return {state: 'WAIT', reason};
+}
+
+/** The current Worker supplies commentary and chart references, not structured, verified setup/trigger events. */
+export function chartDeskDecision(chart: ChartAnalysis, plan?: DeskPlan, blocked?: string) {
+  const bars = [freshFrame(chart, M15, 'M15'), freshFrame(chart, 300, 'M5')];
+  const rr = !plan || plan.netQuality !== 'verified' || plan.netR === undefined ? 'UNKNOWN'
+    : plan.pass && plan.netR >= 1.10 ? 'PASS' : 'FAIL';
+  const pending = !bars[0].pass ? 'รอข้อมูลแท่ง M15' : !bars[1].pass ? 'รอข้อมูลแท่ง M5'
+    : 'รอ M15 ยืนยัน Setup แล้วจึงตรวจ M5 ปิดยืนยัน Trigger';
+  const reason = blocked || (!bars.every(row => row.pass) ? pending
+    : rr === 'FAIL' ? 'Net RR ต่ำกว่า 1.10'
+    : !plan ? 'ยังไม่มี Entry / SL / TP1 ที่ตรวจได้'
+    : rr === 'UNKNOWN' ? 'ยังยืนยัน Net RR หลังต้นทุนไม่ได้' : pending);
+  return {decision: 'WAIT', execution: 'BLOCKED', rr, reason, next: pending, bars,
+    setup: bars[0].pass ? 'PENDING' : 'UNKNOWN',
+    trigger: bars[1].pass ? 'PENDING' : 'UNKNOWN'} as const;
+}
+
+export function chartDeskFrameRows(chart: ChartAnalysis) {
+  return [604800, 86400, 14400, 3600, 900, 300, 60].map(seconds => {
+    const window = (frame(chart, seconds) ?? []).flatMap(bar => {
+      const closedAt = analysisPeriodWindow(bar.time, seconds, chart.calendar ?? 'eightcap').close;
+      return closedAt !== undefined && closedAt <= chart.asOf ? [{bar, closedAt}] : [];
+    });
+    const latest = window.at(-1);
+    const previous = window.at(-2);
+    return {seconds, close: latest?.bar.close, closedAt: latest?.closedAt,
+      delta: latest && previous ? latest.bar.close - previous.bar.close : undefined};
+  });
 }

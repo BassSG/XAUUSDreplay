@@ -18,7 +18,6 @@ import {
   type ChartAnalysisResult,
 } from '../lib/chart-analysis';
 import {isTradingDesk} from '../lib/chart-analysis-desk';
-import {chartDeskVisibleText} from '../lib/desk-chart-levels';
 import {chartEvidence, type DeskChartEvidence} from '../lib/desk-chart-evidence';
 import {writeDeskAudit} from '../lib/desk-sources';
 import {registerAnalysisForecast, type DeskRecord} from '../lib/desk-register';
@@ -229,6 +228,10 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
       {snapshot && <p className="muted">{snapshot.label ?? snapshot.symbol ?? 'สินทรัพย์'} · {snapshot.mode === 'live' ? 'Live' : 'Replay'} · TF&nbsp;
         {timeframeLabel(snapshot.timeframeSeconds)}
         {' · '}วิเคราะห์ {formatDate.format(snapshot.asOf * 1000)} น.</p>}
+      {desk && snapshot && answer && <>
+        <p className="chart-analysis-model">{answer.provider === 'free' ? 'DeepSeek V4.1 Flash Free' : 'DeepSeek V4.1 Flash · Go'}</p>
+        <DeskAnalysisReport chart={snapshot} answer={answer}/>
+      </>}
       {snapshot && <p className="muted">{marketReference(snapshot)}</p>}
       {snapshot && <p className="muted">{snapshot.indicators.length
         ? snapshot.indicators.map(indicator => indicator.name).join(' · ')
@@ -241,9 +244,6 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
           : readiness.freshness === 'aging' ? 'ใกล้เก่า' : readiness.freshness === 'stale' ? 'เก่า' : 'ไม่ระบุเวลา'}
         {' · '}ส่ง: แท่งราคา{readiness.indicatorNames.length ? ' + ' + readiness.indicatorNames.join(' + ') : ''}
       </p>}
-      {desk && <ChartAnalysisRegister currentRecord={register} onCurrentRecordChange={setRegister}
-        onSaveFailure={message => setRegisterError(message)}/>}
-      {registerError && <p className="negative" data-desk-register-error role="alert">{registerError}</p>}
       {snapshot && (() => {
         const expected = chartAnalysisContextPeriods(snapshot);
         if (!expected.length) return null;
@@ -254,26 +254,10 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
       })()}
       {loading && <p role="status">{stage || 'กำลังวิเคราะห์'}…</p>}
       {error && <p className="negative" role="alert">{error}</p>}
-      {answer && snapshot && (() => {
+      {answer && snapshot && !desk && (() => {
         const marks = resolveChartAnalysisMarks(snapshot, answer.markerRefs);
         const path = resolveAnalysisPath(snapshot, answer);
-        const costsVerified = answer.deskPlan?.netQuality === 'verified' && answer.deskPlan.netR !== undefined;
-        const visibleAnswer = !desk || costsVerified ? answer : {
-          ...answer,
-          overview: chartDeskVisibleText(answer.overview, false),
-          reason: chartDeskVisibleText(answer.reason, false)!,
-          watch: chartDeskVisibleText(answer.watch, false)!,
-          confirmation: chartDeskVisibleText(answer.confirmation, false)!,
-          invalidation: chartDeskVisibleText(answer.invalidation, false)!,
-          action: chartDeskVisibleText(answer.action, false),
-          trigger: chartDeskVisibleText(answer.trigger, false),
-          onConfirm: chartDeskVisibleText(answer.onConfirm, false),
-          onFail: chartDeskVisibleText(answer.onFail, false),
-          insufficient: chartDeskVisibleText(answer.insufficient, false),
-          deskSections: answer.deskSections ? Object.fromEntries(Object.entries(answer.deskSections)
-            .map(([id, text]) => [id, chartDeskVisibleText(text, false)!])) : undefined,
-          notes: answer.notes?.map(note => chartDeskVisibleText(note, false)!),
-        };
+        const visibleAnswer = answer;
         const steps = analysisSteps(visibleAnswer, marks, snapshot.pricePrecision ?? 2, path);
         return <section aria-live="polite">
           <p className="chart-analysis-model">{answer.provider === 'free' ? 'DeepSeek V4.1 Flash Free' : 'DeepSeek V4.1 Flash · Go'}</p>
@@ -298,7 +282,12 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
           </>}
         </section>;
       })()}
-      {desk && snapshot && answer && <DeskAnalysisReport chart={snapshot} answer={answer}/>}
+      {desk && (answer || !loading) && <details className="desk-diagnostics">
+        <summary>Forecast-to-Outcome Register</summary>
+        <ChartAnalysisRegister currentRecord={register} onCurrentRecordChange={setRegister}
+          onSaveFailure={message => setRegisterError(message)}/>
+      </details>}
+      {registerError && <p className="negative" data-desk-register-error role="alert">{registerError}</p>}
     </dialog>
   </>;
 }

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {captureChartAnalysis, reviewAnalysisPlan, deskExecutionBlock} from '../src/lib/chart-analysis.ts';
-import {chartDeskSections} from '../src/lib/chart-analysis-desk.ts';
-import {chartDeskChecklist, chartDeskExecutionWait, chartDeskLevels,
+import {chartDeskSections, deskSections} from '../src/lib/chart-analysis-desk.ts';
+import {chartDeskChecklist, chartDeskDecision, chartDeskFrameRows, chartDeskExecutionWait, chartDeskLevels,
   chartDeskReportExecution, chartDeskReportPlanMetrics, chartDeskVisibleText} from '../src/lib/desk-chart-levels.ts';
 
 const asOf = Date.parse('2026-12-03T10:00:00Z') / 1000;
@@ -122,4 +122,32 @@ test('the report keeps only chart-derived sections', () => {
   const ids = chartDeskSections.map(([id]) => id);
   assert.deepEqual(ids, ['01', '02', '03', '04', '05', '10', '11', '12', '13', '14', '15', '16', '18', '19', '20']);
   for (const forbidden of ['06', '07', '08', '09', '17']) assert.ok(!ids.includes(forbidden));
+});
+
+test('TD-v2.0 uses stable display IDs without giving external sections to the chart-only model', () => {
+  assert.deepEqual(deskSections.map(([id]) => id), Array.from({length: 20}, (_, i) => String(i + 1).padStart(2, '0')));
+  assert.ok(!chartDeskSections.some(([id]) => id === '06' || id === '17'));
+});
+
+test('fresh candles and passing Net RR do not verify Setup or Trigger', () => {
+  const verified = {netQuality: 'verified', netR: 1.10, pass: true};
+  const gate = chartDeskDecision(chart, verified);
+  assert.equal(gate.rr, 'PASS');
+  assert.ok(gate.bars.every(check => check.pass));
+  assert.equal(gate.setup, 'PENDING');
+  assert.equal(gate.trigger, 'PENDING');
+  assert.equal(gate.decision, 'WAIT');
+  assert.equal(gate.execution, 'BLOCKED');
+  assert.match(gate.next, /M15.*M5/);
+});
+
+test('a still-open bar cannot supply M5 trigger or inflate TF coverage', () => {
+  const future = {...chart, contextFrames: chart.contextFrames.map(frame => frame.timeframeSeconds === 300
+    ? {...frame, bars: [bar(asOf, 102, 110, 101, 110)]} : frame)};
+  const gate = chartDeskDecision(future);
+  assert.equal(gate.bars[1].pass, false);
+  assert.equal(gate.trigger, 'UNKNOWN');
+  assert.equal(gate.rr, 'UNKNOWN');
+  assert.equal(chartDeskFrameRows(future).find(row => row.seconds === 300).close, undefined);
+  assert.match(deskExecutionBlock(future), /M5/);
 });
