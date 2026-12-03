@@ -382,6 +382,16 @@ export async function collectDeskExternal(chart: ChartAnalysis, options: DeskSou
           ? 'holdings ณ ' + dateText.format(latest.date * 1000) + ' · daily flow จาก SPDR GLD'
           : 'มี holdings แต่ยังไม่มี timestamp เผยแพร่ที่ตรวจได้ของทุกแถวสำหรับ flow',
       'SPDR Gold Shares official', publishedAt ?? asOf);
+    } else if (chart.mode === 'live' && current && current.date <= asOf) {
+      const previous = archive?.findLast(row => row.date < current.date);
+      const change = previous ? current.tonnes - previous.tonnes : undefined;
+      const detail = 'ยอดถือทองที่แหล่งทางการแสดงตอนดึงข้อมูล ' + priceText(current.tonnes, 2) +
+        ' ตัน (' + dateText.format(current.date * 1000) + ')' +
+        (change === undefined ? '' : ' · ต่างจากยอด ' + dateText.format(previous!.date * 1000) + ' ' +
+          (change >= 0 ? '+' : '') + priceText(change, 2) + ' ตัน') +
+        ' · เวลาเผยแพร่ยังยืนยันไม่ได้ จึงใช้เป็นข้อมูลอ้างอิงและไม่ใช้กับ Replay';
+      statuses.spdr = sourceStatus('spdr', asOf - current.date > 5 * 86400 ? 'stale' : 'partial',
+        detail, 'SPDR Gold Shares official');
     } else {
       statuses.spdr = sourceStatus('spdr', 'missing', chart.mode === 'replay'
         ? 'Replay งดใช้ archive ที่มีเพียงวันที่และงด date+36h ซึ่งเป็นกรอบประมาณ ไม่ใช่เวลาประกาศจริง'
