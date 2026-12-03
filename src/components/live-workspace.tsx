@@ -4,6 +4,7 @@ import {focusHistoryTarget} from '../lib/focused-indicators';
 import InlineReplayControls from './inline-replay-controls';
 import {useInlineReplay} from '../lib/use-inline-replay';
 import ChartAnalysisButton from './chart-analysis-button';
+import AppUpdateNotice from './app-update-notice';
 import {useChartAnalysisLayer} from './chart-analysis-layer';
 import {analysisPeriods, captureChartAnalysis, closedCandleWindow, maxContextBars, type AnalysisPeriod,
   type ChartAnalysis, type ChartAnalysisContextSource} from '../lib/chart-analysis';
@@ -174,7 +175,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
   const [historyDay, setHistoryDay] = useState('');
   const [fitHistory, setFitHistory] = useState(false);
   const chart = useRef<LiveChartActions>(null);
-  const saveWorkingCopy = useRef<() => Promise<void>>(async () => {});
+  const saveWorkingCopy = useRef<() => Promise<boolean>>(async () => false);
   const saveInProgress = useRef(false);
   const undo = useRef<Drawing[][]>([]);
   const redo = useRef<Drawing[][]>([]);
@@ -406,7 +407,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
   }, []);
 
   saveWorkingCopy.current = async () => {
-    if (saveInProgress.current || workspaceSymbol !== symbol) return;
+    if (saveInProgress.current || workspaceSymbol !== symbol) return false;
     saveInProgress.current = true;
     setSaveState('saving');
     saveCamera.current();
@@ -419,15 +420,17 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
           setSavedAt(Date.now());
           setSaveError('สำรองฉบับล่าสุดแล้ว แต่เลย์เอาต์เดิมอัปเดตไม่ได้: ' + (error instanceof Error ? error.message : 'ไม่ทราบสาเหตุ'));
           setSaveState('saved');
-          return;
+          return true;
         }
       }
       setSavedAt(Date.now());
       setSaveError('');
       setSaveState('saved');
+      return true;
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : 'ไม่ทราบสาเหตุ');
       setSaveState('error');
+      return false;
     } finally {
       saveInProgress.current = false;
     }
@@ -787,6 +790,9 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
     : 'บันทึกกราฟตอนนี้ · เก็บในเครื่องนี้');
   const layoutAction = sixCharts ? 'สลับเป็นกราฟเดียว' : 'เปิดกราฟ 6 ไทม์เฟรม';
   return <main className="live-workspace" data-focus={focusMode} data-replay-controls={replay.active||replay.picking}>
+    <AppUpdateNotice beforeReload={async () => {
+      if (!await saveWorkingCopy.current()) throw Error('บันทึกกราฟล่าสุดไม่สำเร็จ');
+    }}/>
     {focusMode && <button className="live-focus-exit" type="button" aria-label="ออกจากโหมดโฟกัส"
       onClick={() => setFocusMode(false)}><Minimize2 size={18}/></button>}
     <header className="live-header">

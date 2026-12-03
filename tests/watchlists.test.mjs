@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {createWatchlist, deleteWatchlist, loadWatchlists, renameWatchlist, toggleWatchlistSymbol, moveWatchlistSymbol} from '../src/lib/watchlists.ts';
+import {createWatchlist, deleteWatchlist, loadWatchlists, renameWatchlist, toggleWatchlistSymbol, moveWatchlistSymbol,
+  watchlistInitialTab} from '../src/lib/watchlists.ts';
 
 test('watchlists keep symbols independent and survive a save and reload', () => {
   let state = loadWatchlists(null);
@@ -21,7 +22,9 @@ test('watchlists keep symbols independent and survive a save and reload', () => 
 });
 
 test('reordering is limited to the selected list and persists across reloads', () => {
-  let state = createWatchlist(loadWatchlists(null), 'Forex', 'forex');
+  let state = toggleWatchlistSymbol(loadWatchlists(null), 'default', 'XAUUSD');
+  state = toggleWatchlistSymbol(state, 'default', 'BTCUSDT');
+  state = createWatchlist(state, 'Forex', 'forex');
   state = toggleWatchlistSymbol(state, 'forex', 'EURUSD');
   state = toggleWatchlistSymbol(state, 'forex', 'GBPJPY');
   state = toggleWatchlistSymbol(state, 'forex', 'AUDUSD');
@@ -40,4 +43,30 @@ test('invalid or duplicate list names and invalid symbols do not corrupt saved l
   assert.throws(() => toggleWatchlistSymbol(state, state.activeId, '../not-a-symbol'));
   const recovered = loadWatchlists('{broken');
   assert.ok(recovered.lists.length);
+});
+
+test('a new or empty profile opens markets and adding or removing the only favorite changes the next opening', () => {
+  const fresh = loadWatchlists(null);
+  assert.deepEqual(fresh.lists[0].symbols, []);
+  assert.equal(watchlistInitialTab(fresh), 'markets');
+  const added = toggleWatchlistSymbol(fresh, fresh.activeId, 'EURUSD');
+  const saved = loadWatchlists(JSON.stringify(added));
+  assert.equal(watchlistInitialTab(saved), 'lists');
+  assert.equal(watchlistInitialTab(createWatchlist(saved, 'ลิสต์ว่าง', 'empty')), 'lists');
+  const removed = toggleWatchlistSymbol(saved, saved.activeId, 'EURUSD');
+  assert.equal(watchlistInitialTab(loadWatchlists(JSON.stringify(removed))), 'markets');
+  assert.equal(watchlistInitialTab(deleteWatchlist(saved, saved.activeId)), 'markets');
+});
+
+test('the legacy automatic preset is kept but only explicit membership counts as a favorite', () => {
+  const legacy = loadWatchlists(JSON.stringify({activeId: 'default', lists: [
+    {id: 'default', name: 'รายการโปรด', symbols: ['XAUUSD', 'BTCUSDT']},
+    {id: 'custom', name: 'รายการแยก', symbols: []},
+  ]}));
+  assert.deepEqual(legacy.lists[0].symbols, ['XAUUSD', 'BTCUSDT']);
+  assert.equal(watchlistInitialTab(legacy), 'markets');
+  assert.equal(watchlistInitialTab(toggleWatchlistSymbol(legacy, 'custom', 'EURUSD')), 'lists');
+  const removed = toggleWatchlistSymbol(legacy, 'default', 'BTCUSDT');
+  const added = toggleWatchlistSymbol(removed, 'default', 'BTCUSDT');
+  assert.equal(watchlistInitialTab(loadWatchlists(JSON.stringify(added))), 'lists');
 });
