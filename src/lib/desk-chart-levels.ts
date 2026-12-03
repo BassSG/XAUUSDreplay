@@ -1,9 +1,10 @@
-import {analysisPeriodWindow, type ChartAnalysis, type DeskPlan} from './chart-analysis.ts';
+import {analysisPeriodWindow, closedCandleWindow, type ChartAnalysis, type DeskPlan} from './chart-analysis.ts';
 import {summarizeDeskSessions} from './chart-analysis-desk.ts';
 import {deriveDeskStructure, type DeskStructureLevel} from './desk-chart-structure.ts';
 
 const D1 = 86400;
 const M15 = 900;
+const H1 = 3600;
 
 const price = (value: number, digits = 2) => new Intl.NumberFormat('en-US', {
   minimumFractionDigits: digits, maximumFractionDigits: digits,
@@ -15,6 +16,51 @@ const sessionName = {asia: 'Asia', london: 'London', newyork: 'NY'} as const;
 function frame(chart: ChartAnalysis, seconds: number) {
   if (chart.timeframeSeconds === seconds) return chart.bars;
   return chart.contextFrames?.find(item => item.timeframeSeconds === seconds)?.bars;
+}
+
+export type DeskWatchLevel = {
+  side: 'upper' | 'lower';
+  price: number;
+  timeframeSeconds: typeof M15 | typeof H1;
+  closedAt: number;
+  sourceRef: string;
+};
+
+/** Pick one OHLC level per side of the latest settled structural close, before considering any plan. */
+export function chartDeskWatchLevels(chart: ChartAnalysis, asOf = chart.asOf): DeskWatchLevel[] {
+  const through = Math.min(chart.asOf, asOf);
+  const frames = ([M15, H1] as const).map(timeframeSeconds => {
+    const structure = chart.timeframeSeconds === timeframeSeconds ? chart.structureBars : undefined;
+    const candles = structure ?? frame(chart, timeframeSeconds) ?? [];
+    const cutoff = {timeframeSeconds, asOf: through, calendar: chart.calendar};
+    const closed = candles.map((bar, index) => ({bar, index}))
+      .filter(({bar}) => closedCandleWindow(cutoff, bar));
+    return {timeframeSeconds, closed, prefix: structure ? 'sb' : 'b'};
+  });
+  const reference = frames[0].closed.at(-1)?.bar.close ?? frames[1].closed.at(-1)?.bar.close;
+  if (reference === undefined) return [];
+
+  const precision = chart.pricePrecision ?? 2;
+  const displayedReference = Number(reference.toFixed(precision));
+  const chosen = new Map<DeskWatchLevel['side'], DeskWatchLevel>();
+  for (const {timeframeSeconds, closed, prefix} of frames) {
+    // Match the minimum chart context. A shortened Replay warm-up is not a range.
+    if (closed.length < 4) continue;
+    const candidates = deriveDeskStructure(closed.map(({bar}) => bar))
+      .sort((a, b) => Math.abs(a.price - reference) - Math.abs(b.price - reference) || b.time - a.time);
+    for (const candidate of candidates) {
+      const high = candidate.kind.endsWith('-high');
+      const side = high ? 'upper' : 'lower';
+      const displayedPrice = Number(candidate.price.toFixed(precision));
+      if (chosen.has(side) || (high ? displayedPrice <= displayedReference : displayedPrice >= displayedReference))
+        continue;
+      const source = closed[candidate.barIndex];
+      chosen.set(side, {side, price: candidate.price, timeframeSeconds,
+        closedAt: analysisPeriodWindow(source.bar.time, timeframeSeconds, chart.calendar ?? 'eightcap').close,
+        sourceRef: prefix + (source.index + 1) + (high ? '.high' : '.low')});
+    }
+  }
+  return (['upper', 'lower'] as const).flatMap(side => chosen.get(side) ?? []);
 }
 
 export type ChartDeskLevels = {

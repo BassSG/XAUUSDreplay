@@ -21,7 +21,7 @@ import {isTradingDesk} from '../lib/chart-analysis-desk';
 import {chartEvidence, type DeskChartEvidence} from '../lib/desk-chart-evidence';
 import {writeDeskAudit} from '../lib/desk-sources';
 import {registerAnalysisForecast, type DeskRecord} from '../lib/desk-register';
-import {chartDeskDecision} from '../lib/desk-chart-levels';
+import {chartDeskOutlook} from '../lib/desk-chart-outlook';
 import {ChartAnalysisRegister} from './chart-analysis-register';
 import {DeskAnalysisReport} from './chart-analysis-desk-panel';
 import './chart-analysis.css';
@@ -82,7 +82,8 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
   const [snapshot, setSnapshot] = useState<ChartAnalysis>();
   const [loading, setLoading] = useState(false);
   const [stage, setStage] = useState('');
-  const [answer, setAnswer] = useState<ChartAnalysisResult>();
+  const [report, setReport] = useState<{answer: ChartAnalysisResult; outlook?: ReturnType<typeof chartDeskOutlook>}>();
+  const answer = report?.answer;
   const [error, setError] = useState('');
   const [readiness, setReadiness] = useState<DeskChartEvidence>();
   const [register, setRegister] = useState<DeskRecord>();
@@ -162,7 +163,8 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
           blocked,
           notes: review.notes.length ? review.notes : parsed.data.notes,
           rules: blocked ? [] : parsed.data.rules};
-        setAnswer(verified);
+        const outlook = desk ? chartDeskOutlook(chart, verified) : undefined;
+        setReport({answer: verified, outlook});
         const marks = blocked ? [] : resolveChartAnalysisMarks(chart, verified.markerRefs);
         if (isTradingDesk(chart)) {
           const auditPlan = blocked ? undefined : verifiedPlan;
@@ -177,11 +179,11 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
         }
         const path = blocked ? [] : resolveAnalysisPath(chart, verified);
         const steps = analysisSteps(verified, marks, chart.pricePrecision ?? 2, path);
-        const executionWait = desk ? chartDeskDecision(chart, verifiedPlan, blocked).next : undefined;
-        onPublish({bias: verified.bias, asOf: chart.asOf, marks, steps, path,
+        onPublish({bias: outlook?.bias ?? verified.bias, asOf: chart.asOf, steps,
+          marks: desk ? [] : marks, path: desk ? [] : path, watchLevels: outlook?.watchLevels,
           lastBarTime: chart.bars.at(-1)?.time ?? chart.asOf,
           pricePrecision: chart.pricePrecision ?? 2,
-          executionWait,
+          executionWait: outlook?.when,
           openDetails: showReport});
         try {
           const evidence = await chartEvidence(chart);
@@ -217,7 +219,7 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
     showReport();
     onBegin();
     setSnapshot(chart);
-    setAnswer(undefined);
+    setReport(undefined);
     setError('');
     setRegister(undefined);
     setRegisterError('');
@@ -268,7 +270,8 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
         <h2>ปุ่มวิเศษ</h2>
         <form method="dialog"><button type="submit" className="icon-button" aria-label="ปิด"><X size={20}/></button></form>
       </header>
-      {desk && snapshot && answer && <DeskAnalysisReport chart={snapshot} answer={answer}/>}
+      {desk && snapshot && report?.outlook && <DeskAnalysisReport chart={snapshot} answer={report.answer}
+        outlook={report.outlook}/>}
       {registerError && <p className="negative" data-desk-register-error role="alert">{registerError}</p>}
       {loading && <p role="status">{stage || 'กำลังวิเคราะห์'}…</p>}
       {error && <p className="negative" role="alert">{error}</p>}
