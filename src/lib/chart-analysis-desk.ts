@@ -83,6 +83,7 @@ const evidence = z.object({
   source: z.string().trim().min(1).max(100),
   observedAt: time,
   summary: z.string().trim().min(1).max(600),
+  quality: z.enum(['verified', 'partial']).optional(),
 }).strict();
 
 export const deskEvidenceSchema = z.object({

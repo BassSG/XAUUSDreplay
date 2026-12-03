@@ -18,6 +18,11 @@ function timeframeName(seconds: number) {
   return Math.max(1, Math.round(seconds / 60)) + 'm';
 }
 
+async function promptHash(text: string) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
 export function analysisPrompt(chart: ChartAnalysis) {
   const label = chart.label ?? chart.symbol ?? 'สินทรัพย์';
   const name = chart.symbol ? label + ' (' + chart.symbol + ')' : label;
@@ -177,8 +182,10 @@ export async function analyzeChart(chart: ChartAnalysis, key: string, primary: P
   const selection = selectAnalysisRules(chart);
   const ruleBook = selection.rules.map(({id, title, source, page, text}) => ({id, title, source, page, text}));
   const ruleIds = ruleBook.map(rule => rule.id);
+  const systemPrompt = analysisPrompt(chart);
+  const systemPromptHash = await promptHash(systemPrompt);
   const messages = [
-    {role: 'system', content: analysisPrompt(chart)},
+    {role: 'system', content: systemPrompt},
     {role: 'user', content: JSON.stringify({...chartForModel, ruleBook, observation: selection.evidence,
       conflicts: selection.conflicts, missing: selection.missing})},
   ];
@@ -265,7 +272,7 @@ export async function analyzeChart(chart: ChartAnalysis, key: string, primary: P
         rules: ruleBook.filter(rule => usedRules.includes(rule.id)).map(({id, title, source, page}) => ({id, title, source, page})),
         ...(review.blocked ? {blocked: review.blocked} : {}),
         ...(review.notes.length ? {notes: review.notes} : {}),
-        provider};
+        provider, modelId: model, promptHash: systemPromptHash};
     } catch (error) {
       if (failure === 'none') {
         if (timeoutFired) failure = headersAt === null ? 'headers-timeout' : 'body-timeout';

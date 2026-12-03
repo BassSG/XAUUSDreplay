@@ -50,6 +50,16 @@ export function analysisPeriodWindow(time: number, seconds: number, calendar: Ca
 
 export type ChartAnalysisContextSource = {timeframeSeconds: number; bars: readonly z.infer<typeof barSchema>[]};
 
+export const costModelSchema = z.object({
+  spread: price.nonnegative(),
+  commissionPerLot: price.nonnegative(),
+  slippage: price.nonnegative(),
+  contractSize: price.positive(),
+  source: z.string().trim().min(1).max(120),
+  observedAt: time,
+}).strict();
+export type CostModel = z.infer<typeof costModelSchema>;
+
 export const chartAnalysisSchema = z.object({
   mode: z.enum(['live', 'replay']),
   source: z.string().trim().min(1).max(40).optional(),
@@ -72,6 +82,7 @@ export const chartAnalysisSchema = z.object({
   }).optional(),
   bars: z.array(barSchema).min(1).max(24),
   indicators: z.array(indicatorSchema).max(2),
+  costs: costModelSchema.optional(),
   history: analysisHistorySchema.optional(),
   deskEvidence: deskEvidenceSchema.optional(),
   deskSessionRanges: deskSessionRangesSchema.optional(),
@@ -97,6 +108,7 @@ export const chartAnalysisSchema = z.object({
     historyMatches(chart.history, chart.bars, chart.timeframeSeconds, chart.asOf, chart.calendar ?? 'eightcap')) &&
     (chart.deskEvidence === undefined || (isTradingDesk(chart) &&
       Object.values(chart.deskEvidence).every(item => item.observedAt <= chart.asOf))) &&
+    (chart.costs === undefined || chart.costs.observedAt <= chart.asOf) &&
     (chart.deskSessionRanges === undefined || (isTradingDesk(chart) && chart.deskSessionRanges.every((range, i, all) =>
       range.lastTime < chart.asOf && (i === 0 || all[i - 1].lastTime < range.firstTime)))))
   .refine(chart => chart.contextFrames?.every((frame, i, frames) =>
@@ -271,6 +283,8 @@ export type AnalysisPlan = z.infer<typeof analysisPlanSchema>;
 
 export const chartAnalysisResultSchema = analysisPlanSchema.extend({
   provider: z.enum(['go', 'free']),
+  modelId: z.string().trim().min(1).max(80).optional().catch(undefined),
+  promptHash: z.string().regex(/^[a-f0-9]{64}$/).optional().catch(undefined),
   rules: z.array(z.object({id: z.string(), title: z.string(), source: z.string(), page: z.string()})).max(8).optional(),
   // Filled by the verifier, never by the model: why the pass branch was
   // stopped and which contradictory marks were removed.
@@ -645,6 +659,7 @@ export function captureChartAnalysis(
   context: Pick<ChartAnalysis, 'mode' | 'source' | 'symbol' | 'label' | 'market' | 'currency' | 'pricePrecision' | 'timeframeSeconds' | 'asOf'> & {
     calendar?: CandleCalendar;
     livePrice?: ChartAnalysis['livePrice'];
+    costs?: ChartAnalysis['costs'];
     // For Live aggregation the newest settled minute proves how far the source
     // actually reaches. A clock that passed the bar close is not enough when
     // the minute stream is delayed or has a gap.
@@ -678,7 +693,14 @@ export function captureChartAnalysis(
       indicators.push({name, drawings, rows});
     }
   }
-  const result = chartAnalysisSchema.safeParse({...context, calendar,
+  const measuredSpread = last.spread !== undefined && Number.isFinite(last.spread) && last.spread >= 0
+    ? Math.round(last.spread) / 100 : undefined;
+  const costs = context.costs ?? (isTradingDesk(context) && measuredSpread !== undefined && measuredSpread <= 5
+    ? {spread: measuredSpread, commissionPerLot: 0, slippage: 0, contractSize: 100,
+      source: 'Spread จากแท่ง Eightcap ปิดล่าสุด · commission 0 / slippage 0 ตามค่าตั้งต้นแอป',
+      observedAt: context.asOf}
+    : undefined);
+  const result = chartAnalysisSchema.safeParse({...context, calendar, costs,
     lastClosedTime: last.time, lastClosedAt: candleWindow(last.time, context.timeframeSeconds, calendar).close,
     bars: candles, history: isTradingDesk(context) ? summarizeAnalysisHistory(closed) : undefined, indicators,
     deskSessionRanges: isTradingDesk(context) && context.timeframeSeconds <= analysisPeriods['15m']
