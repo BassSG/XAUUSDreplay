@@ -1,4 +1,6 @@
 import {analyzeChart} from './chart-analysis.ts';
+import {handleDeskCalendarRequest} from './desk-calendar.ts';
+import {MAX_CHART_ANALYSIS_BODY_BYTES} from './chart-analysis-limits.ts';
 import {chartAnalysisSchema} from '../src/lib/chart-analysis.ts';
 
 type Env = {
@@ -8,7 +10,6 @@ type Env = {
 };
 
 const webOrigin = 'https://basssg.github.io';
-const maxBody = 64000;
 
 async function readBounded(body: ReadableStream<Uint8Array> | null) {
   if (!body) return '';
@@ -19,7 +20,7 @@ async function readBounded(body: ReadableStream<Uint8Array> | null) {
     const {value, done} = await reader.read();
     if (done) return raw + decoder.decode();
     size += value.byteLength;
-    if (size > maxBody) {
+    if (size > MAX_CHART_ANALYSIS_BODY_BYTES) {
       await reader.cancel();
       return null;
     }
@@ -28,6 +29,11 @@ async function readBounded(body: ReadableStream<Uint8Array> | null) {
 }
 
 export async function handleChartAnalysis(request: Request, env: Env, send: typeof fetch = (input, init) => globalThis.fetch(input, init)) {
+  if (new URL(request.url).pathname === '/api/desk-calendar') {
+    const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
+    return handleDeskCalendarRequest(request, {origin: webOrigin, rateKey: ip + ':desk-calendar',
+      rateLimit: async key => (await env.ANALYSIS_LIMIT.limit({key})).success, send});
+  }
   const headers = {
     'Access-Control-Allow-Origin': webOrigin, 'Access-Control-Allow-Headers': 'Authorization, Content-Type',
     'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Cache-Control': 'no-store', Vary: 'Origin',

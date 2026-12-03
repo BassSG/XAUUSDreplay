@@ -831,13 +831,16 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
               ...sourceBars.filter(bar => candleWindow(bar.time, periods[period], calendar).close <= firstRevealed),
               ...replayAnalysisBars(revealed, periods[replay.base ?? period], periods[period], asOf, calendar),
             ] : sourceBars;
-            const livePrice = !replaying && !market.archive && quote && Number.isFinite(quote.bid)
+            const livePrice = !replaying && !market.archive && quote && quote.time <= asOf && Number.isFinite(quote.bid)
               ? {value: quote.bid, time: quote.time, kind: 'bid' as const, status: quote.status} : undefined;
+            const bidAsk = !replaying && !market.archive && quote && quote.time <= asOf &&
+              Number.isFinite(quote.bid) && Number.isFinite(quote.ask)
+              ? {bid: quote.bid, ask: quote.ask, time: quote.time, status: quote.status, source: 'Eightcap quote'} : undefined;
             return captureChartAnalysis({mode: replaying ? 'replay' : 'live',
               source: instrument.source, symbol, label: instrument.label,
               market: symbol === 'XAUUSD' ? 'metal' : forex ? 'forex' : 'crypto',
               currency: instrument.currency, pricePrecision: instrument.pricePrecision,
-              timeframeSeconds: periods[period], asOf, calendar, livePrice, settledThrough}, settledBars, jobs, {
+              timeframeSeconds: periods[period], asOf, calendar, livePrice, bidAsk, settledThrough}, settledBars, jobs, {
               drawings: pine.completed.drawings, tables: pine.completed.tables,
               studies: pine.completed.studies, current: pine.completed.key === pine.requestedKey,
             });

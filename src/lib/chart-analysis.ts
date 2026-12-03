@@ -4,7 +4,7 @@ import {brokerTimeToUtc, utcToBrokerTime, type Bar, type CandleCalendar, type In
 import {candleWindow, periods} from './live-market.ts';
 import type {StudyStatus} from './pine-fallback';
 import {analysisHistorySchema, deskEvidenceSchema, deskSectionTextSchema, deskSessionRangesSchema, isTradingDesk,
-  deskExecutionSections, summarizeAnalysisHistory, summarizeDeskSessions} from './chart-analysis-desk.ts';
+  deskExecutionSections, deskStatusSchema, summarizeAnalysisHistory, summarizeDeskSessions} from './chart-analysis-desk.ts';
 
 /** The browser waits longer than the server budget so the Worker's own timeout
  * reaches the client as a readable error instead of a browser network abort. */
@@ -55,10 +55,18 @@ export const costModelSchema = z.object({
   commissionPerLot: price.nonnegative(),
   slippage: price.nonnegative(),
   contractSize: price.positive(),
+  basis: z.enum(['broker', 'simulation']).optional(),
   source: z.string().trim().min(1).max(120),
   observedAt: time,
 }).strict();
 export type CostModel = z.infer<typeof costModelSchema>;
+
+export const bidAskSchema = z.object({
+  bid: price.positive(), ask: price.positive(), time,
+  status: z.enum(['live', 'stale', 'closed']).optional(),
+  source: z.string().trim().min(1).max(80).optional(),
+}).refine(quote => quote.ask >= quote.bid);
+export type BidAsk = z.infer<typeof bidAskSchema>;
 
 export const chartAnalysisSchema = z.object({
   mode: z.enum(['live', 'replay']),
@@ -80,11 +88,13 @@ export const chartAnalysisSchema = z.object({
     value: price, time, kind: z.enum(['bid', 'last']),
     status: z.enum(['live', 'stale', 'closed']),
   }).optional(),
+  bidAsk: bidAskSchema.optional(),
   bars: z.array(barSchema).min(1).max(24),
   indicators: z.array(indicatorSchema).max(2),
   costs: costModelSchema.optional(),
   history: analysisHistorySchema.optional(),
   deskEvidence: deskEvidenceSchema.optional(),
+  deskStatus: deskStatusSchema.optional(),
   deskSessionRanges: deskSessionRangesSchema.optional(),
   contextFrames: z.array(z.object({
     timeframeSeconds: z.number().int(),
@@ -108,7 +118,11 @@ export const chartAnalysisSchema = z.object({
     historyMatches(chart.history, chart.bars, chart.timeframeSeconds, chart.asOf, chart.calendar ?? 'eightcap')) &&
     (chart.deskEvidence === undefined || (isTradingDesk(chart) &&
       Object.values(chart.deskEvidence).every(item => item.observedAt <= chart.asOf))) &&
+    (chart.deskStatus === undefined || (isTradingDesk(chart) &&
+      chart.deskStatus.every(item => item.observedAt === undefined || item.observedAt <= chart.asOf))) &&
     (chart.costs === undefined || chart.costs.observedAt <= chart.asOf) &&
+    (chart.bidAsk === undefined || chart.bidAsk.time <= chart.asOf) &&
+    (chart.livePrice === undefined || chart.livePrice.time <= chart.asOf) &&
     (chart.deskSessionRanges === undefined || (isTradingDesk(chart) && chart.deskSessionRanges.every((range, i, all) =>
       range.lastTime < chart.asOf && (i === 0 || all[i - 1].lastTime < range.firstTime)))))
   .refine(chart => chart.contextFrames?.every((frame, i, frames) =>
@@ -281,11 +295,23 @@ export const analysisPlanSchema = z.object({
 });
 export type AnalysisPlan = z.infer<typeof analysisPlanSchema>;
 
+export const deskPlanSchema = z.object({
+  direction: z.enum(['long', 'short']),
+  entry: z.number().finite(), stop: z.number().finite(), target: z.number().finite(),
+  grossR: z.number().finite(),
+  netR: z.number().finite().optional(), cost: z.number().finite().optional(),
+  netQuality: z.enum(['verified', 'simulated', 'missing']),
+  pass: z.boolean(), notes: z.array(z.string().trim().min(1).max(160)).max(3),
+}).strict();
+export type DeskPlan = z.infer<typeof deskPlanSchema>;
+
 export const chartAnalysisResultSchema = analysisPlanSchema.extend({
   provider: z.enum(['go', 'free']),
   modelId: z.string().trim().min(1).max(80).optional().catch(undefined),
   promptHash: z.string().regex(/^[a-f0-9]{64}$/).optional().catch(undefined),
   rules: z.array(z.object({id: z.string(), title: z.string(), source: z.string(), page: z.string()})).max(8).optional(),
+  // Derived from verified chart refs and captured quote/cost evidence.
+  deskPlan: deskPlanSchema.optional().catch(undefined),
   // Filled by the verifier, never by the model: why the pass branch was
   // stopped and which contradictory marks were removed.
   blocked: z.string().trim().min(1).max(160).optional().catch(undefined),
@@ -504,6 +530,56 @@ export function resolveAnalysisPath(
   return target.length ? target : resolveConditionalPath(chart, plan);
 }
 
+// Calculate gross RR from verified chart references even when broker costs
+// are missing. Net RR may be shown as simulated, but it can pass only when a
+// fresh broker cost model and measured live Bid/Ask are both present.
+export function deskTradePlan(
+  chart: ChartAnalysis,
+  plan: Pick<ChartAnalysisResult, 'scenario' | 'bias' | 'direction' | 'triggerSide' | 'onConfirm' | 'insufficient' | 'markerRefs' | 'blocked'>,
+): DeskPlan | undefined {
+  if (!isTradingDesk(chart) || plan.blocked) return undefined;
+  const path = resolveAnalysisPath(chart, plan);
+  const targetIndex = path.findIndex(point => point.kind === 'target');
+  if (targetIndex < 0) return undefined;
+  const targetPoint = path[targetIndex];
+  const entryPoint = path.slice(0, targetIndex).filter(point => point.kind === 'retest').at(-1)
+    ?? path.slice(0, targetIndex).find(point => point.kind === 'confirm')
+    ?? path.slice(0, targetIndex).find(point => point.kind === 'zone');
+  const invalidation = verifyChartAnalysisRefs(chart, plan.markerRefs ?? {})
+    .find(item => item.mark.kind === 'invalidation')?.mark;
+  if (!entryPoint || !invalidation) return undefined;
+  const entry = entryPoint.price;
+  const stop = invalidation.low;
+  const target = targetPoint.price;
+  const direction = plan.direction ?? (plan.bias === 'long' ? 'long' : plan.bias === 'short' ? 'short'
+    : target > entry ? 'long' : target < entry ? 'short' : undefined);
+  if (!direction || (direction === 'long' ? !(stop < entry && entry < target) : !(stop > entry && entry > target))) return undefined;
+  const risk = Math.abs(entry - stop);
+  const reward = Math.abs(target - entry);
+  if (!(risk > 0) || !(reward > 0)) return undefined;
+  const grossR = reward / risk;
+  const costs = chart.costs;
+  const quote = chart.bidAsk;
+  const hasMeasuredQuote = Boolean(quote && quote.time <= chart.asOf && chart.asOf - quote.time <= 2 * 60 * 60 &&
+    quote.ask >= quote.bid && quote.status === 'live');
+  const freshCosts = Boolean(costs && costs.observedAt <= chart.asOf && chart.asOf - costs.observedAt <= 2 * 60 * 60);
+  const spread = costs?.basis === 'broker' && hasMeasuredQuote && quote ? quote.ask - quote.bid : costs?.spread;
+  const cost = costs && spread !== undefined
+    ? spread + 2 * costs.slippage + 2 * costs.commissionPerLot / costs.contractSize : undefined;
+  if (cost !== undefined && (!Number.isFinite(cost) || cost < 0)) return undefined;
+  const netR = cost === undefined ? undefined : (reward - cost) / (risk + cost);
+  const netQuality = !costs ? 'missing' : costs.basis === 'broker' && freshCosts && hasMeasuredQuote ? 'verified' : 'simulated';
+  const notes = ['Entry ' + (entryPoint.kind === 'retest' ? 'retest' : entryPoint.kind === 'zone' ? 'โซน' : 'confirm') + ' · TP1 เดียว'];
+  if (cost !== undefined) notes.push((netQuality === 'verified'
+    ? 'Net RR คำนวณจาก spread Bid/Ask จริงและต้นทุน broker ที่ timestamp สด'
+    : 'Net RR เป็นค่าจำลอง/ยังยืนยันต้นทุนจริงไม่ได้') + ' · ' + cost.toFixed(2) + ' USD/oz');
+  else notes.push('ไม่มี Bid/Ask และต้นทุนจริงครบ จึงแสดงเฉพาะ Gross RR');
+  if (cost !== undefined && cost >= reward) notes.push('ต้นทุนกินเป้าทั้งหมด');
+  return {direction, entry, stop, target, grossR, ...(netR !== undefined ? {netR} : {}),
+    ...(cost !== undefined ? {cost} : {}), netQuality,
+    pass: netQuality === 'verified' && netR !== undefined && netR >= 1.1 - 1e-9, notes};
+}
+
 const planPricePattern = /(?<![\d.,])(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?![\d])/g;
 const planPriceToken = (text: string) => [...text.matchAll(planPricePattern)]
   .map(match => Number(match[1].replaceAll(',', ''))).filter(Number.isFinite);
@@ -525,7 +601,7 @@ function planSides(text: string) {
   return sides;
 }
 
-export type AnalysisPlanReview = {plan: AnalysisPlan; blocked?: string; notes: string[]};
+export type AnalysisPlanReview = {plan: AnalysisPlan; blocked?: string; notes: string[]; deskPlan?: DeskPlan};
 
 export function deskExecutionBlock(chart: ChartAnalysis) {
   if (!isTradingDesk(chart) || !chart.history) return undefined;
@@ -537,9 +613,16 @@ export function deskExecutionBlock(chart: ChartAnalysis) {
     const close = last && candleClose(last.time, seconds, chart.calendar ?? 'eightcap');
     if (close === undefined || chart.asOf - close >= seconds) missing.push(name);
   }
-  if (!chart.deskEvidence?.dxy) missing.push('DXY');
-  if (!chart.deskEvidence?.macro) missing.push('ข่าว');
-  if (!chart.deskEvidence?.risk) missing.push('ต้นทุนและความเสี่ยง');
+  if (!chart.deskEvidence?.dxy || chart.deskEvidence.dxy.quality === 'partial') missing.push('DXY');
+  if (!chart.deskEvidence?.macro || chart.deskEvidence.macro.quality === 'partial') missing.push('ข่าว');
+  const costs = chart.costs;
+  const quote = chart.bidAsk;
+  const freshCosts = Boolean(costs && costs.basis === 'broker' && costs.observedAt <= chart.asOf &&
+    chart.asOf - costs.observedAt <= 2 * 60 * 60);
+  const freshQuote = Boolean(quote && quote.status === 'live' && quote.time <= chart.asOf &&
+    chart.asOf - quote.time <= 2 * 60 * 60 && quote.ask >= quote.bid);
+  if (!freshCosts || !freshQuote || !chart.deskEvidence?.risk || chart.deskEvidence.risk.quality !== 'verified')
+    missing.push('ต้นทุนจริง/ Bid-Ask');
   return missing.length ? 'รอหลักฐานที่ใช้ยืนยันได้ · ' + missing.join(' / ') : undefined;
 }
 
@@ -597,9 +680,18 @@ export function reviewAnalysisPlan(chart: ChartAnalysis, input: AnalysisPlan): A
     notes.push('ตัดจุดยกเลิกที่ราคาในข้อความไม่ตรงกับเส้น');
   }
 
+  const actionable = plan.bias !== 'wait' || Boolean(plan.direction || plan.triggerSide || plan.onConfirm || plan.scenario);
+  const deskPlan = isTradingDesk(chart) && chart.history
+    ? deskTradePlan(chart, {...plan, blocked}) : undefined;
   const missingDeskEvidence = deskExecutionBlock(chart);
   if (missingDeskEvidence && (plan.bias !== 'wait' || plan.direction || plan.triggerSide || plan.onConfirm || plan.scenario)) {
     block(missingDeskEvidence);
+  }
+  if (actionable && isTradingDesk(chart) && chart.history) {
+    if (!deskPlan) block('ยังไม่มี Entry / SL / TP1 ที่คำนวณ RR ได้');
+    else if (deskPlan.netQuality !== 'verified' || deskPlan.netR === undefined)
+      block('ยังยืนยัน Net RR ไม่ได้ เพราะไม่มี Bid/Ask และต้นทุนจริงครบ');
+    else if (!deskPlan.pass) block('Net RR ' + deskPlan.netR.toFixed(2) + ' ต่ำกว่า 1.10 หลังต้นทุน');
   }
   if ((missingDeskEvidence || blocked) && isTradingDesk(chart) && chart.history && plan.deskSections) {
     plan.deskSections = Object.fromEntries(Object.entries(plan.deskSections)
@@ -633,7 +725,7 @@ export function reviewAnalysisPlan(chart: ChartAnalysis, input: AnalysisPlan): A
     plan.scenario = undefined;
     notes.push('ตัดเส้นทางที่ระดับหรือลำดับไม่ตรงกับหลักฐาน');
   }
-  return {plan, blocked, notes};
+  return {plan, blocked, notes, deskPlan};
 }
 
 const analysisNames: Readonly<Record<string, 'All Indy' | 'EBW Fibo'>> = {
@@ -659,6 +751,7 @@ export function captureChartAnalysis(
   context: Pick<ChartAnalysis, 'mode' | 'source' | 'symbol' | 'label' | 'market' | 'currency' | 'pricePrecision' | 'timeframeSeconds' | 'asOf'> & {
     calendar?: CandleCalendar;
     livePrice?: ChartAnalysis['livePrice'];
+    bidAsk?: ChartAnalysis['bidAsk'];
     costs?: ChartAnalysis['costs'];
     // For Live aggregation the newest settled minute proves how far the source
     // actually reaches. A clock that passed the bar close is not enough when
@@ -693,14 +786,12 @@ export function captureChartAnalysis(
       indicators.push({name, drawings, rows});
     }
   }
-  const measuredSpread = last.spread !== undefined && Number.isFinite(last.spread) && last.spread >= 0
-    ? Math.round(last.spread) / 100 : undefined;
-  const costs = context.costs ?? (isTradingDesk(context) && measuredSpread !== undefined && measuredSpread <= 5
-    ? {spread: measuredSpread, commissionPerLot: 0, slippage: 0, contractSize: 100,
-      source: 'Spread จากแท่ง Eightcap ปิดล่าสุด · commission 0 / slippage 0 ตามค่าตั้งต้นแอป',
-      observedAt: context.asOf}
-    : undefined);
-  const result = chartAnalysisSchema.safeParse({...context, calendar, costs,
+  // Candle spread is historical market data, not a complete live broker cost model.
+  // Do not invent commission/slippage defaults or let a future quote enter Replay.
+  const costs = context.costs && context.costs.observedAt <= context.asOf ? context.costs : undefined;
+  const bidAsk = context.bidAsk && context.bidAsk.time <= context.asOf ? context.bidAsk : undefined;
+  const livePrice = context.livePrice && context.livePrice.time <= context.asOf ? context.livePrice : undefined;
+  const result = chartAnalysisSchema.safeParse({...context, calendar, costs, bidAsk, livePrice,
     lastClosedTime: last.time, lastClosedAt: candleWindow(last.time, context.timeframeSeconds, calendar).close,
     bars: candles, history: isTradingDesk(context) ? summarizeAnalysisHistory(closed) : undefined, indicators,
     deskSessionRanges: isTradingDesk(context) && context.timeframeSeconds <= analysisPeriods['15m']

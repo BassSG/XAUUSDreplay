@@ -84,6 +84,7 @@ const evidence = z.object({
   observedAt: time,
   summary: z.string().trim().min(1).max(600),
   quality: z.enum(['verified', 'partial']).optional(),
+  links: z.array(z.object({label: z.string().trim().min(1).max(60), url: z.string().url().max(300)}).strict()).max(8).optional(),
 }).strict();
 
 export const deskEvidenceSchema = z.object({
@@ -92,6 +93,18 @@ export const deskEvidenceSchema = z.object({
   risk: evidence.optional(), audit: evidence.optional(),
 }).strict();
 export type DeskEvidence = z.infer<typeof deskEvidenceSchema>;
+
+export const deskSourceStates = ['verified', 'partial', 'stale', 'missing', 'blocked'] as const;
+export type DeskSourceState = typeof deskSourceStates[number];
+export const deskSourceStatusSchema = z.object({
+  key: z.enum(['sessions', 'dxy', 'spdr', 'macro', 'dailySr', 'amm', 'carryOver', 'risk', 'audit']),
+  state: z.enum(deskSourceStates),
+  source: z.string().trim().min(1).max(100).optional(),
+  observedAt: time.optional(),
+  detail: z.string().trim().min(1).max(320),
+}).strict();
+export type DeskSourceStatus = z.infer<typeof deskSourceStatusSchema>;
+export const deskStatusSchema = z.array(deskSourceStatusSchema).max(9);
 
 const evidenceKey = 'xau-magic-desk-evidence';
 
@@ -143,7 +156,8 @@ export function deskSectionMissing(
     '10': ['dailySr', 'amm'], '11': ['carryOver'], '14': ['risk'], '17': ['audit'],
     '18': ['dxy', 'macro', 'risk'],
   };
-  const missing = (needed[section] ?? []).filter(key => !evidence[key]).map(key => deskSourceLabels[key] as string);
+  const missing = (needed[section] ?? []).filter(key => !evidence[key] || evidence[key]?.quality === 'partial')
+    .map(key => deskSourceLabels[key] as string);
   if (section === '02' && !hasSessions && !evidence.sessions) missing.push('ช่วงราคาแยกเซสชัน');
   if (section === '03' && ![604800, 86400, 14400].some(seconds => frameSeconds.has(seconds))) missing.push('กรอบใหญ่');
   if (section === '05') missing.push(...['All Indy', 'EBW Fibo'].filter(name => !indicators.has(name)));
