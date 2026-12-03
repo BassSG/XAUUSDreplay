@@ -175,10 +175,9 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
         } catch {
           if (!controller.signal.aborted) {
             const message = 'บันทึก Register ในเครื่องไม่ได้';
+            // Register errors are separate from analysis errors. Both the dialog
+            // and chart trigger read this state, so the report stays available.
             setRegisterError(message);
-            // Do not hide a failed audit write in a closed dialog. The plan
-            // stays visible, but the failure is surfaced at the chart.
-            setError(message);
           }
         }
         // The one-click action opens the report and its Register controls.
@@ -228,6 +227,7 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
       {snapshot && <p className="muted">{snapshot.label ?? snapshot.symbol ?? 'สินทรัพย์'} · {snapshot.mode === 'live' ? 'Live' : 'Replay'} · TF&nbsp;
         {timeframeLabel(snapshot.timeframeSeconds)}
         {' · '}วิเคราะห์ {formatDate.format(snapshot.asOf * 1000)} น.</p>}
+      {registerError && <p className="negative" data-desk-register-error role="alert">{registerError}</p>}
       {desk && snapshot && answer && <>
         <p className="chart-analysis-model">{answer.provider === 'free' ? 'DeepSeek V4.1 Flash Free' : 'DeepSeek V4.1 Flash · Go'}</p>
         <DeskAnalysisReport chart={snapshot} answer={answer}/>
@@ -287,7 +287,6 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
         <ChartAnalysisRegister currentRecord={register} onCurrentRecordChange={setRegister}
           onSaveFailure={message => setRegisterError(message)}/>
       </details>}
-      {registerError && <p className="negative" data-desk-register-error role="alert">{registerError}</p>}
     </dialog>
   </>;
 }
