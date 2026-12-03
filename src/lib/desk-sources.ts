@@ -383,7 +383,7 @@ export async function collectDeskExternal(chart: ChartAnalysis, options: DeskSou
           : 'มี holdings แต่ยังไม่มี timestamp เผยแพร่ที่ตรวจได้ของทุกแถวสำหรับ flow',
       'SPDR Gold Shares official', publishedAt ?? asOf);
     } else if (chart.mode === 'live' && current && current.date <= asOf) {
-      const previous = archive?.findLast(row => row.date < current.date);
+      const previous = archive?.filter(row => row.date < current.date).at(-1);
       const change = previous ? current.tonnes - previous.tonnes : undefined;
       const detail = 'ยอดถือทองที่แหล่งทางการแสดงตอนดึงข้อมูล ' + priceText(current.tonnes, 2) +
         ' ตัน (' + dateText.format(current.date * 1000) + ')' +
