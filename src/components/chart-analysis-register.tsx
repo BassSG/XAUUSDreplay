@@ -26,9 +26,9 @@ const decisionName: Record<DeskDecisionValue, string> = {
 const reasonOptions = [
   ['NT01', 'อคติ HTF ขัดกัน'], ['NT02', 'ตลาดอยู่ในช่วงสะสม'],
   ['NT03', 'M15 ยังไม่ยืนยัน'], ['NT04', 'M5 ยังไม่ยืนยัน'],
-  ['NT05', 'RR ไม่พอ'], ['NT06', 'DXY ขัดแย้ง'],
+  ['NT05', 'RR ไม่พอ'],
   ['NT07', 'ATR ต่ำ'], ['NT08', 'RVOL ต่ำ'],
-  ['NT09', 'ข่าวเสี่ยงสูง'], ['NT10', 'ไล่ราคา'],
+  ['NT10', 'ไล่ราคา'],
   ['NT11', 'ระยะถึง TP1 ไม่พอ'], ['NT12', 'ถึง daily risk limit'],
   ['NT13', 'ข้อมูล stale/missing'], ['NT14', 'Scenario invalidated'],
   ['NT15', 'Session ปิด'], ['NT16', 'ผู้เทรดไม่พร้อม'],

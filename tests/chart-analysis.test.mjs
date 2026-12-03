@@ -1299,7 +1299,12 @@ test('whole-set Worker keeps the wider report but removes execution when evidenc
     const input = JSON.parse(JSON.parse(options.body).messages[1].content);
     assert.equal(input.history.barCount, 1);
     assert.ok(input.missingContextTimeframes.includes('5m'));
-    assert.ok(input.missingDeskSources.includes('dxy'));
+    assert.equal(input.deskEvidence, undefined);
+    assert.equal(input.deskStatus, undefined);
+    assert.equal(input.deskSectionNames['03'], 'มุมมองหลายกรอบเวลา');
+    assert.equal(input.deskSectionNames['06'], undefined);
+    assert.equal(input.deskSectionNames['07'], undefined);
+    assert.equal(input.deskSectionNames['10'], 'Daily SR จากแท่ง D1');
     return Response.json({choices: [{message: {content: JSON.stringify({
       bias: 'long', direction: 'long', strategicBias: 'short', tacticalBias: 'long',
       reason: 'ฟื้นตัว', overview: 'กรอบใหญ่ยังอ่อน', watch: 'รอ', confirmation: 'ปิดเหนือ 3520',
@@ -1311,7 +1316,7 @@ test('whole-set Worker keeps the wider report but removes execution when evidenc
   const result = await response.json();
   assert.equal(response.status, 200);
   assert.equal(result.bias, 'wait');
-  assert.match(result.blocked, /M5/);
+  assert.match(result.blocked, /Entry/);
   assert.equal(result.strategicBias, 'short');
   assert.equal(result.tacticalBias, 'long');
   assert.deepEqual(result.markerRefs, {});

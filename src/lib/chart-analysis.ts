@@ -603,6 +603,8 @@ function planSides(text: string) {
 
 export type AnalysisPlanReview = {plan: AnalysisPlan; blocked?: string; notes: string[]; deskPlan?: DeskPlan};
 
+// Chart-only Entry QC: the two closed frames needed for setup and trigger.
+// Supplementary sources are deliberately not part of this path.
 export function deskExecutionBlock(chart: ChartAnalysis) {
   if (!isTradingDesk(chart) || !chart.history) return undefined;
   const missing: string[] = [];
@@ -613,17 +615,7 @@ export function deskExecutionBlock(chart: ChartAnalysis) {
     const close = last && candleClose(last.time, seconds, chart.calendar ?? 'eightcap');
     if (close === undefined || chart.asOf - close >= seconds) missing.push(name);
   }
-  if (!chart.deskEvidence?.dxy || chart.deskEvidence.dxy.quality === 'partial') missing.push('DXY');
-  if (!chart.deskEvidence?.macro || chart.deskEvidence.macro.quality === 'partial') missing.push('ข่าว');
-  const costs = chart.costs;
-  const quote = chart.bidAsk;
-  const freshCosts = Boolean(costs && costs.basis === 'broker' && costs.observedAt <= chart.asOf &&
-    chart.asOf - costs.observedAt <= 2 * 60 * 60);
-  const freshQuote = Boolean(quote && quote.status === 'live' && quote.time <= chart.asOf &&
-    chart.asOf - quote.time <= 2 * 60 * 60 && quote.ask >= quote.bid);
-  if (!freshCosts || !freshQuote || !chart.deskEvidence?.risk || chart.deskEvidence.risk.quality !== 'verified')
-    missing.push('ต้นทุนจริง/ Bid-Ask');
-  return missing.length ? 'รอหลักฐานที่ใช้ยืนยันได้ · ' + missing.join(' / ') : undefined;
+  return missing.length ? 'รอแท่งปิด ' + missing.join(' / ') + ' ก่อนยืนยัน Entry' : undefined;
 }
 
 // The model returns free text plus a few structured refs. Before either the
@@ -683,17 +675,16 @@ export function reviewAnalysisPlan(chart: ChartAnalysis, input: AnalysisPlan): A
   const actionable = plan.bias !== 'wait' || Boolean(plan.direction || plan.triggerSide || plan.onConfirm || plan.scenario);
   const deskPlan = isTradingDesk(chart) && chart.history
     ? deskTradePlan(chart, {...plan, blocked}) : undefined;
-  const missingDeskEvidence = deskExecutionBlock(chart);
-  if (missingDeskEvidence && (plan.bias !== 'wait' || plan.direction || plan.triggerSide || plan.onConfirm || plan.scenario)) {
-    block(missingDeskEvidence);
-  }
+  // A closed M15/M5 is an Execution condition, not a reason to erase the
+  // structural chart plan. Keep the plan and let the report show WAIT.
   if (actionable && isTradingDesk(chart) && chart.history) {
     if (!deskPlan) block('ยังไม่มี Entry / SL / TP1 ที่คำนวณ RR ได้');
-    else if (deskPlan.netQuality !== 'verified' || deskPlan.netR === undefined)
-      block('ยังยืนยัน Net RR ไม่ได้ เพราะไม่มี Bid/Ask และต้นทุนจริงครบ');
-    else if (!deskPlan.pass) block('Net RR ' + deskPlan.netR.toFixed(2) + ' ต่ำกว่า 1.10 หลังต้นทุน');
+    // Missing/simulated costs keep Execution at WAIT in the report, but do not
+    // erase a structural chart plan. A verified RR below 1.10 still blocks.
+    else if (deskPlan.netQuality === 'verified' && !deskPlan.pass)
+      block('Net RR ' + deskPlan.netR!.toFixed(2) + ' ต่ำกว่า 1.10 หลังต้นทุน');
   }
-  if ((missingDeskEvidence || blocked) && isTradingDesk(chart) && chart.history && plan.deskSections) {
+  if (blocked && isTradingDesk(chart) && chart.history && plan.deskSections) {
     plan.deskSections = Object.fromEntries(Object.entries(plan.deskSections)
       .filter(([id]) => !deskExecutionSections.has(id)));
   }
@@ -702,7 +693,7 @@ export function reviewAnalysisPlan(chart: ChartAnalysis, input: AnalysisPlan): A
     // A stopped plan must not leak any actionable branch, level or reason.
     // The older schema still requires these text fields, so every one is
     // replaced with the same short WAIT instead of an old plan sentence.
-    const wait = blocked === missingDeskEvidence ? 'รอประเมินใหม่เมื่อหลักฐานครบ' : 'รอประเมินใหม่เมื่อแท่งปิด';
+    const wait = 'รอประเมินใหม่เมื่อแท่งปิด';
     plan.bias = 'wait';
     plan.reason = blocked + ' จึง' + wait;
     plan.watch = wait;
