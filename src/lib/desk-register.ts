@@ -304,8 +304,11 @@ export async function validateDeskRecord(record: DeskRecord): Promise<DeskRecord
   for (const decision of parsed.decisions) {
     if (decision.forecastRevision > lastRevision)
       throw new DeskConflictError('Decision refers to a missing forecast revision', 'invalid');
-    if (decision.evidenceHash !== parsed.forecasts[decision.forecastRevision]?.evidenceHash)
+    const forecast = parsed.forecasts[decision.forecastRevision];
+    if (decision.evidenceHash !== forecast?.evidenceHash)
       throw new DeskConflictError('Decision evidence reference mismatch', 'invalid');
+    if (forecast && decision.at > forecast.cutoffAt)
+      throw new DeskConflictError('Decision is after the forecast cutoff', 'invalid');
   }
   const allowedExecutionMode = parsed.mode === 'actual' ? 'actual' : 'simulated';
   const forecastEvidence = new Set(parsed.forecasts.map(forecast => forecast.evidenceHash));
@@ -317,6 +320,9 @@ export async function validateDeskRecord(record: DeskRecord): Promise<DeskRecord
     }
     if (!trigger.evidenceHash || !forecastEvidence.has(trigger.evidenceHash))
       throw new DeskConflictError('Trigger evidence must link to this setup or be manual-unverified', 'invalid');
+    const linkedForecast = parsed.forecasts.filter(forecast => forecast.evidenceHash === trigger.evidenceHash).at(-1);
+    if (linkedForecast && trigger.at > linkedForecast.cutoffAt)
+      throw new DeskConflictError('Trigger is after the forecast cutoff', 'invalid');
   }
   const triggerById = new Map(parsed.triggers.map(trigger => [trigger.id, trigger]));
   for (const execution of parsed.executions) {
@@ -523,7 +529,8 @@ export async function reviseDeskForecast(record: DeskRecord,
   const previous = record.forecasts.at(-1);
   if (!previous) throw new DeskConflictError('Register has no original forecast', 'invalid');
   const base: Omit<DeskForecast, 'forecastHash'> = {...structuredClone(previous),
-    revision: previous.revision + 1, createdAt: positiveTime(at), recordedAt: positiveTime(at)};
+    revision: previous.revision + 1, createdAt: positiveTime(at), recordedAt: positiveTime(at),
+    cutoffAt: Math.max(previous.cutoffAt, positiveTime(at) + previous.timeframeSeconds)};
   Object.assign(base, changes);
   if (changes.plan) base.plan = {...previous.plan, ...changes.plan};
   if (changes.levels) base.levels = {...previous.levels, ...changes.levels};

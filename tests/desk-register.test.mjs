@@ -372,6 +372,17 @@ test('forecast stores snapshot ID, cutoff, UTC/ICT session and model provenance'
     cutoffAt: chart.asOf - 1}), /cutoff/);
 });
 
+test('a decision or trigger after the forecast cutoff must use a new revision', async () => {
+  await fresh();
+  const base = await record({cutoffAt: asOf + 60});
+  await saveDeskRecord(base);
+  const lateDecision = addDecision(base, {at: asOf + 120, decision: 'PASS', reasons: []});
+  await assert.rejects(() => appendDeskRecord(lateDecision), /cutoff/);
+  const lateTrigger = addTrigger(base, {at: asOf + 120, timeframeSeconds: 300, close: 3590,
+    kind: 'M5-close', source: 'Eightcap MT5', evidenceHash: base.forecasts[0].evidenceHash});
+  await assert.rejects(() => appendDeskRecord(lateTrigger), /cutoff/);
+});
+
 test('a filled execution cannot carry two terminal outcomes', async () => {
   await fresh();
   const base = await record({setupId: 'XAU-20261201-NY-F01'});
