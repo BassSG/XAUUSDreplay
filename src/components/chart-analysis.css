@@ -219,6 +219,13 @@
 .desk-executive {border: 1px solid var(--line, #475569); border-radius: 12px; padding: .85rem; margin-bottom: 1rem;}
 .desk-executive-head {display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .35rem .8rem;}
 .desk-wait-chip {color: #fde68a; background: #78350f; border-radius: .4rem; padding: .2rem .65rem;}
+.desk-watch-levels {border-top: 1px solid var(--line, #475569); margin-top: .55rem; padding-top: .45rem;}
+.desk-watch-levels h4 {margin: 0; font-size: .875rem;}
+.desk-watch-levels ul {display: grid; gap: .4rem; list-style: none; padding: 0; margin: .3rem 0;}
+.desk-watch-levels li {font-size: .8125rem; line-height: 1.4;}
+.desk-watch-levels strong {color: #e5c688; font-variant-numeric: tabular-nums;}
+.desk-watch-levels small {color: #aebbcf; font-size: .6875rem; font-variant-numeric: tabular-nums;}
+.desk-watch-levels p {font-size: .8125rem; margin: .12rem 0 0;}
 .desk-decision-matrix {display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .55rem; margin: .6rem 0;}
 .desk-decision-matrix > div {border: 1px solid var(--line, #475569); border-radius: .4rem; padding: .5rem;}
 .desk-decision-matrix dt {font-size: .85em;}

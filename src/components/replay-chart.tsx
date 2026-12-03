@@ -460,13 +460,14 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
      bounds={narrow ? {width:w,height:paneHeight} : undefined}/>);
    }
   }
-  return <>
-   <svg className="drawing-overlay" width={w} height={h} pointerEvents="none"><defs><clipPath id={pricePaneClip}><rect width={w} height={paneHeight}/></clipPath></defs>
-    <g clipPath={'url(#'+pricePaneClip+')'}>{backgrounds}{zones}{clusterPath.length>0&&<path className="pine-cluster" d={clusterPath.join(' ')} fill="#ffd166" fillOpacity={.32}/>} {items}
-     {analysisLayer && <ChartAnalysisMarks layer={analysisLayer} width={w} height={paneHeight} rightInset={analysisInset}
+  const analysisMarks = analysisLayer && <ChartAnalysisMarks layer={analysisLayer} width={w} height={paneHeight} rightInset={analysisInset}
        lastBarX={bars.length ? scale.logicalToCoordinate((bars.length - 1) as Logical) : null}
        lastBarY={bars.length ? r.series.priceToCoordinate(bars.at(-1)!.close) : null}
-        xAt={time=>scale.timeToCoordinate(time as UTCTimestamp)} yAt={price=>r.series.priceToCoordinate(price)}/>}
+       xAt={time=>scale.timeToCoordinate(time as UTCTimestamp)} yAt={price=>r.series.priceToCoordinate(price)}/>;
+  return <>
+   <svg className="drawing-overlay" width={w} height={h} pointerEvents="none"><defs><clipPath id={pricePaneClip}><rect width={w} height={paneHeight}/></clipPath></defs>
+    <g clipPath={'url(#'+pricePaneClip+')'}>{backgrounds}{zones}{clusterPath.length>0&&<path className="pine-cluster" d={clusterPath.join(' ')} fill="#ffd166" fillOpacity={.32}/>}
+     {analysisLayer?.watchLevels && analysisMarks}{items}{!analysisLayer?.watchLevels && analysisMarks}
     </g>
    </svg>
    {analysisLayer && <ChartAnalysisBadge layer={analysisLayer} right={host.current.clientWidth-w+analysisInset+8}/>}

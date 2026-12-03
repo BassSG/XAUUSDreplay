@@ -1,7 +1,7 @@
 import {analysisPeriodWindow, type ChartAnalysis, type ChartAnalysisResult, type DeskPlan} from '../lib/chart-analysis';
 import {deskSections} from '../lib/chart-analysis-desk';
 import {chartDeskDecision, chartDeskFrameRows, chartDeskLevels, chartDeskReportPlanMetrics,
-  chartDeskVisibleText} from '../lib/desk-chart-levels';
+  chartDeskVisibleText, type DeskWatchLevel} from '../lib/desk-chart-levels';
 
 const date = new Intl.DateTimeFormat('th-TH', {
   timeZone: 'Asia/Bangkok', dateStyle: 'short', timeStyle: 'short',
@@ -35,8 +35,8 @@ function planBlock(plan: DeskPlan | undefined, precision: number) {
   </div>;
 }
 
-export function DeskAnalysisReport({chart, answer}: {
-  chart: ChartAnalysis; answer: ChartAnalysisResult;
+export function DeskAnalysisReport({chart, answer, watchLevels}: {
+  chart: ChartAnalysis; answer: ChartAnalysisResult; watchLevels: DeskWatchLevel[];
 }) {
   const coverage = [{timeframeSeconds: chart.timeframeSeconds, history: chart.history}, ...(chart.contextFrames ?? [])]
     .sort((a, b) => b.timeframeSeconds - a.timeframeSeconds);
@@ -69,6 +69,18 @@ export function DeskAnalysisReport({chart, answer}: {
         <p><strong>ทำไมยังเข้าไม่ได้:</strong> {decision.reason}</p>
         <p><strong>รออะไรต่อ:</strong> {decision.next}</p>
       </div>
+      <section className="desk-watch-levels" aria-label="จุดเฝ้ารอ / แนวสำคัญ">
+        <h4>จุดเฝ้ารอ / แนวสำคัญ</h4>
+        {watchLevels.length ? <ul>
+          {watchLevels.map(level => <li key={level.side} data-watch-level={level.side} data-timeframe={level.timeframeSeconds}
+            data-price={level.price} data-close-time={level.closedAt} data-source-ref={level.sourceRef}>
+            <strong>{level.side === 'upper' ? 'แนวบน' : 'แนวล่าง'} {level.price.toFixed(precision)}</strong>
+            <small> · {labels[level.timeframeSeconds]} · ปิด {date.format(level.closedAt * 1000)} ICT · {level.sourceRef}</small>
+            <p>{level.side === 'upper' ? 'ถ้า M15 ปิดเหนือ ให้ดูว่าย่อทดสอบแล้วยังยืนได้ไหม'
+              : 'ถ้า M15 ปิดใต้ ให้ดูว่าดีดกลับผ่านแนวนี้ได้ไหม'}</p>
+          </li>)}
+        </ul> : <p className="muted">ยังไม่มีระดับที่ยืนยันได้จากแท่งปิด M15 หรือ H1</p>}
+      </section>
       <dl className="desk-decision-matrix">
         <div><dt>Bias ภาพใหญ่</dt><dd>{answer.strategicBias ? biasLabel[answer.strategicBias] : 'ยังไม่สรุป'}</dd></div>
         <div><dt>Bias ระหว่างวัน</dt><dd>{answer.tacticalBias ? biasLabel[answer.tacticalBias] : 'ยังไม่สรุป'}</dd></div>

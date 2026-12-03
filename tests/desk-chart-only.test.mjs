@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {captureChartAnalysis, reviewAnalysisPlan, deskExecutionBlock} from '../src/lib/chart-analysis.ts';
 import {chartDeskSections, deskSections} from '../src/lib/chart-analysis-desk.ts';
-import {chartDeskChecklist, chartDeskDecision, chartDeskFrameRows, chartDeskLevels,
+import {chartDeskChecklist, chartDeskDecision, chartDeskFrameRows, chartDeskLevels, chartDeskWatchLevels,
   chartDeskReportPlanMetrics, chartDeskVisibleText} from '../src/lib/desk-chart-levels.ts';
 
 const asOf = Date.parse('2026-12-03T10:00:00Z') / 1000;
@@ -42,6 +42,46 @@ test('chart-only levels derive Daily SR and carry-over from the snapshot', () =>
   assert.match(levels.dailySr.summary, /Pivot/);
   assert.doesNotMatch(levels.dailySr.summary, /AMM/);
   assert.ok(levels.sessions.length >= 1);
+});
+
+test('watch levels use active-TF OHLC references and exclude candles at or after the Replay cutoff', () => {
+  const forming = bar(asOf, 102, 990, 2, 102);
+  const future = bar(asOf + 900, 102, 992, 1, 102);
+  const replay = {...chart, asOf: asOf + 600, structureBars: [...chart.structureBars, forming, future]};
+  assert.deepEqual(chartDeskWatchLevels(replay), [
+    {side: 'upper', price: 108, timeframeSeconds: 900, closedAt: asOf - 2700, sourceRef: 'sb1.high'},
+    {side: 'lower', price: 99, timeframeSeconds: 900, closedAt: asOf - 2700, sourceRef: 'sb1.low'},
+  ]);
+});
+
+test('M15 supplies nearby swings and H1 can fill a side with no separate M15 level', () => {
+  const m15 = [
+    bar(asOf - 6300, 102, 118, 91, 102),
+    bar(asOf - 5400, 102, 106, 94, 102),
+    bar(asOf - 4500, 102, 107, 96, 102),
+    bar(asOf - 3600, 102, 113, 99, 102),
+    bar(asOf - 2700, 102, 106, 94, 102),
+    bar(asOf - 1800, 102, 108, 95, 102),
+    bar(asOf - 900, 102, 108, 95, 102),
+  ];
+  const h1 = Array.from({length: 4}, (_, i) => bar(asOf - (4 - i) * 3600, 103, 115, 95, 104));
+  const frames = [{timeframeSeconds: 3600, bars: h1}, {timeframeSeconds: 900, bars: m15}];
+  const shortChart = {...chart, timeframeSeconds: 60, contextFrames: frames};
+  assert.deepEqual(chartDeskWatchLevels(shortChart).map(level => [level.price, level.sourceRef]), [
+    [113, 'b4.high'], [94, 'b5.low'],
+  ]);
+  const noM15Upper = {...shortChart, contextFrames: [frames[0],
+    {...frames[1], bars: m15.map(item => ({...item, high: 102}))}]};
+  assert.deepEqual(chartDeskWatchLevels(noM15Upper).map(level => [level.timeframeSeconds, level.price]), [
+    [3600, 115], [900, 94],
+  ]);
+});
+
+test('thin structural context never substitutes M1, M5, D1, indicators or model levels', () => {
+  const thin = {...chart, timeframeSeconds: 60, contextFrames: [...chart.contextFrames,
+    {timeframeSeconds: 900, bars: chart.bars.slice(-3)}],
+    indicators: [{name: 'All Indy', drawings: [{kind: 'label', price: 666}]}]};
+  assert.deepEqual(chartDeskWatchLevels(thin), []);
 });
 
 test('chart-only Entry QC requires M15/M5 but not DXY, SPDR, news or AMM', () => {
@@ -146,6 +186,21 @@ test('fresh candles and passing Net RR do not verify Setup or Trigger', () => {
   assert.equal(gate.execution, 'BLOCKED');
   assert.match(gate.reason, /ยังไม่ยืนยัน M15 Setup และ M5 Trigger/);
   assert.match(gate.next, /M15.*M5/);
+});
+
+test('watch levels remain available with passing RR and missing M5 while Execution stays BLOCKED', () => {
+  const noM5 = {...chart, contextFrames: chart.contextFrames.filter(frame => frame.timeframeSeconds !== 300),
+    costs: {spread: 0.1, commissionPerLot: 0, slippage: 0, contractSize: 100,
+      basis: 'broker', source: 'fixture broker', observedAt: asOf},
+    bidAsk: {bid: 102.45, ask: 102.55, time: asOf, status: 'live', source: 'fixture quote'}};
+  const review = reviewAnalysisPlan(noM5, plan);
+  assert.equal(review.deskPlan.pass, true);
+  const gate = chartDeskDecision(noM5, review.deskPlan, review.blocked);
+  assert.equal(chartDeskWatchLevels(noM5).length, 2);
+  assert.equal(gate.rr, 'PASS');
+  assert.equal(gate.trigger, 'UNKNOWN');
+  assert.equal(gate.decision, 'WAIT');
+  assert.equal(gate.execution, 'BLOCKED');
 });
 
 test('a still-open bar cannot supply M5 trigger or inflate TF coverage', () => {

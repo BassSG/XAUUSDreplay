@@ -1,6 +1,7 @@
 import {useEffect, useState} from 'react';
 import {Eye, EyeOff} from 'lucide-react';
 import type {AnalysisPathPoint, AnalysisSteps, ChartAnalysisMark, ChartAnalysisResult} from '../lib/chart-analysis';
+import type {DeskWatchLevel} from '../lib/desk-chart-levels';
 import {analysisPathPointText, analysisPathPresentation, buildAnalysisGuidance, buildMiniDiagram, estimateTextWidth, fitGuidanceText, placeMiniDiagram, splitGuidanceText} from '../lib/chart-analysis-diagram';
 
 export type ChartAnalysisLayerContent = {
@@ -12,6 +13,7 @@ export type ChartAnalysisLayerContent = {
   lastBarTime: number;
   pricePrecision: number;
   executionWait?: string;
+  watchLevels?: DeskWatchLevel[];
   openDetails: () => void;
 };
 
@@ -44,7 +46,7 @@ const clock = new Intl.DateTimeFormat('th-TH', {timeZone: 'Asia/Bangkok', hour: 
 const prices = new Intl.NumberFormat('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
 
 export function ChartAnalysisSummary({layer}: {layer: ChartAnalysisLayer}) {
-  if (layer.hidden) return null;
+  if (layer.hidden && !layer.watchLevels) return null;
   const {steps, executionWait} = layer;
   const waitText = executionWait ?? (steps.insufficient ? 'ข้อมูลไม่พอ: ' + steps.insufficient : steps.wait);
   const wait = /^รอ/.test(waitText) ? waitText : 'รอ: ' + waitText;
@@ -65,12 +67,14 @@ export function ChartAnalysisSummary({layer}: {layer: ChartAnalysisLayer}) {
 }
 
 export function ChartAnalysisBadge({layer, right}: {layer: ChartAnalysisLayer; right: number}) {
+  const toggleTitle = layer.watchLevels
+    ? layer.hidden ? 'แสดงแนวเฝ้ารอ' : 'ซ่อนแนวเฝ้ารอ'
+    : layer.hidden ? 'แสดงแผน AI' : 'ซ่อนแผน AI';
   return <div className="chart-analysis-badge" data-bias={layer.bias} style={{right}}>
     <button type="button" onClick={layer.openDetails} title="ดูรายละเอียดการวิเคราะห์"
       aria-label="ดูรายละเอียดการวิเคราะห์">AI · {biasLabels[layer.bias]} <time>{clock.format(layer.asOf * 1000)}</time></button>
-    {layer.marks.length > 0 || layer.path.length > 0 ? <button type="button" onClick={layer.toggle} aria-pressed={!layer.hidden}
-      title={layer.hidden ? 'แสดงแผน AI' : 'ซ่อนแผน AI'}
-      aria-label={layer.hidden ? 'แสดงแผน AI' : 'ซ่อนแผน AI'}>
+    {layer.watchLevels?.length || layer.marks.length || layer.path.length ? <button type="button"
+      onClick={layer.toggle} aria-pressed={!layer.hidden} title={toggleTitle} aria-label={toggleTitle}>
       {layer.hidden ? <EyeOff size={14}/> : <Eye size={14}/>}
     </button> : null}
   </div>;
@@ -459,6 +463,19 @@ export function ChartAnalysisMarks({layer, width, height, rightInset, lastBarX, 
   xAt: (time: number) => number | null; yAt: (price: number) => number | null;
 }) {
   if (layer.hidden || width < 110 || height < 90) return null;
+  if (layer.watchLevels) return <g aria-label="แนวเฝ้ารอจากแท่งปิด" pointerEvents="none">
+    {layer.watchLevels.map(level => {
+      const y = yAt(level.price);
+      if (y === null || y < 0 || y > height) return null;
+      const label = (level.side === 'upper' ? 'บน ' : 'ล่าง ') + level.price.toFixed(layer.pricePrecision);
+      const labelY = Math.max(10, Math.min(height - 3, y + (level.side === 'upper' ? -4 : 12)));
+      return <g key={level.side} data-chart-watch-level={level.side} data-price={level.price}
+        data-source-ref={level.sourceRef}>
+        <line x1={8} x2={74} y1={y} y2={y} stroke="#e5c688" strokeWidth={1} strokeDasharray="3 3"/>
+        <text x={8} y={labelY} fill="#e5c688" fontSize={10} paintOrder="stroke" stroke="#10151d" strokeWidth={3}>{label}</text>
+      </g>;
+    })}
+  </g>;
   const visible = layer.marks.flatMap(mark => {
     const x = xAt(mark.time), top = yAt(mark.high), bottom = yAt(mark.low);
     if (x === null || top === null || bottom === null || x < 0 || x > width || bottom < 0 || top > height) return [];
