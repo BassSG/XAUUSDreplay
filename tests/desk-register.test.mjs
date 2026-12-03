@@ -20,6 +20,7 @@ import {
   netRewardRisk,
   newDeskRecordFromAnalysis,
   registerAnalysisForecast,
+  recordDeskDecision,
   reviseDeskForecast,
   saveDeskRecord,
   setupIdFor,
@@ -381,6 +382,44 @@ test('a decision or trigger after the forecast cutoff must use a new revision', 
   const lateTrigger = addTrigger(base, {at: asOf + 120, timeframeSeconds: 300, close: 3590,
     kind: 'M5-close', source: 'Eightcap MT5', evidenceHash: base.forecasts[0].evidenceHash});
   await assert.rejects(() => appendDeskRecord(lateTrigger), /cutoff/);
+});
+
+test('recordDeskDecision appends a forecast revision before a late post-cutoff decision', async () => {
+  await fresh();
+  const base = await record({cutoffAt: asOf + 60});
+  await saveDeskRecord(base);
+
+  const {record: saved, revisedAfterCutoff} = await recordDeskDecision(base,
+    {at: asOf + 120, decision: 'NO_TRADE', reasons: ['NT03'], note: 'No close confirmation'});
+
+  assert.equal(revisedAfterCutoff, true);
+  assert.equal(saved.forecasts.length, 2);
+  assert.equal(saved.forecasts[0].forecastHash, base.forecasts[0].forecastHash);
+  assert.equal(saved.forecasts[1].revision, 1);
+  assert.equal(saved.decisions.at(-2).decision, 'WAIT');
+  assert.equal(saved.decisions.at(-2).forecastRevision, 1);
+  assert.equal(saved.decisions.at(-1).decision, 'NO_TRADE');
+  assert.equal(saved.decisions.at(-1).note, 'No close confirmation');
+  assert.equal(saved.decisions.at(-1).forecastRevision, 1);
+  assert.equal(saved.decisions.at(-1).at, asOf + 121);
+  assert.ok(saved.decisions.at(-1).at <= saved.forecasts.at(-1).cutoffAt);
+  assert.deepEqual((await getDeskRecord(base.setupId)).forecasts.map(item => item.forecastHash),
+    saved.forecasts.map(item => item.forecastHash));
+});
+
+test('confirming a plan records PASS without fabricating an execution or fill', async () => {
+  await fresh();
+  const base = await record({cutoffAt: asOf + 60});
+  await saveDeskRecord(base);
+
+  const {record: saved, revisedAfterCutoff} = await recordDeskDecision(base,
+    {at: asOf + 1, decision: 'PASS', reasons: [], note: 'ยืนยันแผนจำลอง'});
+
+  assert.equal(revisedAfterCutoff, false);
+  assert.equal(saved.decisions.at(-1).decision, 'PASS');
+  assert.deepEqual(saved.decisions.at(-1).reasons, []);
+  assert.equal(saved.executions.length, 0);
+  assert.equal(saved.outcomes.length, 0);
 });
 
 test('a filled execution cannot carry two terminal outcomes', async () => {

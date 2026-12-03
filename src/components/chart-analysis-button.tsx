@@ -19,6 +19,7 @@ import {
 import {deskEvidenceAt, isTradingDesk, readDeskEvidence, writeDeskEvidence, type DeskEvidence} from '../lib/chart-analysis-desk';
 import {chartEvidence, type DeskChartEvidence} from '../lib/desk-chart-evidence';
 import {registerAnalysisForecast, type DeskRecord} from '../lib/desk-register';
+import {ChartAnalysisRegister} from './chart-analysis-register';
 import {DeskAnalysisReport, DeskEvidenceEditor} from './chart-analysis-desk-panel';
 import './chart-analysis.css';
 
@@ -167,8 +168,7 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
             setError(message);
           }
         }
-        // The chart stays open after loading; the plan label/summary is the way
-        // back into the details instead of an automatic dialog.
+        // The one-click action opens the report and its Register controls.
       }
     } catch {
       if (!controller.signal.aborted) setError('ติดต่อบริการวิเคราะห์ไม่ได้ กรุณาลองใหม่');
@@ -184,6 +184,7 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
     beforeRun?.();
     const chart = capture();
     if (!chart) { setError('ข้อมูลกราฟยังไม่พร้อม กรุณาลองใหม่'); return; }
+    if (!dialog.current?.open) dialog.current?.showModal();
     onBegin();
     setSnapshot(chart);
     setAnswer(undefined);
@@ -203,7 +204,8 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
         {loading ? <Loader2 className="chart-analysis-spinner" size={18} aria-hidden="true"/> : <Sparkles size={18} aria-hidden="true"/>}
       </button>
       {loading && <span className="chart-analysis-loading" role="status" aria-live="polite">กำลังวิเคราะห์</span>}
-      {error && !loading && <span className="chart-analysis-load-error" role="alert">{error}</span>}
+      {(registerError || (error && !loading)) && <span className="chart-analysis-load-error" role="alert"
+        data-chart-register-error={registerError || undefined}>{registerError || error}</span>}
     </span>
     {desk && <button type="button" className="icon-button chart-analysis-context-trigger"
       aria-label="หลักฐานประกอบปุ่มวิเศษ" title="หลักฐานประกอบปุ่มวิเศษ"
@@ -228,11 +230,8 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
         {' · '}พร้อม {readiness.readinessSummary.ready} · รอ {readiness.readinessSummary.pending}
         {' · '}ขาด {readiness.readinessSummary.missing}
       </p>}
-      {register && <p className="muted" data-desk-register={register.setupId}>
-        Register · {register.setupId} · {register.decisions.at(-1)?.decision ?? 'WAIT'}
-        {register.decisions.at(-1)?.reasons.length
-          ? ' · ' + (register.decisions.at(-1)?.reasons ?? []).join(', ') : ''}
-      </p>}
+      {desk && <ChartAnalysisRegister currentRecord={register} onCurrentRecordChange={setRegister}
+        onSaveFailure={message => setRegisterError(message)}/>}
       {registerError && <p className="negative" data-desk-register-error role="alert">{registerError}</p>}
       {snapshot && (() => {
         const expected = chartAnalysisContextPeriods(snapshot);

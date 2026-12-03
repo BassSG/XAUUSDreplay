@@ -660,6 +660,27 @@ function openDeskDatabase(): Promise<IDBDatabase> {
   });
 }
 
+/** Record a user decision against the latest forecast. If its point-in-time is
+ * past the current cutoff, append a new forecast revision first in the same
+ * candidate so the decision remains linked to valid evidence without moving
+ * the original Replay cutoff or rewriting prior history. */
+export async function recordDeskDecision(record: DeskRecord,
+  draft: DecisionDraft & {at: number}): Promise<{record: DeskRecord; revisedAfterCutoff: boolean}> {
+  const timestamp = positiveTime(draft.at);
+  const latest = record.forecasts.at(-1);
+  if (!latest) throw new DeskConflictError('Register has no forecast', 'invalid');
+  const revisedAfterCutoff = timestamp > latest.cutoffAt;
+  let candidate = record;
+  let decisionAt = timestamp;
+  if (revisedAfterCutoff) {
+    candidate = await reviseDeskForecast(record, {}, {at: timestamp,
+      note: 'New forecast revision appended before the post-cutoff decision'});
+    decisionAt += 1;
+  }
+  candidate = addDecision(candidate, {...draft, at: decisionAt});
+  return {record: await appendDeskRecord(candidate), revisedAfterCutoff};
+}
+
 let deskDatabase: Promise<IDBDatabase> | undefined;
 function deskDb() { return (deskDatabase ??= openDeskDatabase()); }
 export async function closeDeskRegister() {
