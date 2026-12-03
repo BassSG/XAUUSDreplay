@@ -27,11 +27,12 @@ export type DeskWatchLevel = {
 };
 
 /** Pick one OHLC level per side of the latest settled structural close, before considering any plan. */
-export function chartDeskWatchLevels(chart: ChartAnalysis): DeskWatchLevel[] {
+export function chartDeskWatchLevels(chart: ChartAnalysis, asOf = chart.asOf): DeskWatchLevel[] {
+  const through = Math.min(chart.asOf, asOf);
   const frames = ([M15, H1] as const).map(timeframeSeconds => {
     const structure = chart.timeframeSeconds === timeframeSeconds ? chart.structureBars : undefined;
     const candles = structure ?? frame(chart, timeframeSeconds) ?? [];
-    const cutoff = {timeframeSeconds, asOf: chart.asOf, calendar: chart.calendar};
+    const cutoff = {timeframeSeconds, asOf: through, calendar: chart.calendar};
     const closed = candles.map((bar, index) => ({bar, index}))
       .filter(({bar}) => closedCandleWindow(cutoff, bar));
     return {timeframeSeconds, closed, prefix: structure ? 'sb' : 'b'};

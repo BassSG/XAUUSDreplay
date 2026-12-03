@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {captureChartAnalysis, reviewAnalysisPlan, deskExecutionBlock} from '../src/lib/chart-analysis.ts';
+import {analysisPlanSchema, analysisSteps, captureChartAnalysis, chartAnalysisContextPeriods,
+  reviewAnalysisPlan, deskExecutionBlock} from '../src/lib/chart-analysis.ts';
 import {chartDeskSections, deskSections} from '../src/lib/chart-analysis-desk.ts';
 import {chartDeskChecklist, chartDeskDecision, chartDeskFrameRows, chartDeskLevels, chartDeskWatchLevels,
   chartDeskReportPlanMetrics, chartDeskVisibleText} from '../src/lib/desk-chart-levels.ts';
+import {chartDeskOutlook} from '../src/lib/desk-chart-outlook.ts';
 
 const asOf = Date.parse('2026-12-03T10:00:00Z') / 1000;
 const bar = (time, open, high, low, close) => ({time, open, high, low, close});
@@ -52,6 +54,7 @@ test('watch levels use active-TF OHLC references and exclude candles at or after
     {side: 'upper', price: 108, timeframeSeconds: 900, closedAt: asOf - 2700, sourceRef: 'sb1.high'},
     {side: 'lower', price: 99, timeframeSeconds: 900, closedAt: asOf - 2700, sourceRef: 'sb1.low'},
   ]);
+  assert.deepEqual(chartDeskWatchLevels(replay, asOf + 1800), chartDeskWatchLevels(replay));
 });
 
 test('M15 supplies nearby swings and H1 can fill a side with no separate M15 level', () => {
@@ -215,4 +218,83 @@ test('a still-open bar cannot supply M5 trigger or inflate TF coverage', () => {
   assert.equal(gate.execution, 'BLOCKED');
   assert.equal(chartDeskFrameRows(future).find(row => row.seconds === 300).close, undefined);
   assert.match(deskExecutionBlock(future), /M5/);
+});
+
+function outlookChart(closes, {daily = [92, 95, 97, 100], hourly = [100, 102, 104, 107]} = {}) {
+  const candles = (seconds, values) => values.map((close, index) => {
+    const stamp = Math.floor(asOf / seconds) * seconds - (values.length - index) * seconds;
+    return bar(stamp, close, close + 2, close - 2, close);
+  });
+  const active = candles(900, closes);
+  return {...chart, bars: active, structureBars: active, contextFrames: [
+    {timeframeSeconds: 86400, bars: candles(86400, daily)},
+    {timeframeSeconds: 3600, bars: candles(3600, hourly)},
+  ]};
+}
+
+test('Gold keeps evidence-backed Bias when the model says wait and execution is blocked', () => {
+  const snap = outlookChart([100, 102, 104, 106, 108, 109]);
+  const result = analysisPlanSchema.parse({...plan, strategicBias: 'wait', tacticalBias: 'wait'});
+  const outlook = chartDeskOutlook(snap, result);
+  assert.equal(outlook.bias, 'long');
+  assert.equal(outlook.strategic.bias, 'long');
+  assert.match(outlook.strategic.reason, /D1.*H4 ขาด/);
+  assert.match(outlook.tactical.reason, /H1\/M15.*ขยับขึ้น/);
+  assert.match(outlook.when, /M15 ปิดเหนือ 110\.00 \(รอแท่งปิดยืนยัน\)/);
+  assert.match(outlook.fail, /M15 ปิดใต้ 98\.00.*พักฝั่ง Long/);
+  const touchesLevel = chartDeskOutlook(outlookChart([100, 102, 104, 106, 108, 110]), result);
+  assert.match(touchesLevel.when, /ปิดเหนือ 110\.00 \(รอแท่งปิดยืนยัน\)/);
+  const decision = chartDeskDecision(snap, undefined, 'แผนถูกปฏิเสธ');
+  assert.equal(decision.decision, 'WAIT');
+  assert.equal(decision.execution, 'BLOCKED');
+});
+
+test('Gold shows the opposing horizons and asks for fresh evidence on missing data or conflicts', () => {
+  const snap = outlookChart([110, 108, 106, 104, 102, 100], {hourly: [110, 107, 104, 101]});
+  const opposed = chartDeskOutlook(snap, {});
+  assert.equal(opposed.strategic.bias, 'long');
+  assert.equal(opposed.tactical.bias, 'short');
+  assert.equal(opposed.bias, 'wait');
+  assert.equal(opposed.conflict, true);
+  assert.match(opposed.when, /ทวน Bias ทั้งสองกรอบ/);
+  const modelConflict = chartDeskOutlook(snap, {strategicBias: 'short'});
+  assert.match(modelConflict.strategic.reason, /สวนมุมมองโมเดล/);
+  assert.equal(modelConflict.bias, 'wait');
+  const shallow = outlookChart([102], {daily: [], hourly: []});
+  const missing = chartDeskOutlook(shallow, {strategicBias: 'long', tacticalBias: 'long'});
+  assert.equal(missing.bias, 'wait');
+  assert.match(missing.tactical.reason, /H1\/M15 ขาดแท่งปิด/);
+  assert.match(missing.when, /ไม่มีแนวยืนยัน/);
+  assert.deepEqual(missing.watchLevels, []);
+  const stale = chartDeskOutlook({...snap, asOf: asOf + 14400}, {});
+  assert.match(stale.tactical.reason, /H1\/M15 ขาดแท่งปิด/);
+});
+
+test('M15 close across the previously known level still calls for a later M5 confirmation', () => {
+  const snap = outlookChart([100, 102, 104, 106, 108, 112]);
+  const outlook = chartDeskOutlook(snap, {});
+  assert.match(outlook.when, /M15 ปิดเหนือ 110\.00 แล้ว \(รอให้ยืนได้\)/);
+  assert.match(outlook.pass, /M5 ปิดยืนยัน.*ค่อยประเมินใหม่/);
+  assert.equal(outlook.watchLevels.find(level => level.side === 'upper').price, 110);
+  const readyRR = chartDeskDecision(snap, {netQuality: 'verified', netR: 1.8, pass: true});
+  assert.equal(readyRR.rr, 'PASS');
+  assert.equal(readyRR.trigger, 'UNKNOWN');
+  assert.equal(readyRR.execution, 'BLOCKED');
+  const forming = bar(asOf, 112, 999, 1, 900);
+  assert.deepEqual(chartDeskOutlook({...snap, bars: [...snap.bars, forming],
+    structureBars: [...snap.structureBars, forming], asOf: asOf + 60}, {}), outlook);
+});
+
+test('BTC retains its general-analysis bias, four model steps and wider-only context', () => {
+  const btc = {...chart, symbol: 'BTCUSDT', history: undefined};
+  const response = {...plan, bias: 'short', direction: 'short', triggerSide: 'below', trigger: 'M15 ปิดใต้ 101.00',
+    markerRefs: undefined, scenario: undefined, onConfirm: 'รอทดสอบใหม่', onFail: 'พักสมมติฐาน'};
+  const {plan: verified, blocked} = reviewAnalysisPlan(btc, analysisPlanSchema.parse(response));
+  assert.equal(verified.bias, 'short');
+  assert.equal(blocked, undefined);
+  const steps = analysisSteps(verified, []);
+  assert.deepEqual([steps.now, steps.wait, steps.pass, steps.fail],
+    [response.action, response.trigger, response.onConfirm, response.onFail]);
+  assert.deepEqual(chartAnalysisContextPeriods(btc), ['1d', '4h', '1h']);
+  assert.ok(chartAnalysisContextPeriods(chart).includes('5m'));
 });

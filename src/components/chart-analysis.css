@@ -219,6 +219,14 @@
 .desk-executive {border: 1px solid var(--line, #475569); border-radius: 12px; padding: .85rem; margin-bottom: 1rem;}
 .desk-executive-head {display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .35rem .8rem;}
 .desk-wait-chip {color: #fde68a; background: #78350f; border-radius: .4rem; padding: .2rem .65rem;}
+.desk-bias, .desk-conditional-plan {display: grid; gap: .35rem; margin: .45rem 0; font-size: .8125rem; line-height: 1.4;}
+.desk-bias dt {display: flex; align-items: baseline; flex-wrap: wrap; gap: .15rem .4rem;}
+.desk-bias dd {color: #b6c3d4; font-size: .75rem;}
+.desk-bias strong[data-bias="long"] {color: #85dac2;}
+.desk-bias strong[data-bias="short"] {color: #ffa9b0;}
+.desk-conditional-plan > div {display: grid; grid-template-columns: 4.35rem minmax(0, 1fr); gap: .4rem;}
+.desk-conditional-plan dt {font-weight: 650;}
+.desk-bias dd, .desk-conditional-plan dd {margin: 0;}
 .desk-watch-levels {border-top: 1px solid var(--line, #475569); margin-top: .55rem; padding-top: .45rem;}
 .desk-watch-levels h4 {margin: 0; font-size: .875rem;}
 .desk-watch-levels ul {display: grid; gap: .4rem; list-style: none; padding: 0; margin: .3rem 0;}
@@ -238,7 +246,6 @@
 .desk-table-scroll caption {text-align: start; padding-bottom: .35rem;}
 .desk-session-bar {display: block; width: 5rem; height: .65rem; margin-top: .2rem;}
 
-.chart-analysis-dialog-desk .desk-executive-action > p {margin: .3rem 0;}
 .chart-analysis-dialog-desk .desk-register-saved {font-weight: normal;}
 @media (max-width: 480px) {
   .chart-analysis-dialog-desk .modal-head {margin-bottom: .4rem;}

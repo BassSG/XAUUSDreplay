@@ -1,7 +1,8 @@
 import {analysisPeriodWindow, type ChartAnalysis, type ChartAnalysisResult, type DeskPlan} from '../lib/chart-analysis';
 import {deskSections} from '../lib/chart-analysis-desk';
 import {chartDeskDecision, chartDeskFrameRows, chartDeskLevels, chartDeskReportPlanMetrics,
-  chartDeskVisibleText, type DeskWatchLevel} from '../lib/desk-chart-levels';
+  chartDeskVisibleText} from '../lib/desk-chart-levels';
+import type {chartDeskOutlook} from '../lib/desk-chart-outlook';
 
 const date = new Intl.DateTimeFormat('th-TH', {
   timeZone: 'Asia/Bangkok', dateStyle: 'short', timeStyle: 'short',
@@ -15,7 +16,7 @@ const external: Record<string, string> = {
   '09': 'ไม่มีแหล่งข่าวพร้อมเวลาอ้างอิงในคำขอนี้ · ยังไม่ตรวจสอบ',
   '17': 'ยังไม่มีผลตลาดที่จับคู่กับ Forecast นี้ · เปิด Register ด้านล่างเพื่อตรวจย้อนหลัง ไม่ถือว่ารายการจำลองเป็นผลจริง',
 };
-const biasLabel = {long: 'ให้น้ำหนักขึ้น', short: 'ให้น้ำหนักลง', wait: 'รอดู'};
+const biasLabel = {long: 'ให้น้ำหนักฝั่ง Long', short: 'ให้น้ำหนักฝั่ง Short', wait: 'ยังไม่ชี้ฝั่ง'};
 
 // Chart-only report sections are shared with the Worker prompt.
 
@@ -35,9 +36,10 @@ function planBlock(plan: DeskPlan | undefined, precision: number) {
   </div>;
 }
 
-export function DeskAnalysisReport({chart, answer, watchLevels}: {
-  chart: ChartAnalysis; answer: ChartAnalysisResult; watchLevels: DeskWatchLevel[];
+export function DeskAnalysisReport({chart, answer, outlook}: {
+  chart: ChartAnalysis; answer: ChartAnalysisResult; outlook: ReturnType<typeof chartDeskOutlook>;
 }) {
+  const {strategic, tactical, watchLevels} = outlook;
   const coverage = [{timeframeSeconds: chart.timeframeSeconds, history: chart.history}, ...(chart.contextFrames ?? [])]
     .sort((a, b) => b.timeframeSeconds - a.timeframeSeconds);
   const levels = chartDeskLevels(chart);
@@ -65,10 +67,18 @@ export function DeskAnalysisReport({chart, answer, watchLevels}: {
   return <section className="chart-analysis-desk-report">
     <div className="desk-executive" aria-live="polite">
       <div className="desk-executive-head"><h3>Trading Desk · TD-v2.0</h3><strong className="desk-wait-chip">{decision.decision}</strong></div>
-      <div className="desk-executive-action">
-        <p><strong>ทำไมยังเข้าไม่ได้:</strong> {decision.reason}</p>
-        <p><strong>รออะไรต่อ:</strong> {decision.next}</p>
-      </div>
+      <dl className="desk-bias">
+        {([[strategic, 'Bias ภาพใหญ่'], [tactical, 'Bias ระหว่างวัน']] as const).map(([reading, label]) => <div key={label}>
+          <dt>{label} <strong data-bias={reading.bias}>{biasLabel[reading.bias]}</strong></dt>
+          <dd>{reading.reason}</dd>
+        </div>)}
+      </dl>
+      <dl className="desk-conditional-plan">
+        <div><dt>ตอนนี้</dt><dd>{decision.reason} {outlook.conflict ? '(รอให้หลักฐานสอดคล้อง)' : '(ยังไม่เข้า)'}</dd></div>
+        <div><dt>รอให้เกิด</dt><dd>{outlook.when}</dd></div>
+        <div><dt>ถ้าผ่าน</dt><dd>{outlook.pass}</dd></div>
+        <div><dt>ถ้าไม่ผ่าน</dt><dd>{outlook.fail}</dd></div>
+      </dl>
       <section className="desk-watch-levels" aria-label="จุดเฝ้ารอ / แนวสำคัญ">
         <h4>จุดเฝ้ารอ / แนวสำคัญ</h4>
         {watchLevels.length ? <ul>
@@ -76,14 +86,10 @@ export function DeskAnalysisReport({chart, answer, watchLevels}: {
             data-price={level.price} data-close-time={level.closedAt} data-source-ref={level.sourceRef}>
             <strong>{level.side === 'upper' ? 'แนวบน' : 'แนวล่าง'} {level.price.toFixed(precision)}</strong>
             <small> · {labels[level.timeframeSeconds]} · ปิด {date.format(level.closedAt * 1000)} ICT · {level.sourceRef}</small>
-            <p>{level.side === 'upper' ? 'ถ้า M15 ปิดเหนือ ให้ดูว่าย่อทดสอบแล้วยังยืนได้ไหม'
-              : 'ถ้า M15 ปิดใต้ ให้ดูว่าดีดกลับผ่านแนวนี้ได้ไหม'}</p>
           </li>)}
         </ul> : <p className="muted">ยังไม่มีระดับที่ยืนยันได้จากแท่งปิด M15 หรือ H1</p>}
       </section>
       <dl className="desk-decision-matrix">
-        <div><dt>Bias ภาพใหญ่</dt><dd>{answer.strategicBias ? biasLabel[answer.strategicBias] : 'ยังไม่สรุป'}</dd></div>
-        <div><dt>Bias ระหว่างวัน</dt><dd>{answer.tacticalBias ? biasLabel[answer.tacticalBias] : 'ยังไม่สรุป'}</dd></div>
         <div><dt>Net RR Gate</dt><dd>{decision.rr}</dd></div>
         <div><dt>Execution</dt><dd>{decision.execution}</dd></div>
       </dl>
