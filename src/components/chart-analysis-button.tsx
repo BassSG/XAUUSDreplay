@@ -235,7 +235,9 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
         : 'ข้อมูลแท่งราคา'}</p>}
       {snapshot && readiness && <p className="muted" data-desk-readiness={readiness.readinessSummary.core}>
         ข้อมูลส่งจริง · {readiness.sourceAvailable ? readiness.source : 'ไม่ระบุ source'} · TF {timeframeLabel(snapshot.timeframeSeconds)}
-        {' · '}แท่งปิด {readiness.barCount} · {readiness.freshness === 'fresh' ? 'สด'
+        {' · '}{snapshot.structureBars?.length
+          ? 'โครงสร้าง ' + snapshot.structureBars.length + ' แท่งปิด · จังหวะล่าสุด ' + readiness.barCount + ' แท่ง'
+          : 'แท่งปิด ' + readiness.barCount} · {readiness.freshness === 'fresh' ? 'สด'
           : readiness.freshness === 'aging' ? 'ใกล้เก่า' : readiness.freshness === 'stale' ? 'เก่า' : 'ไม่ระบุเวลา'}
         {' · '}ส่ง: แท่งราคา{readiness.indicatorNames.length ? ' + ' + readiness.indicatorNames.join(' + ') : ''}
       </p>}
