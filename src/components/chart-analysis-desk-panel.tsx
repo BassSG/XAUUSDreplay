@@ -1,5 +1,5 @@
 import {analysisPeriodWindow, type ChartAnalysis, type ChartAnalysisResult, type DeskPlan} from '../lib/chart-analysis';
-import {deskSections, deskExecutionSections} from '../lib/chart-analysis-desk';
+import {deskSections} from '../lib/chart-analysis-desk';
 import {chartDeskDecision, chartDeskFrameRows, chartDeskLevels, chartDeskReportPlanMetrics,
   chartDeskVisibleText} from '../lib/desk-chart-levels';
 
@@ -35,8 +35,8 @@ function planBlock(plan: DeskPlan | undefined, precision: number) {
   </div>;
 }
 
-export function DeskAnalysisReport({chart, answer, registerError}: {
-  chart: ChartAnalysis; answer: ChartAnalysisResult; registerError?: string;
+export function DeskAnalysisReport({chart, answer}: {
+  chart: ChartAnalysis; answer: ChartAnalysisResult;
 }) {
   const coverage = [{timeframeSeconds: chart.timeframeSeconds, history: chart.history}, ...(chart.contextFrames ?? [])]
     .sort((a, b) => b.timeframeSeconds - a.timeframeSeconds);
@@ -47,6 +47,7 @@ export function DeskAnalysisReport({chart, answer, registerError}: {
   const frames = chartDeskFrameRows(chart);
   const precision = chart.pricePrecision ?? 2;
   const costsVerified = answer.deskPlan?.netQuality === 'verified' && answer.deskPlan.netR !== undefined;
+  const forecastReason = chartDeskVisibleText(answer.reason, costsVerified);
 
   function fallback(id: string) {
     if (id === '03') return chartDeskVisibleText(answer.overview, costsVerified);
@@ -56,24 +57,17 @@ export function DeskAnalysisReport({chart, answer, registerError}: {
       : 'ใช้โครงสร้างราคาจากแท่งปิด Eightcap';
     if (id === '10') return levels.dailySr?.summary;
     if (id === '11') return levels.carryOver?.summary;
-    if (id === '12') return [answer.action, answer.trigger].map(text => chartDeskVisibleText(text, costsVerified)).filter(Boolean).join(' · ');
     if (id === '13') return chartDeskVisibleText(answer.watch, costsVerified);
     if (id === '15') return chartDeskVisibleText(answer.invalidation, costsVerified);
-    if (id === '16') return [answer.onConfirm, answer.onFail].map(text => chartDeskVisibleText(text, costsVerified)).filter(Boolean).join(' · ');
-    if (id === '19') return chartDeskVisibleText(answer.onFail, costsVerified);
-    if (id === '20') return 'WAIT · ' + decision.reason;
     return undefined;
   }
 
   return <section className="chart-analysis-desk-report">
     <div className="desk-executive" aria-live="polite">
-      <div className="desk-executive-head"><h3>Trading Desk · TD-v2.0</h3><strong className="desk-wait-chip">WAIT</strong></div>
-      <p className="desk-executive-context muted">
-        {chart.symbol ?? 'XAUUSD'} · {chart.mode === 'replay' ? 'Replay' : 'Live'} · {labels[chart.timeframeSeconds] ?? chart.timeframeSeconds + 's'} · {date.format(chart.asOf * 1000)} ICT
-      </p>
+      <div className="desk-executive-head"><h3>Trading Desk · TD-v2.0</h3><strong className="desk-wait-chip">{decision.decision}</strong></div>
       <div className="desk-executive-action">
         <p><strong>ทำไมยังเข้าไม่ได้:</strong> {decision.reason}</p>
-        {decision.reason !== decision.next && <p><strong>รออะไรต่อ:</strong> {decision.next}</p>}
+        <p><strong>รออะไรต่อ:</strong> {decision.next}</p>
       </div>
       <dl className="desk-decision-matrix">
         <div><dt>Bias ภาพใหญ่</dt><dd>{answer.strategicBias ? biasLabel[answer.strategicBias] : 'ยังไม่สรุป'}</dd></div>
@@ -81,9 +75,7 @@ export function DeskAnalysisReport({chart, answer, registerError}: {
         <div><dt>Net RR Gate</dt><dd>{decision.rr}</dd></div>
         <div><dt>Execution</dt><dd>{decision.execution}</dd></div>
       </dl>
-      <p className="desk-executive-context muted">PARTIAL · วิเคราะห์จากกราฟ · ชุดข้อมูลเสริมยังไม่ครบ</p>
     </div>
-    {registerError && <p className="negative" data-desk-register-error role="alert">{registerError}</p>}
     <details className="desk-diagnostics desk-full-report">
       <summary>รายงานฉบับเต็ม · 20 หัวข้อ</summary>
     <p className="muted">แท่งปิด Eightcap MT5 · TF {labels[chart.timeframeSeconds] ?? chart.timeframeSeconds + 's'}
@@ -108,18 +100,22 @@ export function DeskAnalysisReport({chart, answer, registerError}: {
           + ' · Daily SR ภายนอก / AMM: ยังไม่ได้ยืนยัน' : id === '11' ? levels.carryOver?.summary : undefined;
         return <details key={id}>
           <summary>{id} · {label}</summary>
-          {id === '14' ? planBlock(answer.deskPlan, precision)
+          {id === '14' ? (answer.blocked ? <p>{decision.reason}</p> : planBlock(answer.deskPlan, precision))
             : id === '18' ? <ul className="chart-analysis-desk-list" aria-label="ตรวจหลักฐานก่อนเข้า ไม่ใช่คะแนน">
-              {decision.bars.map(row => <li key={row.label}>{row.label} · {row.pass ? 'ข้อมูลแท่งพร้อม' : 'ยังไม่พร้อม'}</li>)}
+              {decision.bars.map(row => <li key={row.label}>{row.label} · {row.detail}</li>)}
               <li>M15 Setup · {decision.setup === 'PENDING' ? 'ยังไม่ยืนยัน' : 'ไม่มีหลักฐานแท่งที่ใช้ได้'}</li>
               <li>M5 Trigger · {decision.trigger === 'PENDING' ? 'ยังไม่ยืนยัน' : 'ไม่มีหลักฐานแท่งที่ใช้ได้'}</li>
               <li>Net RR Gate · {decision.rr} · ไม่ใช้ชดเชยเงื่อนไขเข้า</li>
               <li>Execution · {decision.execution} · {decision.reason}</li>
             </ul>
-            : id === '01' || id === '19' ? <p>{decision.reason} · {decision.next}</p>
-            : id === '20' ? <p>{fallback(id)}</p>
-            : <p>{external[id] ?? computed ?? (answer.blocked && deskExecutionSections.has(id)
-              ? decision.reason : modelText ?? fallback(id)) ?? 'ยังไม่มีหลักฐานเพียงพอ'}</p>}
+            : id === '01' ? <>
+              <p>{decision.reason} · {decision.next}</p>
+              {!answer.blocked && forecastReason && forecastReason !== 'WAIT' && forecastReason !== decision.reason &&
+                <p><strong>เหตุผลจากการวิเคราะห์</strong> · {forecastReason}</p>}
+            </>
+            : id === '12' || id === '16' || id === '19' ? <p>{decision.next}</p>
+            : id === '20' ? <p>{decision.decision} · {decision.reason}</p>
+            : <p>{external[id] ?? computed ?? modelText ?? fallback(id) ?? 'ยังไม่มีหลักฐานเพียงพอ'}</p>}
     {id === '11' && levels.structure && <div className="chart-analysis-structure" data-structure-bars={levels.structure.barCount}>
       <strong>โครงสร้าง {labels[levels.structure.timeframeSeconds] ?? levels.structure.timeframeSeconds + 's'} ·
         {' ' + number.format(levels.structure.barCount) + ' แท่งปิด'}</strong>

@@ -1,4 +1,4 @@
-import {analysisPeriodWindow, deskExecutionBlock, type ChartAnalysis, type DeskPlan} from './chart-analysis.ts';
+import {analysisPeriodWindow, type ChartAnalysis, type DeskPlan} from './chart-analysis.ts';
 import {summarizeDeskSessions} from './chart-analysis-desk.ts';
 import {deriveDeskStructure, type DeskStructureLevel} from './desk-chart-structure.ts';
 
@@ -105,40 +105,25 @@ export function chartDeskVisibleText(text: string | undefined, costsVerified: bo
   return visible || 'WAIT';
 }
 
-export function chartDeskExecutionWait(chart: ChartAnalysis, plan?: DeskPlan, blocked?: string) {
-  if (blocked) return blocked;
-  const frameWait = deskExecutionBlock(chart);
-  if (frameWait) return frameWait;
-  if (!plan) return 'ยังไม่มี Entry / SL / TP1';
-  if (plan.netQuality !== 'verified') return 'ยังไม่ยืนยันต้นทุนจริง';
-  if (!plan.pass) return 'Net RR ' + (plan.netR ?? 0).toFixed(2) + ' ต่ำกว่า 1.10';
-  return undefined;
-}
-
-/** Hide cost-source placeholders in the report while preserving the internal WAIT reason. */
-export function chartDeskReportExecution(chart: ChartAnalysis, plan?: DeskPlan, blocked?: string):
-  {state: 'WAIT' | 'CONDITIONAL'; reason?: string} {
-  const reason = chartDeskExecutionWait(chart, plan, blocked);
-  if (!reason) return {state: 'CONDITIONAL'};
-  if (plan && plan.netQuality !== 'verified' && !blocked && !deskExecutionBlock(chart))
-    return {state: 'WAIT'};
-  return {state: 'WAIT', reason};
-}
-
 /** The current Worker supplies commentary and chart references, not structured, verified setup/trigger events. */
 export function chartDeskDecision(chart: ChartAnalysis, plan?: DeskPlan, blocked?: string) {
-  const bars = [freshFrame(chart, M15, 'M15'), freshFrame(chart, 300, 'M5')];
+  const m15 = freshFrame(chart, M15, 'M15');
+  const m5 = freshFrame(chart, 300, 'M5');
+  const bars = [m15, m5];
   const rr = !plan || plan.netQuality !== 'verified' || plan.netR === undefined ? 'UNKNOWN'
-    : plan.pass && plan.netR >= 1.10 ? 'PASS' : 'FAIL';
-  const pending = !bars[0].pass ? 'รอข้อมูลแท่ง M15' : !bars[1].pass ? 'รอข้อมูลแท่ง M5'
-    : 'รอ M15 ยืนยัน Setup แล้วจึงตรวจ M5 ปิดยืนยัน Trigger';
-  const reason = blocked || (!bars.every(row => row.pass) ? pending
+    : plan.pass ? 'PASS' : 'FAIL';
+  const missingFrames = [!m15.pass && 'M15', !m5.pass && 'M5'].filter(Boolean).join(' / ');
+  const reason = blocked || (missingFrames ? 'ข้อมูลแท่งปิดล่าสุดยังไม่พร้อม (' + missingFrames + ')'
     : rr === 'FAIL' ? 'Net RR ต่ำกว่า 1.10'
     : !plan ? 'ยังไม่มี Entry / SL / TP1 ที่ตรวจได้'
-    : rr === 'UNKNOWN' ? 'ยังยืนยัน Net RR หลังต้นทุนไม่ได้' : pending);
-  return {decision: 'WAIT', execution: 'BLOCKED', rr, reason, next: pending, bars,
-    setup: bars[0].pass ? 'PENDING' : 'UNKNOWN',
-    trigger: bars[1].pass ? 'PENDING' : 'UNKNOWN'} as const;
+    : rr === 'UNKNOWN' ? 'ยังยืนยัน Net RR หลังต้นทุนไม่ได้' : 'ยังไม่ยืนยัน M15 Setup และ M5 Trigger');
+  const next = rr === 'FAIL' ? 'รอแผนที่ Net RR ถึงเกณฑ์ แล้วทวน M15 Setup และ M5 Trigger'
+    : blocked ? 'รอประเมินแผนใหม่เมื่อแท่งปิด แล้วทวน M15 Setup และ M5 Trigger'
+    : missingFrames ? 'รอแท่ง ' + missingFrames + ' ปิด แล้วทวน M15 Setup และ M5 Trigger'
+    : 'รอ M15 ยืนยัน Setup แล้วจึงตรวจ M5 ปิดยืนยัน Trigger';
+  return {decision: 'WAIT', execution: 'BLOCKED', rr, reason, next, bars,
+    setup: m15.pass ? 'PENDING' : 'UNKNOWN',
+    trigger: m5.pass ? 'PENDING' : 'UNKNOWN'} as const;
 }
 
 export function chartDeskFrameRows(chart: ChartAnalysis) {

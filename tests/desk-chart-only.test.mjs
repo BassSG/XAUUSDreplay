@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {captureChartAnalysis, reviewAnalysisPlan, deskExecutionBlock} from '../src/lib/chart-analysis.ts';
 import {chartDeskSections, deskSections} from '../src/lib/chart-analysis-desk.ts';
-import {chartDeskChecklist, chartDeskDecision, chartDeskFrameRows, chartDeskExecutionWait, chartDeskLevels,
-  chartDeskReportExecution, chartDeskReportPlanMetrics, chartDeskVisibleText} from '../src/lib/desk-chart-levels.ts';
+import {chartDeskChecklist, chartDeskDecision, chartDeskFrameRows, chartDeskLevels,
+  chartDeskReportPlanMetrics, chartDeskVisibleText} from '../src/lib/desk-chart-levels.ts';
 
 const asOf = Date.parse('2026-12-03T10:00:00Z') / 1000;
 const bar = (time, open, high, low, close) => ({time, open, high, low, close});
@@ -63,11 +63,13 @@ test('a chart plan stays conditional when costs are simulated but never passes f
   assert.equal(review.plan.bias, 'wait');
   assert.equal(review.deskPlan.netQuality, 'simulated');
   assert.equal(review.deskPlan.pass, false);
-  assert.match(chartDeskExecutionWait(simulated, review.deskPlan), /ต้นทุนจริง/);
+  const decision = chartDeskDecision(simulated, review.deskPlan);
+  assert.match(decision.reason, /ยังยืนยัน Net RR/);
   const checks = chartDeskChecklist(simulated, review.deskPlan);
   assert.ok(!checks.some(check => /ต้นทุน|Net RR|Bid\/Ask/.test(check.label + ' ' + check.detail)));
   assert.equal(chartDeskReportPlanMetrics(review.deskPlan).netR, undefined);
-  assert.deepEqual(chartDeskReportExecution(simulated, review.deskPlan), {state: 'WAIT'});
+  assert.equal(decision.decision, 'WAIT');
+  assert.equal(decision.execution, 'BLOCKED');
 });
 
 test('verified chart costs expose Net RR while unverified plans expose only Gross RR and WAIT', () => {
@@ -76,7 +78,7 @@ test('verified chart costs expose Net RR while unverified plans expose only Gros
   const unverified = {...verified, netR: undefined, cost: undefined, netQuality: 'missing', pass: false,
     notes: ['ไม่มี Bid/Ask และต้นทุนจริงครบ จึงแสดงเฉพาะ Gross RR']};
   assert.deepEqual(chartDeskReportPlanMetrics(unverified), {grossR: 2.4, netR: undefined, pass: false});
-  assert.deepEqual(chartDeskReportExecution(chart, unverified), {state: 'WAIT'});
+  assert.equal(chartDeskDecision(chart, unverified).rr, 'UNKNOWN');
   assert.equal(chartDeskVisibleText('โครงสร้างยังรอ. ยังไม่ยืนยันต้นทุนจริง · WAIT', false), 'โครงสร้างยังรอ.');
   assert.equal(chartDeskVisibleText('ยังไม่ยืนยันต้นทุนจริง · WAIT', false), 'WAIT');
   assert.equal(chartDeskVisibleText('รอ M15 ปิดเหนือ 3658.18 หรือใต้ 3647.80. ยังไม่ยืนยันต้นทุนจริง', false), 'รอ M15 ปิดเหนือ 3658.18 หรือใต้ 3647.80.');
@@ -116,6 +118,10 @@ test('verified costs below 1.10 still block the chart plan', () => {
   const review = reviewAnalysisPlan(verified, lowTarget);
   assert.match(review.blocked, /Net RR/);
   assert.equal(review.plan.bias, 'wait');
+  const decision = chartDeskDecision(verified, review.deskPlan, review.blocked);
+  assert.equal(decision.rr, 'FAIL');
+  assert.equal(decision.execution, 'BLOCKED');
+  assert.match(decision.next, /รอแผนที่ Net RR/);
 });
 
 test('the report keeps only chart-derived sections', () => {
@@ -138,6 +144,7 @@ test('fresh candles and passing Net RR do not verify Setup or Trigger', () => {
   assert.equal(gate.trigger, 'PENDING');
   assert.equal(gate.decision, 'WAIT');
   assert.equal(gate.execution, 'BLOCKED');
+  assert.match(gate.reason, /ยังไม่ยืนยัน M15 Setup และ M5 Trigger/);
   assert.match(gate.next, /M15.*M5/);
 });
 
@@ -148,6 +155,9 @@ test('a still-open bar cannot supply M5 trigger or inflate TF coverage', () => {
   assert.equal(gate.bars[1].pass, false);
   assert.equal(gate.trigger, 'UNKNOWN');
   assert.equal(gate.rr, 'UNKNOWN');
+  assert.match(gate.reason, /ข้อมูลแท่งปิดล่าสุดยังไม่พร้อม \(M5\)/);
+  assert.match(gate.next, /รอแท่ง M5 ปิด/);
+  assert.equal(gate.execution, 'BLOCKED');
   assert.equal(chartDeskFrameRows(future).find(row => row.seconds === 300).close, undefined);
   assert.match(deskExecutionBlock(future), /M5/);
 });

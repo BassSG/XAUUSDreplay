@@ -21,6 +21,7 @@ import {isTradingDesk} from '../lib/chart-analysis-desk';
 import {chartEvidence, type DeskChartEvidence} from '../lib/desk-chart-evidence';
 import {writeDeskAudit} from '../lib/desk-sources';
 import {registerAnalysisForecast, type DeskRecord} from '../lib/desk-register';
+import {chartDeskDecision} from '../lib/desk-chart-levels';
 import {ChartAnalysisRegister} from './chart-analysis-register';
 import {DeskAnalysisReport} from './chart-analysis-desk-panel';
 import './chart-analysis.css';
@@ -98,6 +99,16 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
     return () => { current = false; };
   }, [snapshot]);
 
+  function showReport() {
+    const report = dialog.current;
+    if (!report || report.open) return;
+    if (desk) {
+      for (const section of report.querySelectorAll<HTMLDetailsElement>('details[open]')) section.open = false;
+    }
+    report.showModal();
+    report.scrollTop = 0;
+  }
+
   async function request(captured: ChartAnalysis) {
     if (running.current) return;
     running.current = true;
@@ -139,32 +150,39 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
         // Verify again on the client: the chart must never draw a branch that
         // the plan itself contradicts, even with an older Worker response.
         const review = reviewAnalysisPlan(chart, parsed.data);
-        const verifiedPlan = review.deskPlan ?? (isTradingDesk(chart)
-          ? deskTradePlan(chart, {...review.plan, blocked: review.blocked}) : undefined);
+        const blocked = review.blocked ?? parsed.data.blocked;
+        const rejectedPlan = review.deskPlan ?? parsed.data.deskPlan;
+        const failedRR = rejectedPlan?.netQuality === 'verified' && !rejectedPlan.pass ? rejectedPlan : undefined;
+        // A Worker rejection removes the scenario and refs needed to recompute RR.
+        // Retain a failed RR for display without restoring the rejected plan.
+        const verifiedPlan = blocked ? failedRR : review.deskPlan ??
+          (isTradingDesk(chart) ? deskTradePlan(chart, review.plan) : undefined);
         const verified: ChartAnalysisResult = {...parsed.data, ...review.plan,
           deskPlan: verifiedPlan,
-          blocked: review.blocked ?? parsed.data.blocked,
+          blocked,
           notes: review.notes.length ? review.notes : parsed.data.notes,
-          rules: review.blocked ? [] : parsed.data.rules};
+          rules: blocked ? [] : parsed.data.rules};
         setAnswer(verified);
+        const marks = blocked ? [] : resolveChartAnalysisMarks(chart, verified.markerRefs);
         if (isTradingDesk(chart)) {
-          const marks = resolveChartAnalysisMarks(chart, verified.markerRefs);
+          const auditPlan = blocked ? undefined : verifiedPlan;
           const invalidation = marks.find(mark => mark.kind === 'invalidation');
           const confirmation = marks.find(mark => mark.kind === 'confirmation');
           writeDeskAudit({asOf: chart.asOf, mode: chart.mode, symbol: chart.symbol,
             timeframeSeconds: chart.timeframeSeconds, triggerTimeframeSeconds: analysisPeriods['5m'], bias: verified.bias,
-            direction: verified.direction ?? verified.deskPlan?.direction ??
+            direction: verified.direction ?? auditPlan?.direction ??
               (verified.bias === 'long' || verified.bias === 'short' ? verified.bias : undefined),
-            entry: verified.deskPlan?.entry, stop: verified.deskPlan?.stop ?? invalidation?.low,
-            target: verified.deskPlan?.target, confirmation: confirmation?.low});
+            entry: auditPlan?.entry, stop: auditPlan?.stop ?? invalidation?.low,
+            target: auditPlan?.target, confirmation: confirmation?.low});
         }
-        const marks = resolveChartAnalysisMarks(chart, verified.markerRefs);
-        const path = resolveAnalysisPath(chart, verified);
+        const path = blocked ? [] : resolveAnalysisPath(chart, verified);
         const steps = analysisSteps(verified, marks, chart.pricePrecision ?? 2, path);
+        const executionWait = desk ? chartDeskDecision(chart, verifiedPlan, blocked).next : undefined;
         onPublish({bias: verified.bias, asOf: chart.asOf, marks, steps, path,
           lastBarTime: chart.bars.at(-1)?.time ?? chart.asOf,
           pricePrecision: chart.pricePrecision ?? 2,
-          openDetails: () => { if (!dialog.current?.open) dialog.current?.showModal(); }});
+          executionWait,
+          openDetails: showReport});
         try {
           const evidence = await chartEvidence(chart);
           const record = await registerAnalysisForecast({chart, result: verified, marks, path, evidence});
@@ -196,10 +214,7 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
     beforeRun?.();
     const chart = capture();
     if (!chart) { setError('ข้อมูลกราฟยังไม่พร้อม กรุณาลองใหม่'); return; }
-    if (dialog.current) {
-      if (!dialog.current.open) dialog.current.showModal();
-      dialog.current.scrollTop = 0;
-    }
+    showReport();
     onBegin();
     setSnapshot(chart);
     setAnswer(undefined);
@@ -253,11 +268,11 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
         <h2>ปุ่มวิเศษ</h2>
         <form method="dialog"><button type="submit" className="icon-button" aria-label="ปิด"><X size={20}/></button></form>
       </header>
-      {desk && snapshot && answer && <DeskAnalysisReport chart={snapshot} answer={answer}
-        registerError={registerError}/>}
+      {desk && snapshot && answer && <DeskAnalysisReport chart={snapshot} answer={answer}/>}
+      {registerError && <p className="negative" data-desk-register-error role="alert">{registerError}</p>}
       {loading && <p role="status">{stage || 'กำลังวิเคราะห์'}…</p>}
       {error && <p className="negative" role="alert">{error}</p>}
-      {snapshot && (desk ? <details className="desk-diagnostics chart-analysis-context" key={snapshot.asOf}>
+      {snapshot && (desk ? <details className="desk-diagnostics chart-analysis-context">
         <summary>รายละเอียดข้อมูลกราฟและโมเดล</summary>
         {answer && <p className="chart-analysis-model">{answer.provider === 'free'
           ? 'DeepSeek V4.1 Flash Free' : 'DeepSeek V4.1 Flash · Go'}</p>}
@@ -293,8 +308,7 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
       })()}
       {desk && (answer || !loading) && <details className="desk-diagnostics desk-register-panel">
         <summary>Register · ประวัติการวิเคราะห์และ Audit{register && <small className="desk-register-saved"> · บันทึกแล้ว</small>}</summary>
-        <ChartAnalysisRegister currentRecord={register} onCurrentRecordChange={setRegister}
-          onSaveFailure={message => setRegisterError(message)}/>
+        <ChartAnalysisRegister currentRecord={register} onCurrentRecordChange={setRegister}/>
       </details>}
     </dialog>
   </>;

@@ -48,10 +48,9 @@ function forecastSummary(forecast: DeskForecast) {
     forecast.plan.invalidation, forecast.plan.reason].filter(Boolean).join(' · ');
 }
 
-export function ChartAnalysisRegister({currentRecord, onCurrentRecordChange, onSaveFailure}: {
+export function ChartAnalysisRegister({currentRecord, onCurrentRecordChange}: {
   currentRecord?: DeskRecord;
   onCurrentRecordChange: (record: DeskRecord) => void;
-  onSaveFailure: (message: string) => void;
 }) {
   const fileInput = useRef<HTMLInputElement>(null);
   const [records, setRecords] = useState<DeskRecord[]>([]);
@@ -74,8 +73,13 @@ export function ChartAnalysisRegister({currentRecord, onCurrentRecordChange, onS
     let active = true;
     listDeskRecords().then(rows => {
       if (!active) return;
-      setRecords(currentRecord ? withRecord(rows, currentRecord) : rows);
-      setSelectedSetupId(currentRecord?.setupId ?? rows[0]?.setupId ?? '');
+      // An analysis can save and select its new setup while this read is pending.
+      setRecords(current => {
+        const currentIds = new Set(current.map(record => record.setupId));
+        return [...current, ...rows.filter(record => !currentIds.has(record.setupId))]
+          .sort((left, right) => right.createdAt - left.createdAt);
+      });
+      setSelectedSetupId(current => current || rows[0]?.setupId || '');
     }).catch(() => {
       if (active) setError('อ่าน Register จากเบราว์เซอร์ไม่ได้');
     });
@@ -131,15 +135,12 @@ export function ChartAnalysisRegister({currentRecord, onCurrentRecordChange, onS
       });
       acceptRecord(result.record);
       setNow(recordedAt);
-      onSaveFailure('');
       setNote('');
       setFeedback(result.afterCutoff
         ? 'บันทึกการตัดสินใจหลัง cutoff แล้ว โดยคงหลักฐานและ cutoff เดิม ไม่สร้าง fill'
         : 'บันทึกการตัดสินใจแล้ว โดยแยกเวลาเหตุการณ์กับเวลาบันทึกจริง');
     } catch {
-      const message = 'บันทึก Register ไม่สำเร็จ ตรวจพื้นที่จัดเก็บของเบราว์เซอร์แล้วลองใหม่';
-      setError(message);
-      onSaveFailure(message);
+      setError('บันทึก Register ไม่สำเร็จ ตรวจพื้นที่จัดเก็บของเบราว์เซอร์แล้วลองใหม่');
     } finally {
       setBusy(false);
     }
@@ -173,14 +174,11 @@ export function ChartAnalysisRegister({currentRecord, onCurrentRecordChange, onS
       const saved = await appendDeskRecord(revised);
       acceptRecord(saved);
       setNow(recordedAt);
-      onSaveFailure('');
       setFeedback(at > latest.cutoffAt
         ? 'เพิ่ม Forecast revision หลัง cutoff แล้ว โดยคง cutoff และหลักฐานเดิม ประวัติยังอยู่ครบ'
         : 'เพิ่ม Forecast revision แล้ว โดยแยกเวลาเหตุการณ์กับเวลาบันทึกจริง ประวัติเดิมยังอยู่ครบ');
     } catch {
-      const message = 'บันทึก Forecast revision ไม่สำเร็จ รายการเดิมยังคงอยู่';
-      setError(message);
-      onSaveFailure(message);
+      setError('บันทึก Forecast revision ไม่สำเร็จ รายการเดิมยังคงอยู่');
     } finally {
       setBusy(false);
     }
