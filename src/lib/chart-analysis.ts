@@ -550,6 +550,22 @@ export function resolveAnalysisPath(
   return target.length ? target : resolveConditionalPath(chart, plan);
 }
 
+function hasMeasuredDeskQuote(quote: BidAsk | undefined, asOf: number): quote is BidAsk {
+  return Boolean(quote && quote.time <= asOf && asOf - quote.time <= 2 * 60 * 60 &&
+    quote.ask >= quote.bid && quote.status === 'live');
+}
+
+function roundTripDeskCost(costs: CostModel, spread: number) {
+  return spread + 2 * costs.slippage + 2 * costs.commissionPerLot / costs.contractSize;
+}
+
+export function chartBrokerCost(costs: CostModel | undefined, quote: BidAsk, asOf: number) {
+  if (costs?.basis !== 'broker' || costs.observedAt > asOf || asOf - costs.observedAt > 2 * 60 * 60 ||
+    !hasMeasuredDeskQuote(quote, asOf)) return undefined;
+  const cost = roundTripDeskCost(costs, quote.ask - quote.bid);
+  return Number.isFinite(cost) && cost >= 0 ? cost : undefined;
+}
+
 // Calculate gross RR from verified chart references even when broker costs
 // are missing. Net RR may be shown as simulated, but it can pass only when a
 // fresh broker cost model and measured live Bid/Ask are both present.
@@ -580,15 +596,13 @@ export function deskTradePlan(
   const grossR = reward / risk;
   const costs = chart.costs;
   const quote = chart.bidAsk;
-  const hasMeasuredQuote = Boolean(quote && quote.time <= chart.asOf && chart.asOf - quote.time <= 2 * 60 * 60 &&
-    quote.ask >= quote.bid && quote.status === 'live');
-  const freshCosts = Boolean(costs && costs.observedAt <= chart.asOf && chart.asOf - costs.observedAt <= 2 * 60 * 60);
-  const spread = costs?.basis === 'broker' && hasMeasuredQuote && quote ? quote.ask - quote.bid : costs?.spread;
-  const cost = costs && spread !== undefined
-    ? spread + 2 * costs.slippage + 2 * costs.commissionPerLot / costs.contractSize : undefined;
+  const measuredCost = quote && chartBrokerCost(costs, quote, chart.asOf);
+  const spread = costs?.basis === 'broker' && hasMeasuredDeskQuote(quote, chart.asOf)
+    ? quote.ask - quote.bid : costs?.spread;
+  const cost = costs && spread !== undefined ? roundTripDeskCost(costs, spread) : undefined;
   if (cost !== undefined && (!Number.isFinite(cost) || cost < 0)) return undefined;
   const netR = cost === undefined ? undefined : (reward - cost) / (risk + cost);
-  const netQuality = !costs ? 'missing' : costs.basis === 'broker' && freshCosts && hasMeasuredQuote ? 'verified' : 'simulated';
+  const netQuality = !costs ? 'missing' : measuredCost !== undefined ? 'verified' : 'simulated';
   const notes = ['Entry ' + (entryPoint.kind === 'retest' ? 'retest' : entryPoint.kind === 'zone' ? 'โซน' : 'confirm') + ' · TP1 เดียว'];
   if (cost !== undefined) notes.push((netQuality === 'verified'
     ? 'Net RR คำนวณจาก spread Bid/Ask จริงและต้นทุน broker ที่ timestamp สด'

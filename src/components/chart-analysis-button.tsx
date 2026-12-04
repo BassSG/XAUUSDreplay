@@ -1,4 +1,4 @@
-import {useEffect, useRef, useState} from 'react';
+import {useEffect, useMemo, useRef, useState} from 'react';
 import {Loader2, Sparkles, X} from 'lucide-react';
 import type {ChartAnalysisLayerContent} from './chart-analysis-layer';
 import {
@@ -22,6 +22,7 @@ import {chartEvidence, type DeskChartEvidence} from '../lib/desk-chart-evidence'
 import {writeDeskAudit} from '../lib/desk-sources';
 import {registerAnalysisForecast, type DeskRecord} from '../lib/desk-register';
 import {chartDeskOutlook} from '../lib/desk-chart-outlook';
+import {deskEntryPlan} from '../lib/desk-entry-plan';
 import {ChartAnalysisRegister} from './chart-analysis-register';
 import {DeskAnalysisReport} from './chart-analysis-desk-panel';
 import './chart-analysis.css';
@@ -68,9 +69,11 @@ const endpoint = local ? import.meta.env.BASE_URL + 'api/chart-analysis'
   : 'https://xauusd-replay-analysis.bass1135.workers.dev/api/chart-analysis';
 const biasNames = {long: 'ให้น้ำหนักฝั่ง Long', short: 'ให้น้ำหนักฝั่ง Short', wait: 'รอดู'};
 
-export default function ChartAnalysisButton({capture, loadContext, desk, disabled, beforeRun, onBegin, onPublish}: {
+export default function ChartAnalysisButton({capture, loadContext, desk, deskQuote, marketNow, disabled, beforeRun, onBegin, onPublish}: {
   capture: () => ChartAnalysis | null; disabled?: boolean; beforeRun?: () => void;
   desk?: boolean;
+  deskQuote?: ChartAnalysis['bidAsk'];
+  marketNow?: () => number;
   loadContext?: (period: AnalysisPeriod, chart: ChartAnalysis, signal: AbortSignal) => Promise<ChartAnalysisContextSource['bars']>;
   onBegin: () => void;
   onPublish: (layer: ChartAnalysisLayerContent) => void;
@@ -82,12 +85,28 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
   const [snapshot, setSnapshot] = useState<ChartAnalysis>();
   const [loading, setLoading] = useState(false);
   const [stage, setStage] = useState('');
-  const [report, setReport] = useState<{answer: ChartAnalysisResult; outlook?: ReturnType<typeof chartDeskOutlook>}>();
-  const answer = report?.answer;
+  const [answer, setReport] = useState<ChartAnalysisResult>();
+  const [contextReady, setContextReady] = useState(false);
+  const [visible, setVisible] = useState(false);
+  const [clockTick, setClockTick] = useState(0);
   const [error, setError] = useState('');
   const [readiness, setReadiness] = useState<DeskChartEvidence>();
   const [register, setRegister] = useState<DeskRecord>();
   const [registerError, setRegisterError] = useState('');
+
+  useEffect(() => {
+    if (!desk || !visible || snapshot?.mode !== 'live') return;
+    const interval = setInterval(() => setClockTick(tick => tick + 1), 1000);
+    return () => clearInterval(interval);
+  }, [desk, visible, snapshot?.mode]);
+
+  const outlook = useMemo(() => desk && snapshot ? chartDeskOutlook(snapshot, answer ?? {}) : undefined,
+    [desk, snapshot, answer]);
+  const entry = useMemo(() => {
+    if (!desk || !snapshot || !contextReady) return;
+    return deskEntryPlan(snapshot, snapshot.mode === 'live'
+      ? {now: marketNow?.() ?? snapshot.asOf, quote: deskQuote} : undefined);
+  }, [desk, snapshot, contextReady, marketNow, deskQuote, clockTick]);
 
   useEffect(() => {
     let current = true;
@@ -108,6 +127,7 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
     }
     report.showModal();
     report.scrollTop = 0;
+    setVisible(true);
   }
 
   async function request(captured: ChartAnalysis) {
@@ -133,6 +153,7 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
       }
       if (controller.signal.aborted) return;
       setSnapshot(chart);
+      setContextReady(true);
       setStage('กำลังวิเคราะห์');
       const response = await fetch(endpoint, {
         method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(chart),
@@ -164,7 +185,7 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
           notes: review.notes.length ? review.notes : parsed.data.notes,
           rules: blocked ? [] : parsed.data.rules};
         const outlook = desk ? chartDeskOutlook(chart, verified) : undefined;
-        setReport({answer: verified, outlook});
+        setReport(verified);
         const marks = blocked ? [] : resolveChartAnalysisMarks(chart, verified.markerRefs);
         if (isTradingDesk(chart)) {
           const auditPlan = blocked ? undefined : verifiedPlan;
@@ -179,11 +200,12 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
         }
         const path = blocked ? [] : resolveAnalysisPath(chart, verified);
         const steps = analysisSteps(verified, marks, chart.pricePrecision ?? 2, path);
+        const plan = desk ? deskEntryPlan(chart) : undefined;
         onPublish({bias: outlook?.bias ?? verified.bias, asOf: chart.asOf, steps,
-          marks: desk ? [] : marks, path: desk ? [] : path, watchLevels: outlook?.watchLevels,
+          marks: desk ? [] : marks, path: desk ? [] : path, watchLevels: plan?.levels ?? outlook?.watchLevels,
           lastBarTime: chart.bars.at(-1)?.time ?? chart.asOf,
           pricePrecision: chart.pricePrecision ?? 2,
-          executionWait: outlook?.when,
+          executionWait: plan?.next ?? outlook?.when,
           openDetails: showReport});
         try {
           const evidence = await chartEvidence(chart);
@@ -215,15 +237,17 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
     if (running.current || loading) return;
     beforeRun?.();
     const chart = capture();
-    if (!chart) { setError('ข้อมูลกราฟยังไม่พร้อม กรุณาลองใหม่'); return; }
+    if (!chart && !desk) { setError('ข้อมูลกราฟยังไม่พร้อม กรุณาลองใหม่'); return; }
     showReport();
+    if (dialog.current) dialog.current.scrollTop = 0;
     onBegin();
-    setSnapshot(chart);
+    setSnapshot(chart ?? undefined);
     setReport(undefined);
+    setContextReady(false);
     setError('');
     setRegister(undefined);
     setRegisterError('');
-    void request(chart);
+    if (chart) void request(chart);
   }
 
   const chartContext = snapshot && <>
@@ -255,26 +279,36 @@ export default function ChartAnalysisButton({capture, loadContext, desk, disable
   if (!local && !production) return null;
 
   return <>
-    <span className="chart-analysis-trigger" data-loading={loading || undefined}>
+    <span className={'chart-analysis-trigger' + (desk ? ' chart-analysis-trigger-desk' : '')} data-loading={loading || undefined}>
       <button type="button" className="chart-analysis-icon" aria-label={loading ? 'กำลังวิเคราะห์กราฟ' : 'ปุ่มวิเศษ · วิเคราะห์กราฟ'}
         aria-busy={loading} title={loading ? 'กำลังวิเคราะห์' : 'ปุ่มวิเศษ · วิเคราะห์กราฟ'}
         disabled={disabled || loading} onClick={open}>
-        {loading ? <Loader2 className="chart-analysis-spinner" size={18} aria-hidden="true"/> : <Sparkles size={18} aria-hidden="true"/>}
+        {loading ? <Loader2 className="chart-analysis-spinner" size={20} aria-hidden="true"/> : <Sparkles size={20} aria-hidden="true"/>}
+        {desk && <span className="chart-analysis-trigger-label">ปุ่มวิเศษ</span>}
       </button>
       {loading && <span className="chart-analysis-loading" role="status" aria-live="polite">กำลังวิเคราะห์</span>}
       {(registerError || (error && !loading)) && <span className="chart-analysis-load-error" role="alert"
         data-chart-register-error={registerError || undefined}>{registerError || error}</span>}
     </span>
-    <dialog ref={dialog} className={'modal chart-analysis-dialog' + (desk ? ' chart-analysis-dialog-desk' : '')} aria-label="ปุ่มวิเศษ · วิเคราะห์กราฟ" aria-modal="true">
+    <dialog ref={dialog} className={'modal chart-analysis-dialog' + (desk ? ' chart-analysis-dialog-desk' : '')}
+      aria-label="ปุ่มวิเศษ · วิเคราะห์กราฟ" aria-modal="true" onClose={() => setVisible(false)}>
       <header className="modal-head">
-        <h2>ปุ่มวิเศษ</h2>
-        <form method="dialog"><button type="submit" className="icon-button" aria-label="ปิด"><X size={20}/></button></form>
+        <h2>{desk ? 'Trading Desk' : 'ปุ่มวิเศษ'}</h2>
+        <div className="desk-dialog-actions">
+          {desk && <button type="button" onClick={open} disabled={loading} className="desk-refresh">วิเคราะห์ใหม่</button>}
+          <form method="dialog"><button type="submit" className="icon-button" aria-label="ปิด"><X size={20}/></button></form>
+        </div>
       </header>
-      {desk && snapshot && report?.outlook && <DeskAnalysisReport chart={snapshot} answer={report.answer}
-        outlook={report.outlook}/>}
+      {desk && snapshot && outlook && entry && <DeskAnalysisReport chart={snapshot} answer={answer}
+        outlook={outlook} entry={entry}/>}
+      {desk && !snapshot && !loading && <div className="desk-executive" data-desk-phase="unavailable">
+        <div className="desk-executive-head"><h3>พักแผน · ข้อมูลไม่พร้อม</h3><strong className="desk-wait-chip">WAIT</strong></div>
+        <p className="desk-next-action">รอกราฟได้รับแท่งปิดจาก Eightcap MT5 แล้วกดวิเคราะห์ใหม่</p>
+      </div>}
       {registerError && <p className="negative" data-desk-register-error role="alert">{registerError}</p>}
-      {loading && <p role="status">{stage || 'กำลังวิเคราะห์'}…</p>}
-      {error && <p className="negative" role="alert">{error}</p>}
+      {loading && <p role="status">{entry ? 'กำลังโหลดรายงานเสริม' : stage || 'กำลังวิเคราะห์'}…</p>}
+      {error && <p className={entry ? 'muted' : 'negative'} role={entry ? 'status' : 'alert'}>
+        {entry && 'รายงานเสริม · '}{error}</p>}
       {snapshot && (desk ? <details className="desk-diagnostics chart-analysis-context">
         <summary>รายละเอียดข้อมูลกราฟและโมเดล</summary>
         {answer && <p className="chart-analysis-model">{answer.provider === 'free'

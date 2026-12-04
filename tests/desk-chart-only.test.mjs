@@ -6,6 +6,7 @@ import {chartDeskSections, deskSections} from '../src/lib/chart-analysis-desk.ts
 import {chartDeskChecklist, chartDeskDecision, chartDeskFrameRows, chartDeskLevels, chartDeskWatchLevels,
   chartDeskReportPlanMetrics, chartDeskVisibleText} from '../src/lib/desk-chart-levels.ts';
 import {chartDeskOutlook} from '../src/lib/desk-chart-outlook.ts';
+import {deskEntryPlan} from '../src/lib/desk-entry-plan.ts';
 
 const asOf = Date.parse('2026-12-03T10:00:00Z') / 1000;
 const bar = (time, open, high, low, close) => ({time, open, high, low, close});
@@ -283,6 +284,77 @@ test('M15 close across the previously known level still calls for a later M5 con
   const forming = bar(asOf, 112, 999, 1, 900);
   assert.deepEqual(chartDeskOutlook({...snap, bars: [...snap.bars, forming],
     structureBars: [...snap.structureBars, forming], asOf: asOf + 60}, {}), outlook);
+});
+
+
+function entrySnapshot({side = 'long', m5Bars, laterM15 = [], mode = 'live', offset = 300} = {}) {
+  const flip = (row) => side === 'long' ? row
+    : {...row, low: 200 - row.high, high: 200 - row.low, open: 200 - row.open, close: 200 - row.close};
+  const base = Array.from({length: 6}, (_, i) => bar(asOf - (7 - i) * 900, 100, 105, 95, 100));
+  const active = [...base, bar(asOf - 900, 100, 108, 99, 107), ...laterM15].map(flip);
+  const hour = Array.from({length: 4}, (_, i) => flip(bar(asOf - (5 - i) * 3600, 100, 125, 75, 100)));
+  const path = [...m5, ...(m5Bars ?? [bar(asOf, 107, 108, 104, 106)])].map(flip);
+  const time = asOf + offset;
+  const bid = side === 'long' ? 105.5 : 94.5;
+  return {...chart, mode, asOf: time, bars: active, structureBars: active,
+    contextFrames: [{timeframeSeconds: 3600, bars: hour}, {timeframeSeconds: 300, bars: path}],
+    bidAsk: {bid, ask: bid + 0.2, time, status: 'live'},
+    costs: {basis: 'broker', observedAt: time, spread: 0.2, commissionPerLot: 0,
+      slippage: 0, contractSize: 100, source: 'Test fixture'},
+  };
+}
+
+test('the next action waits for a later closed M5 that retests the exact M15 break level', () => {
+  const forming = entrySnapshot({offset: 60});
+  const waiting = deskEntryPlan(forming);
+  assert.equal(waiting.phase, 'retest');
+  assert.equal(waiting.setup.direction, 'long');
+  assert.equal(waiting.setup.level.price, 105);
+  assert.equal(waiting.trigger, undefined);
+  assert.equal(deskEntryPlan(entrySnapshot({m5Bars: [bar(asOf, 107, 110, 106, 109)]})).phase, 'retest');
+});
+
+test('both directions use the confirmed M5 wick, prior structural TP1 and after-cost worst entry', () => {
+  for (const side of ['long', 'short']) {
+    const evaluation = deskEntryPlan(entrySnapshot({side}));
+    assert.equal(evaluation.phase, 'confirmed');
+    assert.equal(evaluation.setup.closedAt, asOf);
+    assert.equal(evaluation.trigger.closedAt, asOf + 300);
+    assert.equal(evaluation.plan.stop, side === 'long' ? 104 : 96);
+    assert.equal(evaluation.plan.target, side === 'long' ? 125 : 75);
+    assert.equal(evaluation.plan.entryLow, side === 'long' ? 105 : 94);
+    assert.equal(evaluation.plan.entryHigh, side === 'long' ? 106 : 95);
+    assert.ok(Math.abs(evaluation.plan.netR - 18.8 / 2.2) < 1e-8);
+  }
+  const snapshot = entrySnapshot();
+  assert.equal(deskEntryPlan({...snapshot, costs: undefined}).phase, 'costs');
+  assert.equal(deskEntryPlan({...snapshot, costs: {...snapshot.costs, slippage: 4}}).phase, 'rejected');
+});
+
+test('a continuation candle keeps the original edge while waiting for its first retest', () => {
+  const nextM15 = bar(asOf, 107, 112, 106, 111);
+  const noRetest = Array.from({length: 3}, (_, i) => bar(asOf + i * 300, 107, 112, 106, 109));
+  const result = deskEntryPlan(entrySnapshot({offset: 900, laterM15: [nextM15], m5Bars: noRetest}));
+  assert.equal(result.phase, 'retest');
+  assert.equal(result.setup.closedAt, asOf);
+  assert.equal(result.setup.level.price, 105);
+});
+
+test('a gap, return through the edge, used TP1 and expired quote block the confirmed state', () => {
+  assert.equal(deskEntryPlan(entrySnapshot({
+    m5Bars: [bar(asOf, 106, 108, 104, 105)],
+  })).phase, 'cancelled');
+  assert.equal(deskEntryPlan(entrySnapshot({
+    m5Bars: [bar(asOf, 106, 125, 104, 106)],
+  })).phase, 'cancelled');
+  assert.equal(deskEntryPlan(entrySnapshot({offset: 600,
+    m5Bars: [bar(asOf + 300, 107, 108, 104, 106)],
+  })).phase, 'unavailable');
+  const snapshot = entrySnapshot();
+  assert.equal(deskEntryPlan(snapshot, {now: snapshot.asOf + 121, quote: snapshot.bidAsk}).phase, 'unavailable');
+  assert.equal(deskEntryPlan(snapshot, {now: snapshot.asOf, quote: {...snapshot.bidAsk, status: 'closed'}}).phase, 'unavailable');
+  assert.equal(deskEntryPlan(snapshot, {now: snapshot.asOf, quote: {...snapshot.bidAsk, bid: 107, ask: 107.2}}).phase, 'price');
+  assert.equal(deskEntryPlan({...snapshot, mode: 'replay'}).phase, 'costs');
 });
 
 test('BTC retains its general-analysis bias, four model steps and wider-only context', () => {

@@ -1,13 +1,17 @@
-import {analysisPeriodWindow, type ChartAnalysis, type ChartAnalysisResult, type DeskPlan} from '../lib/chart-analysis';
+import {analysisPeriodWindow, type ChartAnalysis, type ChartAnalysisResult} from '../lib/chart-analysis';
 import {deskSections} from '../lib/chart-analysis-desk';
-import {chartDeskDecision, chartDeskFrameRows, chartDeskLevels, chartDeskReportPlanMetrics,
-  chartDeskVisibleText} from '../lib/desk-chart-levels';
+import {chartDeskFrameRows, chartDeskLevels, chartDeskVisibleText} from '../lib/desk-chart-levels';
+import type {DeskEntryResult} from '../lib/desk-entry-plan';
 import type {chartDeskOutlook} from '../lib/desk-chart-outlook';
 
 const date = new Intl.DateTimeFormat('th-TH', {
   timeZone: 'Asia/Bangkok', dateStyle: 'short', timeStyle: 'short',
 });
+const day = new Intl.DateTimeFormat('th-TH', {timeZone: 'Asia/Bangkok', dateStyle: 'short'});
 const number = new Intl.NumberFormat('th-TH');
+const time = new Intl.DateTimeFormat('th-TH', {
+  timeZone: 'Asia/Bangkok', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+});
 const labels: Record<number, string> = {604800: 'W1', 86400: 'D1', 14400: 'H4', 3600: 'H1', 900: 'M15', 300: 'M5', 60: 'M1'};
 const external: Record<string, string> = {
   '06': 'DXY ไม่ได้ส่งในรอบวิเคราะห์นี้ · ยังยืนยันแรงสนับสนุนหรือแรงค้านไม่ได้',
@@ -18,80 +22,97 @@ const external: Record<string, string> = {
 };
 const biasLabel = {long: 'ให้น้ำหนักฝั่ง Long', short: 'ให้น้ำหนักฝั่ง Short', wait: 'ยังไม่ชี้ฝั่ง'};
 
-// Chart-only report sections are shared with the Worker prompt.
-
-function planBlock(plan: DeskPlan | undefined, precision: number) {
-  if (!plan) return <p className="muted">ยังไม่มี Entry / SL / TP1 ที่ตรวจจากกราฟได้ จึงยังคำนวณ RR ไม่ได้</p>;
-  const metrics = chartDeskReportPlanMetrics(plan);
-  return <div className="desk-plan-metrics">
-    <p><strong>{plan.direction === 'long' ? 'Long' : 'Short'}</strong>
-      {' · Entry ' + plan.entry.toFixed(precision) + ' · SL ' + plan.stop.toFixed(precision) +
-        ' · TP1 ' + plan.target.toFixed(precision)}</p>
-    <p>Gross RR <strong>{metrics.grossR.toFixed(2)}</strong></p>
-    {metrics.netR !== undefined && <p>Net RR <strong className={metrics.pass ? 'positive' : 'negative'}>
-      {metrics.netR.toFixed(2)}</strong>{plan.cost !== undefined ? ' · ต้นทุน ' + plan.cost.toFixed(2) + ' USD/oz' : ''}</p>}
-    <p className={metrics.pass ? 'positive' : 'negative'}>{metrics.pass ? 'ผ่านเกณฑ์ Net RR ≥ 1.10'
-      : metrics.netR !== undefined ? 'WAIT · Net RR ต่ำกว่า 1.10' : 'WAIT'}</p>
-    {plan.netQuality === 'verified' && plan.notes.map(note => <p key={note} className="muted">{note}</p>)}
-  </div>;
+function planBlock(entry: DeskEntryResult, precision: number) {
+  const {plan, setup, phase} = entry;
+  if (!plan || !setup || phase === 'cancelled' || phase === 'unavailable') return null;
+  const price = (value: number) => value.toFixed(precision);
+  return <section className="desk-entry-prices" aria-label="โซนประเมินเข้าและความเสี่ยง">
+    <dl className="desk-decision-matrix">
+      <div><dt>โซน {setup.direction === 'long' ? 'Long' : 'Short'} (Bid)</dt><dd>{price(plan.entryLow)}–{price(plan.entryHigh)}</dd></div>
+      <div><dt>SL ตามโครงสร้าง M5</dt><dd>{price(plan.stop)}</dd></div>
+      <div><dt>TP1 จากโครงสร้าง</dt><dd>{price(plan.target)}</dd></div>
+      <div><dt>Net RR สุทธิ · ขั้นต่ำ 1.10</dt><dd>{plan.netR?.toFixed(2) ?? 'ยังยืนยันไม่ได้'}</dd></div>
+    </dl>
+    <p>ยกเลิกเมื่อ M15 หรือ M5 ปิดกลับถึงขอบ {price(setup.level.price)} หรือราคาแตะ SL / TP1 ไปแล้ว</p>
+  </section>;
 }
 
-export function DeskAnalysisReport({chart, answer, outlook}: {
-  chart: ChartAnalysis; answer: ChartAnalysisResult; outlook: ReturnType<typeof chartDeskOutlook>;
+export function DeskAnalysisReport({chart, answer, outlook, entry}: {
+  chart: ChartAnalysis; answer?: ChartAnalysisResult; outlook: ReturnType<typeof chartDeskOutlook>; entry: DeskEntryResult;
 }) {
-  const {strategic, tactical, watchLevels} = outlook;
+  const {strategic, tactical} = outlook;
+  const {levels: watchLevels, setup, trigger, phase, quote} = entry;
+  const status = phase === 'cancelled' || phase === 'rejected' ? 'REJECT' : 'WAIT';
+  const action = phase === 'confirmed' ? 'สัญญาณครบ · ทวนความเสี่ยงบัญชี' : phase === 'cancelled' || phase === 'rejected'
+    ? 'ยกเลิกแผนนี้' : phase === 'unavailable' ? 'พักแผน · ข้อมูลไม่พร้อม'
+    : phase === 'retest' ? 'รอ M5 กลับทดสอบ' : phase === 'setup' ? 'รอ M15 ปิดพ้นขอบ'
+    : phase === 'price' ? 'รอราคาเข้าโซน' : 'แท่งยืนยันครบ · รอตรวจแผน';
   const coverage = [{timeframeSeconds: chart.timeframeSeconds, history: chart.history}, ...(chart.contextFrames ?? [])]
     .sort((a, b) => b.timeframeSeconds - a.timeframeSeconds);
   const levels = chartDeskLevels(chart);
   const sessions = levels.sessions;
   const sessionMaxDelta = Math.max(0.01, ...sessions.map(row => Math.abs(row.close - row.open)));
-  const decision = chartDeskDecision(chart, answer.deskPlan, answer.blocked);
   const frames = chartDeskFrameRows(chart);
   const precision = chart.pricePrecision ?? 2;
-  const costsVerified = answer.deskPlan?.netQuality === 'verified' && answer.deskPlan.netR !== undefined;
-  const forecastReason = chartDeskVisibleText(answer.reason, costsVerified);
+  const costsVerified = entry.plan?.netR !== undefined;
+  const forecastReason = chartDeskVisibleText(answer?.reason, costsVerified);
+  const stamp = (value: number | undefined) => value === undefined ? 'ยังไม่พร้อม' : time.format(value * 1000);
 
   function fallback(id: string) {
-    if (id === '03') return chartDeskVisibleText(answer.overview, costsVerified);
+    if (id === '03') return chartDeskVisibleText(answer?.overview, costsVerified);
     if (id === '04') return 'ยังไม่มีคำอธิบาย Market Phase ที่ส่งกลับมา';
     if (id === '05') return chart.indicators.length
       ? 'อินดิเคเตอร์ที่ส่งจริง: ' + chart.indicators.map(indicator => indicator.name).join(' · ')
       : 'ใช้โครงสร้างราคาจากแท่งปิด Eightcap';
     if (id === '10') return levels.dailySr?.summary;
     if (id === '11') return levels.carryOver?.summary;
-    if (id === '13') return chartDeskVisibleText(answer.watch, costsVerified);
-    if (id === '15') return chartDeskVisibleText(answer.invalidation, costsVerified);
+    if (id === '13') return entry.next;
+    if (id === '15') return 'เมื่อมี Setup ให้ยกเลิกถ้า M15 หรือ M5 ปิดกลับถึงขอบที่เพิ่งผ่าน';
     return undefined;
   }
 
   return <section className="chart-analysis-desk-report">
-    <div className="desk-executive" aria-live="polite">
-      <div className="desk-executive-head"><h3>Trading Desk · TD-v2.0</h3><strong className="desk-wait-chip">{decision.decision}</strong></div>
+    <div className="desk-executive" data-desk-phase={phase}>
+      <div className="desk-executive-head"><h3>{action}</h3><strong className="desk-wait-chip" data-state={status}>{status}</strong></div>
+      <p className="desk-next-action"><strong>{entry.next}</strong></p>
+      <p className="desk-reason">{entry.reason}</p>
+      <p className="desk-reference">{chart.source ?? 'ไม่ทราบแหล่งข้อมูล'} · {chart.mode === 'replay' ? 'Replay ย้อนหลัง' : 'Live'}
+        {' · อ้างอิง ' + day.format(chart.asOf * 1000) + ' ' + stamp(chart.asOf) + ' ICT'}
+        {' · แท่งปิด M15 ' + stamp(entry.lastM15) + ' / M5 ' + stamp(entry.lastM5)}
+        {quote && ' · Bid/Ask ' + quote.bid.toFixed(precision) + '/' + quote.ask.toFixed(precision) + ' ณ ' + stamp(quote.time)}
+      </p>
+      {setup && <p className="desk-sequence">
+        {setup.direction === 'long' ? 'Long' : 'Short'} · M15 ปิดยืนยัน {stamp(setup.closedAt)}
+        {' → ' + (trigger ? 'M5 ทดสอบและปิดยืนยัน ' + stamp(trigger.closedAt) : 'รอ M5 ทดสอบและปิดยืนยัน')}
+      </p>}
+      {planBlock(entry, precision)}
+      <section className="desk-watch-levels" aria-label="แผนเฝ้ารอทั้งสองฝั่ง">
+        <h4>ควรเฝ้าอะไรที่ขอบบนและขอบล่าง</h4>
+        <ul>{(['upper', 'lower'] as const).map(side => {
+          const level = watchLevels.find(item => item.side === side);
+          const long = side === 'upper';
+          const direction = long ? 'long' : 'short';
+          const sideText = long ? 'ขอบบน · Long' : 'ขอบล่าง · Short';
+          const priority = outlook.bias === direction ? 'ฝั่งที่ให้น้ำหนัก' : 'เงื่อนไขเฝ้าดู';
+          const edge = level?.price.toFixed(precision);
+          const closeSide = long ? 'เหนือ' : 'ใต้';
+          return <li key={side} data-watch-level={side} data-timeframe={level?.timeframeSeconds}
+            data-price={level?.price} data-close-time={level?.closedAt} data-source-ref={level?.sourceRef}>
+            <div className="desk-level-title"><strong>{sideText}{edge && ' · ' + edge}</strong><span>{priority}</span></div>
+            {level ? <>
+              <p>{'M15 ปิด' + closeSide + ' ' + edge + ' → M5 กลับแตะขอบเดิมและปิด' + closeSide +
+                'ขอบ → ประเมินโซน, SL, TP1 และ Net RR ≥ 1.10'}</p>
+              <p>ถ้า M15 หรือ M5 ปิดกลับถึงขอบ ให้ยกเลิกฝั่งนี้</p>
+              <small>แนวจาก {labels[level.timeframeSeconds]} ปิด {date.format(level.closedAt * 1000)} ICT</small>
+            </> : <p>รอแนวจากแท่งปิด M15 หรือ H1</p>}
+          </li>;
+        })}</ul>
+      </section>
       <dl className="desk-bias">
         {([[strategic, 'Bias ภาพใหญ่'], [tactical, 'Bias ระหว่างวัน']] as const).map(([reading, label]) => <div key={label}>
           <dt>{label} <strong data-bias={reading.bias}>{biasLabel[reading.bias]}</strong></dt>
           <dd>{reading.reason}</dd>
         </div>)}
-      </dl>
-      <dl className="desk-conditional-plan">
-        <div><dt>ตอนนี้</dt><dd>{decision.reason} {outlook.conflict ? '(รอให้หลักฐานสอดคล้อง)' : '(ยังไม่เข้า)'}</dd></div>
-        <div><dt>รอให้เกิด</dt><dd>{outlook.when}</dd></div>
-        <div><dt>ถ้าผ่าน</dt><dd>{outlook.pass}</dd></div>
-        <div><dt>ถ้าไม่ผ่าน</dt><dd>{outlook.fail}</dd></div>
-      </dl>
-      <section className="desk-watch-levels" aria-label="จุดเฝ้ารอ / แนวสำคัญ">
-        <h4>จุดเฝ้ารอ / แนวสำคัญ</h4>
-        {watchLevels.length ? <ul>
-          {watchLevels.map(level => <li key={level.side} data-watch-level={level.side} data-timeframe={level.timeframeSeconds}
-            data-price={level.price} data-close-time={level.closedAt} data-source-ref={level.sourceRef}>
-            <strong>{level.side === 'upper' ? 'แนวบน' : 'แนวล่าง'} {level.price.toFixed(precision)}</strong>
-            <small> · {labels[level.timeframeSeconds]} · ปิด {date.format(level.closedAt * 1000)} ICT · {level.sourceRef}</small>
-          </li>)}
-        </ul> : <p className="muted">ยังไม่มีระดับที่ยืนยันได้จากแท่งปิด M15 หรือ H1</p>}
-      </section>
-      <dl className="desk-decision-matrix">
-        <div><dt>Net RR Gate</dt><dd>{decision.rr}</dd></div>
-        <div><dt>Execution</dt><dd>{decision.execution}</dd></div>
       </dl>
     </div>
     <details className="desk-diagnostics desk-full-report">
@@ -113,26 +134,26 @@ export function DeskAnalysisReport({chart, answer, outlook}: {
     </details>
     <div className="chart-analysis-desk-sections">
       {deskSections.map(([id, label]) => {
-        const modelText = chartDeskVisibleText(answer.deskSections?.[id], costsVerified);
+        const modelText = chartDeskVisibleText(answer?.deskSections?.[id], costsVerified);
         const computed = id === '10' ? 'SR ภายในจาก D1: ' + (levels.dailySr?.summary ?? 'ยังไม่มีแท่ง D1 พอ')
           + ' · Daily SR ภายนอก / AMM: ยังไม่ได้ยืนยัน' : id === '11' ? levels.carryOver?.summary : undefined;
         return <details key={id}>
           <summary>{id} · {label}</summary>
-          {id === '14' ? (answer.blocked ? <p>{decision.reason}</p> : planBlock(answer.deskPlan, precision))
-            : id === '18' ? <ul className="chart-analysis-desk-list" aria-label="ตรวจหลักฐานก่อนเข้า ไม่ใช่คะแนน">
-              {decision.bars.map(row => <li key={row.label}>{row.label} · {row.detail}</li>)}
-              <li>M15 Setup · {decision.setup === 'PENDING' ? 'ยังไม่ยืนยัน' : 'ไม่มีหลักฐานแท่งที่ใช้ได้'}</li>
-              <li>M5 Trigger · {decision.trigger === 'PENDING' ? 'ยังไม่ยืนยัน' : 'ไม่มีหลักฐานแท่งที่ใช้ได้'}</li>
-              <li>Net RR Gate · {decision.rr} · ไม่ใช้ชดเชยเงื่อนไขเข้า</li>
-              <li>Execution · {decision.execution} · {decision.reason}</li>
+          {id === '14' ? (planBlock(entry, precision) ?? <p>{entry.reason}</p>)
+            : id === '18' ? <ul className="chart-analysis-desk-list" aria-label="ตรวจหลักฐานก่อนเข้า">
+              <li>M15 Setup · {setup ? stamp(setup.closedAt) : 'ยังไม่ยืนยัน'}</li>
+              <li>M5 Trigger · {trigger ? stamp(trigger.closedAt) : 'ยังไม่ยืนยัน'}</li>
+              <li>Net RR · {entry.plan?.netR?.toFixed(2) ?? 'ยังยืนยันไม่ได้'}</li>
+              <li>{status} · {entry.reason}</li>
             </ul>
             : id === '01' ? <>
-              <p>{decision.reason} · {decision.next}</p>
-              {!answer.blocked && forecastReason && forecastReason !== 'WAIT' && forecastReason !== decision.reason &&
+              <p>{entry.reason} · {entry.next}</p>
+              {!answer?.blocked && forecastReason && forecastReason !== 'WAIT' && forecastReason !== entry.reason &&
                 <p><strong>เหตุผลจากการวิเคราะห์</strong> · {forecastReason}</p>}
             </>
-            : id === '12' || id === '16' || id === '19' ? <p>{decision.next}</p>
-            : id === '20' ? <p>{decision.decision} · {decision.reason}</p>
+            : id === '12' || id === '13' || id === '16' || id === '19' ? <p>{entry.next}</p>
+            : id === '15' ? <p>{fallback(id)}</p>
+            : id === '20' ? <p>{status} · {entry.reason}</p>
             : <p>{external[id] ?? computed ?? modelText ?? fallback(id) ?? 'ยังไม่มีหลักฐานเพียงพอ'}</p>}
     {id === '11' && levels.structure && <div className="chart-analysis-structure" data-structure-bars={levels.structure.barCount}>
       <strong>โครงสร้าง {labels[levels.structure.timeframeSeconds] ?? levels.structure.timeframeSeconds + 's'} ·

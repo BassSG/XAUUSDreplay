@@ -812,15 +812,18 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
       </div>
       <div className="live-header-shortcuts">
         <ChartAnalysisButton key={analysisScope} desk={symbol === 'XAUUSD'} onBegin={analysis.clear} onPublish={analysis.publish}
-          disabled={!(replaying ? bars.length : market.studyBars.length) || (!replaying && (market.quoteError || !Number.isFinite(market.livePrice)))
-            || replay.picking || (replaying && replay.loading)}
+          deskQuote={!replaying && !market.archive && !market.quoteError && quote?.ask !== undefined
+            ? {bid: quote.bid, ask: quote.ask, time: quote.time, status: quote.status, source: 'Eightcap quote'} : undefined}
+          marketNow={market.serverNow}
+          disabled={replay.picking || (replaying && replay.loading) || (symbol !== 'XAUUSD' &&
+            (!(replaying ? bars.length : market.studyBars.length) || (!replaying && (market.quoteError || !Number.isFinite(market.livePrice)))))}
           beforeRun={replaying ? () => setPlaying(false) : undefined}
           loadContext={loadAnalysisContext}
           capture={() => {
             const sourceBars = replaying ? replay.frames[period]?.bars ?? [] : market.studyBars;
             const last = sourceBars.at(-1);
             if (!last) return null;
-            if (!replaying && (market.quoteError || !Number.isFinite(market.livePrice))) return null;
+            if (symbol !== 'XAUUSD' && !replaying && (market.quoteError || !Number.isFinite(market.livePrice))) return null;
             // asOf is the real clock. The close of the newest bar is derived
             // from it, so a still-forming candle can never become the market
             // reference or be sent as settled evidence.
@@ -837,9 +840,9 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
               ...sourceBars.filter(bar => candleWindow(bar.time, periods[period], calendar).close <= firstRevealed),
               ...replayAnalysisBars(revealed, periods[replay.base ?? period], periods[period], asOf, calendar),
             ] : sourceBars;
-            const livePrice = !replaying && !market.archive && quote && quote.time <= asOf && Number.isFinite(quote.bid)
+            const livePrice = !replaying && !market.archive && !market.quoteError && quote && quote.time <= asOf && Number.isFinite(quote.bid)
               ? {value: quote.bid, time: quote.time, kind: 'bid' as const, status: quote.status} : undefined;
-            const bidAsk = !replaying && !market.archive && quote && quote.time <= asOf &&
+            const bidAsk = !replaying && !market.archive && !market.quoteError && quote && quote.time <= asOf &&
               Number.isFinite(quote.bid) && Number.isFinite(quote.ask)
               ? {bid: quote.bid, ask: quote.ask, time: quote.time, status: quote.status, source: 'Eightcap quote'} : undefined;
             return captureChartAnalysis({mode: replaying ? 'replay' : 'live',
