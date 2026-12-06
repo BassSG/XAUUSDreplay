@@ -181,15 +181,18 @@ type VisibleBand
     int minTfSeconds = 0
     int maxTfSeconds = 0
     int available = na
+    int confirmed = na
 
 var array<VisibleBand> candidates = array.new<VisibleBand>()
 
-f_offer(float lo, float hi, int origin, int right, int kind, string tf, bool tested, bool defended, float priority, string grade = "", int available = na) =>
-    if not na(origin) and hi > lo and (na(available) or available <= time)
+f_offer(float lo, float hi, int origin, int right, int kind, string tf, bool tested, bool defended, float priority, string grade = "", int available = na, int confirmed = na) =>
+    int barEnd = time + timeframe.in_seconds() * 1000
+    if not na(origin) and hi > lo and (na(available) or available <= barEnd)
         int ticks = math.max(1, math.round((hi - lo) / syminfo.mintick))
         int tfSec = timeframe.in_seconds(tf)
         candidates.push(VisibleBand.new(lo, hi, origin, right, kind, tf, tested, defended, priority, ticks,
-          grade=grade, chartTF=tf == timeframe.period, minTfSeconds=tfSec, maxTfSeconds=tfSec, available=available))
+          grade=grade, chartTF=tf == timeframe.period, minTfSeconds=tfSec, maxTfSeconds=tfSec,
+          available=available, confirmed=confirmed))
     true
 
 f_shared(float aLo, float aHi, float bLo, float bHi) =>
@@ -579,34 +582,33 @@ f_nz_monitor(nz_Zone zone, nz_Packet packet) =>
     bool retire = false
     bool ready = not na(zone.available) and packet.stamp - zone.tfSec * 1000 >= zone.available
     if packet.stamp > zone.lastChecked and not na(packet.barLow) and not na(packet.barHigh) and not na(packet.barClose)
+        if not na(zone.mainSwingEpoch) and not na(packet.mainEpoch) and zone.mainSwingEpoch != packet.mainEpoch
+            zone.mainSwingEpoch := na
+        float atr = math.max(nz(zone.sourceAtr, zone.hi - zone.lo), syminfo.mintick)
+        bool invalid = zone.side == 1 ? packet.barClose < zone.lo - atr * book_breakATR : packet.barClose > zone.hi + atr * book_breakATR
         bool hit = packet.barLow <= zone.hi and packet.barHigh >= zone.lo
-        if ready
-            if not na(zone.mainSwingEpoch) and not na(packet.mainEpoch) and zone.mainSwingEpoch != packet.mainEpoch
-                zone.mainSwingEpoch := na
-            float atr = math.max(nz(zone.sourceAtr, zone.hi - zone.lo), syminfo.mintick)
-            bool invalid = zone.side == 1 ? packet.barClose < zone.lo - atr * book_breakATR : packet.barClose > zone.hi + atr * book_breakATR
-            if zone.idmKnownTime > 0 and packet.stamp > zone.idmKnownTime and zone.idmSweepTime == 0
-                bool crossed = zone.side == 1 ? packet.barLow < zone.idmLevel and packet.barHigh >= zone.idmLevel : packet.barHigh > zone.idmLevel and packet.barLow <= zone.idmLevel
-                if crossed
-                    zone.idmSweepTime := packet.stamp
-                    zone.bookProof := zone.bookProof % 2 + 2
-            if hit
-                float depth = math.max(0.0, math.min(100.0, (zone.side == 1 ? zone.hi - packet.barLow : packet.barHigh - zone.lo) * 100.0 / math.max(zone.hi - zone.lo, syminfo.mintick)))
-                zone.testDepth := not zone.touching or na(zone.testDepth) ? depth : math.max(zone.testDepth, depth)
-                zone.testClose := zone.side == 1 ? (packet.barClose > zone.hi ? 1 : packet.barClose < zone.lo ? -1 : 0) : (packet.barClose < zone.lo ? 1 : packet.barClose > zone.hi ? -1 : 0)
-                if not zone.touching
-                    zone.tests += 1
-                    zone.defended := false
-            if zone.tests > 0
-                zone.defended := zone.defended or (zone.side == 1 ? packet.barClose >= zone.hi + atr * book_defendATR : packet.barClose <= zone.lo - atr * book_defendATR)
-            zone.lastChecked := packet.stamp
-            zone.sourceAge += 1
-            retire := invalid or zone.tests > book_maxTests or zone.sourceAge > book_maxAge
-            if not retire
-                f_nz_identifyIdm(zone, packet)
-        // Before availability a touch is not countable, but it still marks
-        // contact so a continuation cannot start a new visit later.
+        if zone.idmKnownTime > 0 and packet.stamp > zone.idmKnownTime and zone.idmSweepTime == 0
+            bool crossed = zone.side == 1 ? packet.barLow < zone.idmLevel and packet.barHigh >= zone.idmLevel : packet.barHigh > zone.idmLevel and packet.barLow <= zone.idmLevel
+            if crossed
+                zone.idmSweepTime := packet.stamp
+                zone.bookProof := zone.bookProof % 2 + 2
+        // Only the visit state is gated by availability. Invalidation, age,
+        // swing context and IDM tracking keep their original every-packet timing.
+        if ready and hit
+            float depth = math.max(0.0, math.min(100.0, (zone.side == 1 ? zone.hi - packet.barLow : packet.barHigh - zone.lo) * 100.0 / math.max(zone.hi - zone.lo, syminfo.mintick)))
+            zone.testDepth := not zone.touching or na(zone.testDepth) ? depth : math.max(zone.testDepth, depth)
+            zone.testClose := zone.side == 1 ? (packet.barClose > zone.hi ? 1 : packet.barClose < zone.lo ? -1 : 0) : (packet.barClose < zone.lo ? 1 : packet.barClose > zone.hi ? -1 : 0)
+            if not zone.touching
+                zone.tests += 1
+                zone.defended := false
+        if zone.tests > 0
+            zone.defended := zone.defended or (zone.side == 1 ? packet.barClose >= zone.hi + atr * book_defendATR : packet.barClose <= zone.lo - atr * book_defendATR)
         zone.touching := hit
+        zone.lastChecked := packet.stamp
+        zone.sourceAge += 1
+        retire := invalid or zone.tests > book_maxTests or zone.sourceAge > book_maxAge
+        if not retire
+            f_nz_identifyIdm(zone, packet)
     retire
 
 f_nz_ingest(array<nz_Zone> zones, int seen, string tf, int seconds, nz_Packet packet, nz_Packet context) =>
@@ -710,7 +712,7 @@ f_offerSD(array<Zone> records, string tf, int rightT, float reference, float atr
                 // Gap only orders the display; it never contributes to the grade.
                 float rank = score - gap / math.max(atr, syminfo.mintick) - zone.tests * 1.5
                 f_offer(zone.lo, zone.hi, zone.origin, rightT, zone.side, tf, zone.tests > 0, false, rank, grade,
-                  f_available(zone.known, sourceClock ? timeframe.in_seconds(tf) : seconds))
+                  f_available(zone.known, sourceClock ? timeframe.in_seconds(tf) : seconds), zone.known)
     true
 
 f_offerStruct(array<nz_Zone> records, int epoch, int rightT, float reference, bool sourceClock = false) =>
@@ -724,7 +726,7 @@ f_offerStruct(array<nz_Zone> records, int epoch, int rightT, float reference, bo
                     float gap = math.max(0, math.max(zone.lo - reference, reference - zone.hi))
                     float rank = evidence - math.min(25, gap / math.max(nz(zone.sourceAtr, 0), syminfo.mintick))
                     f_offer(zone.lo, zone.hi, zone.origin, rightT, 2 * zone.side, zone.tf, zone.tests > 0, zone.defended, rank, grade,
-                      sourceClock ? zone.available : f_available(zone.knownTime, seconds))
+                      sourceClock ? zone.available : f_available(zone.knownTime, seconds), zone.knownTime)
     true
 
 float chartATR = ta.atr(14)
@@ -805,6 +807,7 @@ if drawNow
             match.minSourceTicks := math.min(match.minSourceTicks, item.minSourceTicks)
             match.origin := math.max(match.origin, item.origin)
             match.available := math.max(nz(match.available, match.origin), nz(item.available, item.origin))
+            match.confirmed := math.max(nz(match.confirmed, match.origin), nz(item.confirmed, item.origin))
             match.tested := match.tested or item.tested
             match.defended := match.defended and item.defended
             match.priority := math.max(match.priority, item.priority)
@@ -870,10 +873,11 @@ if drawNow
                 if showStatus
                     caption += g.defended ? " · Defended" : g.tested ? " · Tested" : " · Fresh"
                 if not shortBoxText
-                    // Full text keeps the base candle visible while the box
-                    // itself starts at the first available chart bar.
+                    // Full text keeps the base candle, its source confirmation
+                    // and the first display cutoff visibly separate.
                     caption += " · ฐาน " + str.format_time(g.origin, "HH:mm", "Asia/Bangkok") +
-                      " → แสดง " + str.format_time(nz(g.available, g.origin), "HH:mm", "Asia/Bangkok")
+                      " · ยืนยัน " + str.format_time(nz(g.confirmed, g.origin) + 1, "HH:mm", "Asia/Bangkok") +
+                      " → เริ่มแสดง " + str.format_time(nz(g.available, g.origin), "HH:mm", "Asia/Bangkok")
             color tint = g.kind == 2 ? structBuyColor : g.kind == -2 ? structSellColor : g.kind == 1 ? demandColor : supplyColor
             f_draw(drawn, g.lo, g.hi, nz(g.available, g.origin), g.right, caption, tint, g.tested, visual)
             drawn += 1
