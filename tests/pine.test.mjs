@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import {gunzipSync} from 'node:zlib';
 import test from 'node:test';
 import {createHash} from 'node:crypto';
-import {aggregate} from '../src/lib/engine.ts';
+import {aggregate,brokerTimeToUtc} from '../src/lib/engine.ts';
 import {periodEnd,replayProvider} from '../src/lib/pine-data.ts';
 import {periods} from '../src/lib/live-market.ts';
 import {adaptPineSource,optimizePrepared} from '../src/lib/pine-compat.ts';
@@ -336,13 +336,147 @@ test('Focus overrides change the chart window and draw the selected zone and Fib
 });
 
 const focusZoneSource=fs.readFileSync(new URL('../src/indicators/all-indy-ebw-focus.pine',import.meta.url),'utf8');
-async function chartZoneBoxes(bars,inputs={},seconds=60,asOf,calendar='utc') {
- const live=asOf===undefined?undefined:{asOf,minutes:[]};
+async function chartZoneBoxes(bars,inputs={},seconds=60,asOf,calendar='utc',replay=false) {
+ const live=asOf===undefined?undefined:{asOf,minutes:[],...(replay?{replay:true}:{})};
  const result=await run('',{bars,seconds,baseSeconds:seconds,live,calendar,scripts:[{id:'chart-zones',builtinId:'ebw-focus-all-indy',name:'All Indy',
    source:focusZoneSource,inputs:{scanAll:false,showParent:false,showStruct:false,showLiquidity:false,showStatus:true,...inputs}}]});
  assertGood(result);
  return result.drawings.filter(d=>d.kind==='box');
 }
+
+const availabilityPrices=[
+ ...Array.from({length:42},()=>[99.2,101,99,100.8]),
+ [100,100.9,99.8,100.3],[100.3,100.75,99.95,100.05],[100,100.6,99.7,100.1],
+ [100.1,103.2,100,103],
+ ...Array.from({length:3},()=>[101.4,102.8,101.2,102.6]),
+];
+function availabilityDaily(calendar){
+ const slots=[];let slot=Date.parse('2025-01-07T00:00:00Z')/1000;
+ while(slots.length<availabilityPrices.length){
+   const day=new Date(slot*1000).getUTCDay();
+   if(day!==0&&day!==6)slots.push(slot);
+   slot+=86400;
+ }
+ return {slots,bars:slots.map((time,i)=>({time:calendar==='eightcap'?brokerTimeToUtc(time):time,
+   open:availabilityPrices[i][0],high:availabilityPrices[i][1],low:availabilityPrices[i][2],close:availabilityPrices[i][3],volume:20}))};
+}
+function availabilityWeekly(calendar){
+ const firstMonday=Date.parse('2024-04-22T00:00:00Z')/1000;
+ const slots=availabilityPrices.map((_,i)=>firstMonday+i*604800);
+ return {slots,bars:slots.map((time,i)=>({time:calendar==='eightcap'?brokerTimeToUtc(time):time,
+   open:availabilityPrices[i][0],high:availabilityPrices[i][1],low:availabilityPrices[i][2],close:availabilityPrices[i][3],volume:20}))};
+}
+function availabilityWeekdays(calendar,weekly){
+ return weekly.slots.flatMap((slot,i)=>Array.from({length:5},(_,day)=>{
+   const [open,high,low,close]=availabilityPrices[i],time=slot+day*86400;
+   return {time:calendar==='eightcap'?brokerTimeToUtc(time):time,open,high,low,close,volume:20};
+ }));
+}
+function availabilityFourHour(calendar,daily){
+ return daily.slots.flatMap((slot,i)=>Array.from({length:6},(_,part)=>{
+   const [open,high,low,close]=availabilityPrices[i];
+   const time=slot+part*14400;
+   return {time:calendar==='eightcap'?brokerTimeToUtc(time):time,open,high,low,close,volume:20};
+ }));
+}
+function availabilityFirstCloseAfter(bars,tf,known,calendar){
+ return bars.map(bar=>periodEnd(bar.time,tf,calendar)).find(close=>close*1000-1>known);
+}
+function availabilityFrame(bars,seconds,asOf,calendar){
+ const tf=String(seconds/60);
+ return bars.filter(bar=>bar.time<=asOf).map(bar=>periodEnd(bar.time,tf,calendar)<=asOf?bar:
+   {...bar,high:bar.open,low:bar.open,close:bar.open,volume:0});
+}
+const availabilityTarget=boxes=>boxes.find(box=>Math.abs(box.top-100.9)<0.001&&Math.abs(box.bottom-99.7)<0.001);
+
+test('All Indy D1 availability follows real UTC and Eightcap closes across DST',async()=>{
+ const inputs={scanAll:false,showParent:false,showStruct:false,showSD:true,showLiquidity:false,showStatus:true};
+ for(const calendar of ['utc','eightcap']){
+   const {bars}=availabilityDaily(calendar);
+   const evaluate=async(length,replay=false)=>{
+     const window=bars.slice(0,length),asOf=periodEnd(window.at(-1).time,'D',calendar);
+     return {asOf,boxes:await chartZoneBoxes(window,inputs,86400,asOf,calendar,replay)};
+   };
+   const before=await evaluate(46);
+   assert.equal(availabilityTarget(before.boxes),undefined,`${calendar} hides the zone before its actual first available daily close`);
+   const at=await evaluate(47);
+   const replay=await evaluate(47,true);
+   const target=availabilityTarget(at.boxes);
+   assert.ok(target,`${calendar} draws the zone at its actual first available daily close`);
+   const expected=Date.parse(calendar==='utc'?'2025-03-13T00:00:00Z':'2025-03-12T21:00:00Z');
+   assert.equal(at.asOf*1000,expected,`${calendar} cutoff is the real candle boundary`);
+   assert.equal(bars[47].time*1000,expected,'the first bar after the cutoff opens on that same boundary');
+   assert.equal(target.left,expected,'x-left uses the next real candle boundary rather than the UTC epoch grid');
+   const replayTarget=availabilityTarget(replay.boxes);
+   assert.ok(replayTarget,'Replay has the same zone at the exact cutoff');
+   const reloadTarget=availabilityTarget((await evaluate(47)).boxes);
+   assert.deepEqual([target.left,target.bottom,target.top,target.text],
+     [replayTarget.left,replayTarget.bottom,replayTarget.top,replayTarget.text],'Live and Replay match at the exact cutoff');
+   assert.deepEqual([target.left,target.bottom,target.top,target.text],
+     [reloadTarget.left,reloadTarget.bottom,reloadTarget.top,reloadTarget.text],'reload at the exact cutoff is stable');
+   const later=availabilityTarget((await evaluate(48)).boxes);
+   assert.ok(later);
+   assert.equal(later.left,expected,'later bars preserve the original availability boundary');
+ }
+});
+
+test('All Indy 1D reference and scanner use the Eightcap candle calendar on a 4H chart',async()=>{
+ const calendar='eightcap',daily=availabilityDaily(calendar),chart=availabilityFourHour(calendar,daily);
+ const sourceKnown=periodEnd(daily.bars[45].time,'D',calendar)*1000-1;
+ const refReady=availabilityFirstCloseAfter(chart,'240',sourceKnown,calendar);
+ const scanReady=availabilityFirstCloseAfter(daily.bars,'D',sourceKnown,calendar);
+ assert.ok(refReady&&scanReady&&refReady<scanReady,'the chart and source calendars produce distinct, ordered boundaries');
+ const evaluate=async(cutoff,inputs,replay=false)=>{
+   const frame=availabilityFrame(chart,14400,cutoff,calendar);
+   return chartZoneBoxes(frame,inputs,14400,cutoff,calendar,replay);
+ };
+ const refInputs={scanAll:false,showParent:true,parentInput:'1D',showChartZones:false,showStruct:false,showSD:true,showLiquidity:false,showStatus:true};
+ const scanInputs={scanAll:true,showParent:false,showChartZones:false,showStruct:false,showSD:true,showLiquidity:false,showStatus:true,
+   scan1:false,scan3:false,scan5:false,scan15:false,scan30:false,scan60:false,scan120:false,scan240:false,scanD:true,scanW:false};
+ for(const [mode,inputs,ready] of [['reference',refInputs,refReady],['scanner',scanInputs,scanReady]]){
+   const targetAt=async cutoff=>availabilityTarget(await evaluate(cutoff,inputs));
+   assert.equal(await targetAt(ready-1),undefined,`${mode} stays hidden until the real candle boundary`);
+   const target=await targetAt(ready);
+   assert.ok(target,`${mode} shows the D1 zone at its actual readiness close`);
+   assert.equal(target.left,ready*1000,`${mode} left edge matches the actual Eightcap boundary`);
+   assert.ok(chart.some(bar=>bar.time===ready),`${mode} boundary opens a real 4H bar`);
+   assert.match(target.text,/Fresh$/);
+   const replay=availabilityTarget(await evaluate(ready,inputs,true));
+   const reload=await targetAt(ready);
+   assert.deepEqual([target.left,target.top,target.bottom,target.text],
+     [replay.left,replay.top,replay.bottom,replay.text],`${mode} Live and Replay match`);
+   assert.deepEqual([target.left,target.top,target.bottom,target.text],
+     [reload.left,reload.top,reload.bottom,reload.text],`${mode} reload is stable at the same cutoff`);
+ }
+ assert.equal(refReady,Date.parse('2025-03-12T01:00:00Z')/1000,'reference uses the first actual 4H close after the daily source close');
+ assert.equal(scanReady,Date.parse('2025-03-12T21:00:00Z')/1000,'scanner uses the next actual D1 close after the daily source close');
+});
+
+test('All Indy 1W scanner availability uses Eightcap weekly closes across DST',async()=>{
+ const calendar='eightcap',weekly=availabilityWeekly(calendar),bars=availabilityWeekdays(calendar,weekly);
+ const sourceKnown=periodEnd(weekly.bars[45].time,'1W',calendar)*1000-1;
+ const ready=availabilityFirstCloseAfter(weekly.bars,'1W',sourceKnown,calendar);
+ const followingWeek=weekly.bars.find(bar=>bar.time===ready);
+ assert.ok(followingWeek,'a real weekly candle opens at the source-calendar availability boundary');
+ assert.equal(ready,Date.parse('2025-03-16T21:00:00Z')/1000,'the weekly source close uses the actual post-DST offset');
+ const inputs={scanAll:true,showParent:false,showChartZones:false,showStruct:false,showSD:true,showLiquidity:false,showStatus:true,
+   scan1:false,scan3:false,scan5:false,scan15:false,scan30:false,scan60:false,scan120:false,scan240:false,scanD:false,scanW:true};
+ const weeklyTarget=boxes=>boxes.find(box=>box.text.includes('1W')&&Math.abs(box.top-100.9)<0.001&&Math.abs(box.bottom-99.7)<0.001);
+ const evaluate=async(cutoff,replay=false)=>{
+   const frame=availabilityFrame(bars,86400,cutoff,calendar);
+   return weeklyTarget(await chartZoneBoxes(frame,inputs,86400,cutoff,calendar,replay));
+ };
+ assert.equal(await evaluate(ready-1),undefined,'weekly zone remains hidden through the closed-week gap');
+ const target=await evaluate(ready);
+ assert.ok(target,'weekly scanner shows only when the next actual weekly close is available');
+ assert.equal(target.left,ready*1000,'weekly x-left is the actual Eightcap weekly boundary');
+ assert.match(target.text,/Fresh$/);
+ const replay=await evaluate(ready,true),reload=await evaluate(ready);
+ assert.deepEqual([target.left,target.top,target.bottom,target.text],[replay.left,replay.top,replay.bottom,replay.text],
+   'weekly Live and Replay agree at the exact cutoff');
+ assert.deepEqual([target.left,target.top,target.bottom,target.text],[reload.left,reload.top,reload.bottom,reload.text],
+   'weekly reload is stable at the exact cutoff');
+});
 
 test('Focus draws the whole compact base only after departure and counts separate visits on either side',async()=>{
  const warm=Array.from({length:42},()=>[99.2,101,99,100.8]);

@@ -81,16 +81,29 @@ type Zone
     float departureRatio = 0.0
     float widthAtr = 0.0
     int known = na
+    int available = na
 
-// First chart-TF bar close at or after the source close. The base time stays
-// available as origin, but the box may start only when this bar is known.
-f_available(int known, int chartSeconds) =>
-    int step = chartSeconds * 1000
-    if na(known) or chartSeconds <= 0 or step <= 0
+// Find the first actual close in this timeframe after the source close. The
+// loaded bar times carry exchange sessions, DST, and gaps; epoch rounding does not.
+f_available(int known, int targetSeconds) =>
+    if na(known) or targetSeconds <= 0
         na
     else
-        int start = int(math.ceil(float(known) / step) * step)
-        start + step
+        int maxBack = int(math.min(bar_index, 2999))
+        int lowIndex = 0
+        int highIndex = maxBack + 1
+        while lowIndex < highIndex
+            int mid = int(math.floor((lowIndex + highIndex) * 0.5))
+            bool afterKnown = false
+            if mid <= maxBack
+                int closeAtMid = time_close[mid]
+                afterKnown := not na(closeAtMid) and closeAtMid > known
+            if afterKnown
+                lowIndex := mid + 1
+            else
+                highIndex := mid
+        int availableBack = lowIndex - 1
+        availableBack >= 0 and availableBack <= maxBack ? time_close[availableBack] + 1 : na
 
 f_stepZones(array<Zone> zones, simple int lag) =>
     float atr = ta.atr(14)
@@ -101,12 +114,14 @@ f_stepZones(array<Zone> zones, simple int lag) =>
     int index = zones.size() - 1
     while index >= 0
         Zone zone = zones.get(index)
+        if na(zone.available) and not na(zone.known)
+            zone.available := f_available(zone.known, timeframe.in_seconds())
         bool broken = zone.side == 1 ? srcClose < zone.lo - zone.buffer : srcClose > zone.hi + zone.buffer
         bool touched = srcLow <= zone.hi and srcHigh >= zone.lo
         // A touch counts only from the first bar that opens at/after the
         // availability boundary. The boundary bar still marks contact so a
         // continuation cannot become a "new" visit without an exit.
-        bool ready = na(zone.known) or sourceTime >= f_available(zone.known, timeframe.in_seconds())
+        bool ready = na(zone.known) or (not na(zone.available) and sourceTime >= zone.available)
         if ready and touched and not zone.touching
             zone.tests += 1
         zone.touching := touched
@@ -141,7 +156,7 @@ f_stepZones(array<Zone> zones, simple int lag) =>
         if count > 0 and count <= sdBaseLimit and hi > lo and departure > 0
             zones.push(Zone.new(lo, hi, origin, bar_index, body > 0 ? 1 : -1, priorAtr * 0.12,
               bodyShare=bodyShare, departureRatio=departure / (hi - lo), widthAtr=(hi - lo) / priorAtr,
-              known=time_close[lag]))
+              known=time_close[lag], available=f_available(time_close[lag], timeframe.in_seconds())))
             if zones.size() > 16
                 zones.shift()
     true
@@ -187,7 +202,8 @@ type VisibleBand
 var array<VisibleBand> candidates = array.new<VisibleBand>()
 
 f_offer(float lo, float hi, int origin, int right, int kind, string tf, bool tested, bool defended, float priority, string grade = "", int available = na, int confirmed = na) =>
-    if not na(origin) and hi > lo and (na(available) or available <= timenow)
+    bool ready = na(confirmed) ? (na(available) or available <= timenow) : (not na(available) and available <= timenow)
+    if not na(origin) and hi > lo and ready
         int ticks = math.max(1, math.round((hi - lo) / syminfo.mintick))
         int tfSec = timeframe.in_seconds(tf)
         candidates.push(VisibleBand.new(lo, hi, origin, right, kind, tf, tested, defended, priority, ticks,
@@ -264,6 +280,7 @@ float book_defendATR = 0.5
 type nz_Packet
     int stamp = na
     int barTime = na
+    int sourceAvailable = na
     float barLow = na
     float barHigh = na
     float barClose = na
@@ -502,7 +519,7 @@ f_nz_event(simple int lag) =>
     int outputPbStart = side == 1 ? bookHighTime : bookLowTime
     int outputPbEnd = side == 1 ? bookLowTime : bookHighTime
     // Offset every payload field explicitly, including metadata and phase state.
-    nz_Packet.new(stamp=time_close[lag], barTime=time[lag], barLow=outputLow[lag], barHigh=outputHigh[lag], barClose=outputClose[lag], direction=side[lag], eventLo=eventLo[lag], eventHi=eventHi[lag], trend=bookTrend[lag], proof=bookProof[lag], pbRatio=pbRatio[lag], pbNear=chosenPbNear[lag], departureATR=chosenDepartureATR[lag], origin=originTime[lag], pbStart=outputPbStart[lag], pbEnd=outputPbEnd[lag], mssTime=mssTime[lag], firstAfterMss=firstAfterMss[lag], mainDir=mainDir[lag], mainLo=mainLo[lag], mainHi=mainHi[lag], mainStart=mainStart[lag], mainEpoch=mainEpoch[lag], mainLeg=mainLeg[lag], smallLow=internalL[lag], smallHigh=internalH[lag], smallLowTime=internalLTime[lag], smallHighTime=internalHTime[lag], fvgLo=sourceFvgLo[lag], fvgHi=sourceFvgHi[lag], counterSwing=counterSwing[lag], atrValue=srcAtr[lag + 1])
+    nz_Packet.new(stamp=time_close[lag], barTime=time[lag], sourceAvailable=f_available(time_close[lag], timeframe.in_seconds()), barLow=outputLow[lag], barHigh=outputHigh[lag], barClose=outputClose[lag], direction=side[lag], eventLo=eventLo[lag], eventHi=eventHi[lag], trend=bookTrend[lag], proof=bookProof[lag], pbRatio=pbRatio[lag], pbNear=chosenPbNear[lag], departureATR=chosenDepartureATR[lag], origin=originTime[lag], pbStart=outputPbStart[lag], pbEnd=outputPbEnd[lag], mssTime=mssTime[lag], firstAfterMss=firstAfterMss[lag], mainDir=mainDir[lag], mainLo=mainLo[lag], mainHi=mainHi[lag], mainStart=mainStart[lag], mainEpoch=mainEpoch[lag], mainLeg=mainLeg[lag], smallLow=internalL[lag], smallHigh=internalH[lag], smallLowTime=internalLTime[lag], smallHighTime=internalHTime[lag], fvgLo=sourceFvgLo[lag], fvgHi=sourceFvgHi[lag], counterSwing=counterSwing[lag], atrValue=srcAtr[lag + 1])
 
 type nz_Zone
     varip float lo
@@ -525,6 +542,7 @@ type nz_Zone
     varip bool defended
     varip int origin = na
     varip int available = na
+    varip int chartAvailable = na
     varip int pbStart = na
     varip int pbEnd = na
     varip int mssTime = na
@@ -581,6 +599,10 @@ f_nz_identifyIdm(nz_Zone zone, nz_Packet packet) =>
 
 f_nz_monitor(nz_Zone zone, nz_Packet packet) =>
     bool retire = false
+    if na(zone.available) and zone.tf == timeframe.period
+        zone.available := f_available(zone.knownTime, zone.tfSec)
+    if na(zone.chartAvailable)
+        zone.chartAvailable := f_available(zone.knownTime, timeframe.in_seconds())
     bool ready = not na(zone.available) and packet.barTime >= zone.available
     if packet.stamp > zone.lastChecked and not na(packet.barLow) and not na(packet.barHigh) and not na(packet.barClose)
         if not na(zone.mainSwingEpoch) and not na(packet.mainEpoch) and zone.mainSwingEpoch != packet.mainEpoch
@@ -622,7 +644,7 @@ f_nz_ingest(array<nz_Zone> zones, int seen, string tf, int seconds, nz_Packet pa
             index -= 1
         if packet.direction != 0 and not na(packet.eventLo) and not na(packet.eventHi)
             int mainSwingEpoch = packet.direction == packet.mainDir and not packet.counterSwing ? packet.mainEpoch : na
-            nz_Zone created = nz_Zone.new(packet.eventLo, packet.eventHi, packet.direction, packet.stamp, tf, seconds, packet.proof, packet.pbRatio, packet.atrValue, packet.pbNear, packet.departureATR, 0, false, packet.stamp, 0, na, 0, false, origin=packet.origin, available=f_available(packet.stamp, seconds), pbStart=packet.pbStart, pbEnd=packet.pbEnd, mssTime=packet.mssTime, firstAfterMss=packet.firstAfterMss, mainSwingEpoch=mainSwingEpoch, fvgLo=packet.fvgLo, fvgHi=packet.fvgHi)
+            nz_Zone created = nz_Zone.new(packet.eventLo, packet.eventHi, packet.direction, packet.stamp, tf, seconds, packet.proof, packet.pbRatio, packet.atrValue, packet.pbNear, packet.departureATR, 0, false, packet.stamp, 0, na, 0, false, origin=packet.origin, available=packet.sourceAvailable, chartAvailable=f_available(packet.stamp, timeframe.in_seconds()), pbStart=packet.pbStart, pbEnd=packet.pbEnd, mssTime=packet.mssTime, firstAfterMss=packet.firstAfterMss, mainSwingEpoch=mainSwingEpoch, fvgLo=packet.fvgLo, fvgHi=packet.fvgHi)
             f_nz_identifyIdm(created, packet)
             if book_context
                 f_nz_bind(created, context)
@@ -712,8 +734,8 @@ f_offerSD(array<Zone> records, string tf, int rightT, float reference, float atr
                 float gap = math.max(0, math.max(zone.lo - reference, reference - zone.hi))
                 // Gap only orders the display; it never contributes to the grade.
                 float rank = score - gap / math.max(atr, syminfo.mintick) - zone.tests * 1.5
-                f_offer(zone.lo, zone.hi, zone.origin, rightT, zone.side, tf, zone.tests > 0, false, rank, grade,
-                  f_available(zone.known, sourceClock ? timeframe.in_seconds(tf) : seconds), zone.known)
+                int available = sourceClock ? zone.available : f_available(zone.known, seconds)
+                f_offer(zone.lo, zone.hi, zone.origin, rightT, zone.side, tf, zone.tests > 0, false, rank, grade, available, zone.known)
     true
 
 f_offerStruct(array<nz_Zone> records, int epoch, int rightT, float reference, bool sourceClock = false) =>
@@ -726,8 +748,8 @@ f_offerStruct(array<nz_Zone> records, int epoch, int rightT, float reference, bo
                 if grade != ""
                     float gap = math.max(0, math.max(zone.lo - reference, reference - zone.hi))
                     float rank = evidence - math.min(25, gap / math.max(nz(zone.sourceAtr, 0), syminfo.mintick))
-                    f_offer(zone.lo, zone.hi, zone.origin, rightT, 2 * zone.side, zone.tf, zone.tests > 0, zone.defended, rank, grade,
-                      sourceClock ? zone.available : f_available(zone.knownTime, seconds), zone.knownTime)
+                    int available = sourceClock ? zone.available : zone.chartAvailable
+                    f_offer(zone.lo, zone.hi, zone.origin, rightT, 2 * zone.side, zone.tf, zone.tests > 0, zone.defended, rank, grade, available, zone.knownTime)
     true
 
 float chartATR = ta.atr(14)
