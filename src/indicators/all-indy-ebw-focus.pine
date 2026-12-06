@@ -80,6 +80,17 @@ type Zone
     float bodyShare = 0.0
     float departureRatio = 0.0
     float widthAtr = 0.0
+    int known = na
+
+// First chart-TF bar close at or after the source close. The base time stays
+// available as origin, but the box may start only when this bar is known.
+f_available(int known, int chartSeconds) =>
+    int step = chartSeconds * 1000
+    if na(known) or chartSeconds <= 0 or step <= 0
+        na
+    else
+        int start = int(math.ceil(float(known) / step) * step)
+        start + step
 
 f_stepZones(array<Zone> zones, simple int lag) =>
     float atr = ta.atr(14)
@@ -91,7 +102,11 @@ f_stepZones(array<Zone> zones, simple int lag) =>
         Zone zone = zones.get(index)
         bool broken = zone.side == 1 ? srcClose < zone.lo - zone.buffer : srcClose > zone.hi + zone.buffer
         bool touched = srcLow <= zone.hi and srcHigh >= zone.lo
-        if touched and not zone.touching
+        // A touch counts only from the first bar that opens at/after the
+        // availability boundary. The boundary bar still marks contact so a
+        // continuation cannot become a "new" visit without an exit.
+        bool ready = na(zone.known) or time >= f_available(zone.known, timeframe.in_seconds())
+        if ready and touched and not zone.touching
             zone.tests += 1
         zone.touching := touched
         if broken or zone.tests > (keepTested ? sdMaxTests : 0) or bar_index - zone.born > sdMaxAge
@@ -124,7 +139,8 @@ f_stepZones(array<Zone> zones, simple int lag) =>
         float departure = body > 0 ? srcClose - hi : lo - srcClose
         if count > 0 and count <= sdBaseLimit and hi > lo and departure > 0
             zones.push(Zone.new(lo, hi, origin, bar_index, body > 0 ? 1 : -1, priorAtr * 0.12,
-              bodyShare=bodyShare, departureRatio=departure / (hi - lo), widthAtr=(hi - lo) / priorAtr))
+              bodyShare=bodyShare, departureRatio=departure / (hi - lo), widthAtr=(hi - lo) / priorAtr,
+              known=time_close[lag]))
             if zones.size() > 16
                 zones.shift()
     true
@@ -164,15 +180,16 @@ type VisibleBand
     bool chartTF = false
     int minTfSeconds = 0
     int maxTfSeconds = 0
+    int available = na
 
 var array<VisibleBand> candidates = array.new<VisibleBand>()
 
-f_offer(float lo, float hi, int origin, int right, int kind, string tf, bool tested, bool defended, float priority, string grade = "") =>
-    if not na(origin) and hi > lo
+f_offer(float lo, float hi, int origin, int right, int kind, string tf, bool tested, bool defended, float priority, string grade = "", int available = na) =>
+    if not na(origin) and hi > lo and (na(available) or available <= time)
         int ticks = math.max(1, math.round((hi - lo) / syminfo.mintick))
         int tfSec = timeframe.in_seconds(tf)
         candidates.push(VisibleBand.new(lo, hi, origin, right, kind, tf, tested, defended, priority, ticks,
-          grade=grade, chartTF=tf == timeframe.period, minTfSeconds=tfSec, maxTfSeconds=tfSec))
+          grade=grade, chartTF=tf == timeframe.period, minTfSeconds=tfSec, maxTfSeconds=tfSec, available=available))
     true
 
 f_shared(float aLo, float aHi, float bLo, float bHi) =>
@@ -503,6 +520,7 @@ type nz_Zone
     varip int testClose
     varip bool defended
     varip int origin = na
+    varip int available = na
     varip int pbStart = na
     varip int pbEnd = na
     varip int mssTime = na
@@ -559,32 +577,36 @@ f_nz_identifyIdm(nz_Zone zone, nz_Packet packet) =>
 
 f_nz_monitor(nz_Zone zone, nz_Packet packet) =>
     bool retire = false
+    bool ready = not na(zone.available) and packet.stamp - zone.tfSec * 1000 >= zone.available
     if packet.stamp > zone.lastChecked and not na(packet.barLow) and not na(packet.barHigh) and not na(packet.barClose)
-        if not na(zone.mainSwingEpoch) and not na(packet.mainEpoch) and zone.mainSwingEpoch != packet.mainEpoch
-            zone.mainSwingEpoch := na
-        float atr = math.max(nz(zone.sourceAtr, zone.hi - zone.lo), syminfo.mintick)
-        bool invalid = zone.side == 1 ? packet.barClose < zone.lo - atr * book_breakATR : packet.barClose > zone.hi + atr * book_breakATR
         bool hit = packet.barLow <= zone.hi and packet.barHigh >= zone.lo
-        if zone.idmKnownTime > 0 and packet.stamp > zone.idmKnownTime and zone.idmSweepTime == 0
-            bool crossed = zone.side == 1 ? packet.barLow < zone.idmLevel and packet.barHigh >= zone.idmLevel : packet.barHigh > zone.idmLevel and packet.barLow <= zone.idmLevel
-            if crossed
-                zone.idmSweepTime := packet.stamp
-                zone.bookProof := zone.bookProof % 2 + 2
-        if hit
-            float depth = math.max(0.0, math.min(100.0, (zone.side == 1 ? zone.hi - packet.barLow : packet.barHigh - zone.lo) * 100.0 / math.max(zone.hi - zone.lo, syminfo.mintick)))
-            zone.testDepth := not zone.touching or na(zone.testDepth) ? depth : math.max(zone.testDepth, depth)
-            zone.testClose := zone.side == 1 ? (packet.barClose > zone.hi ? 1 : packet.barClose < zone.lo ? -1 : 0) : (packet.barClose < zone.lo ? 1 : packet.barClose > zone.hi ? -1 : 0)
-            if not zone.touching
-                zone.tests += 1
-                zone.defended := false
-        if zone.tests > 0
-            zone.defended := zone.defended or (zone.side == 1 ? packet.barClose >= zone.hi + atr * book_defendATR : packet.barClose <= zone.lo - atr * book_defendATR)
+        if ready
+            if not na(zone.mainSwingEpoch) and not na(packet.mainEpoch) and zone.mainSwingEpoch != packet.mainEpoch
+                zone.mainSwingEpoch := na
+            float atr = math.max(nz(zone.sourceAtr, zone.hi - zone.lo), syminfo.mintick)
+            bool invalid = zone.side == 1 ? packet.barClose < zone.lo - atr * book_breakATR : packet.barClose > zone.hi + atr * book_breakATR
+            if zone.idmKnownTime > 0 and packet.stamp > zone.idmKnownTime and zone.idmSweepTime == 0
+                bool crossed = zone.side == 1 ? packet.barLow < zone.idmLevel and packet.barHigh >= zone.idmLevel : packet.barHigh > zone.idmLevel and packet.barLow <= zone.idmLevel
+                if crossed
+                    zone.idmSweepTime := packet.stamp
+                    zone.bookProof := zone.bookProof % 2 + 2
+            if hit
+                float depth = math.max(0.0, math.min(100.0, (zone.side == 1 ? zone.hi - packet.barLow : packet.barHigh - zone.lo) * 100.0 / math.max(zone.hi - zone.lo, syminfo.mintick)))
+                zone.testDepth := not zone.touching or na(zone.testDepth) ? depth : math.max(zone.testDepth, depth)
+                zone.testClose := zone.side == 1 ? (packet.barClose > zone.hi ? 1 : packet.barClose < zone.lo ? -1 : 0) : (packet.barClose < zone.lo ? 1 : packet.barClose > zone.hi ? -1 : 0)
+                if not zone.touching
+                    zone.tests += 1
+                    zone.defended := false
+            if zone.tests > 0
+                zone.defended := zone.defended or (zone.side == 1 ? packet.barClose >= zone.hi + atr * book_defendATR : packet.barClose <= zone.lo - atr * book_defendATR)
+            zone.lastChecked := packet.stamp
+            zone.sourceAge += 1
+            retire := invalid or zone.tests > book_maxTests or zone.sourceAge > book_maxAge
+            if not retire
+                f_nz_identifyIdm(zone, packet)
+        // Before availability a touch is not countable, but it still marks
+        // contact so a continuation cannot start a new visit later.
         zone.touching := hit
-        zone.lastChecked := packet.stamp
-        zone.sourceAge += 1
-        retire := invalid or zone.tests > book_maxTests or zone.sourceAge > book_maxAge
-        if not retire
-            f_nz_identifyIdm(zone, packet)
     retire
 
 f_nz_ingest(array<nz_Zone> zones, int seen, string tf, int seconds, nz_Packet packet, nz_Packet context) =>
@@ -597,7 +619,7 @@ f_nz_ingest(array<nz_Zone> zones, int seen, string tf, int seconds, nz_Packet pa
             index -= 1
         if packet.direction != 0 and not na(packet.eventLo) and not na(packet.eventHi)
             int mainSwingEpoch = packet.direction == packet.mainDir and not packet.counterSwing ? packet.mainEpoch : na
-            nz_Zone created = nz_Zone.new(packet.eventLo, packet.eventHi, packet.direction, packet.stamp, tf, seconds, packet.proof, packet.pbRatio, packet.atrValue, packet.pbNear, packet.departureATR, 0, false, packet.stamp, 0, na, 0, false, origin=packet.origin, pbStart=packet.pbStart, pbEnd=packet.pbEnd, mssTime=packet.mssTime, firstAfterMss=packet.firstAfterMss, mainSwingEpoch=mainSwingEpoch, fvgLo=packet.fvgLo, fvgHi=packet.fvgHi)
+            nz_Zone created = nz_Zone.new(packet.eventLo, packet.eventHi, packet.direction, packet.stamp, tf, seconds, packet.proof, packet.pbRatio, packet.atrValue, packet.pbNear, packet.departureATR, 0, false, packet.stamp, 0, na, 0, false, origin=packet.origin, available=f_available(packet.stamp, seconds), pbStart=packet.pbStart, pbEnd=packet.pbEnd, mssTime=packet.mssTime, firstAfterMss=packet.firstAfterMss, mainSwingEpoch=mainSwingEpoch, fvgLo=packet.fvgLo, fvgHi=packet.fvgHi)
             f_nz_identifyIdm(created, packet)
             if book_context
                 f_nz_bind(created, context)
@@ -678,7 +700,7 @@ f_parentData() =>
     array<Zone> snapshot = bar_index >= last_bar_index - 3 ? f_sdSnapshot(sd) : na
     [packet, snapshot]
 
-f_offerSD(array<Zone> records, string tf, int rightT, float reference, float atr) =>
+f_offerSD(array<Zone> records, string tf, int rightT, float reference, float atr, bool sourceClock = false) =>
     if not na(records)
         for zone in records
             float score = f_sdScore(zone)
@@ -687,10 +709,11 @@ f_offerSD(array<Zone> records, string tf, int rightT, float reference, float atr
                 float gap = math.max(0, math.max(zone.lo - reference, reference - zone.hi))
                 // Gap only orders the display; it never contributes to the grade.
                 float rank = score - gap / math.max(atr, syminfo.mintick) - zone.tests * 1.5
-                f_offer(zone.lo, zone.hi, zone.origin, rightT, zone.side, tf, zone.tests > 0, false, rank, grade)
+                f_offer(zone.lo, zone.hi, zone.origin, rightT, zone.side, tf, zone.tests > 0, false, rank, grade,
+                  f_available(zone.known, sourceClock ? timeframe.in_seconds(tf) : seconds))
     true
 
-f_offerStruct(array<nz_Zone> records, int epoch, int rightT, float reference) =>
+f_offerStruct(array<nz_Zone> records, int epoch, int rightT, float reference, bool sourceClock = false) =>
     if not na(records)
         for zone in records
             int trend = f_nz_parentTrend(zone, epoch)
@@ -700,7 +723,8 @@ f_offerStruct(array<nz_Zone> records, int epoch, int rightT, float reference) =>
                 if grade != ""
                     float gap = math.max(0, math.max(zone.lo - reference, reference - zone.hi))
                     float rank = evidence - math.min(25, gap / math.max(nz(zone.sourceAtr, 0), syminfo.mintick))
-                    f_offer(zone.lo, zone.hi, zone.origin, rightT, 2 * zone.side, zone.tf, zone.tests > 0, zone.defended, rank, grade)
+                    f_offer(zone.lo, zone.hi, zone.origin, rightT, 2 * zone.side, zone.tf, zone.tests > 0, zone.defended, rank, grade,
+                      sourceClock ? zone.available : f_available(zone.knownTime, seconds))
     true
 
 float chartATR = ta.atr(14)
@@ -737,8 +761,8 @@ if scanAll and zonesOK and drawNow and (useSD or useStruct)
             else
                 current := lastMaps.get(slot)
             if not na(current)
-                f_offerSD(current.sd, tf, zoneRight, reference, chartATR)
-                f_offerStruct(current.structure, na, zoneRight, reference)
+                f_offerSD(current.sd, tf, zoneRight, reference, chartATR, true)
+                f_offerStruct(current.structure, na, zoneRight, reference, true)
 
 varip array<Zone> chartSD = array.new<Zone>()
 if chartZonesOK and barstate.isconfirmed
@@ -780,6 +804,7 @@ if drawNow
             match.hi := math.min(match.hi, item.hi)
             match.minSourceTicks := math.min(match.minSourceTicks, item.minSourceTicks)
             match.origin := math.max(match.origin, item.origin)
+            match.available := math.max(nz(match.available, match.origin), nz(item.available, item.origin))
             match.tested := match.tested or item.tested
             match.defended := match.defended and item.defended
             match.priority := math.max(match.priority, item.priority)
@@ -844,8 +869,13 @@ if drawNow
                 caption += " · " + g.grade
                 if showStatus
                     caption += g.defended ? " · Defended" : g.tested ? " · Tested" : " · Fresh"
+                if not shortBoxText
+                    // Full text keeps the base candle visible while the box
+                    // itself starts at the first available chart bar.
+                    caption += " · ฐาน " + str.format_time(g.origin, "HH:mm", "Asia/Bangkok") +
+                      " → แสดง " + str.format_time(nz(g.available, g.origin), "HH:mm", "Asia/Bangkok")
             color tint = g.kind == 2 ? structBuyColor : g.kind == -2 ? structSellColor : g.kind == 1 ? demandColor : supplyColor
-            f_draw(drawn, g.lo, g.hi, g.origin, g.right, caption, tint, g.tested, visual)
+            f_draw(drawn, g.lo, g.hi, nz(g.available, g.origin), g.right, caption, tint, g.tested, visual)
             drawn += 1
             shown.push(g)
             if structure
@@ -892,7 +922,7 @@ if drawNow
                                     sellPairRank := pairRank
                                     hasSell := true
         if hasBuy
-            int bandOrigin = math.max(buyStruct.origin, buyZone.origin)
+            int bandOrigin = math.max(nz(buyStruct.available, buyStruct.origin), nz(buyZone.available, buyZone.origin))
             float bandLo = math.max(buyStruct.lo, buyZone.lo)
             float bandHi = math.min(buyStruct.hi, buyZone.hi)
             if bandHi > bandLo
@@ -902,7 +932,7 @@ if drawNow
                   text_size=size.tiny, text_color=showBoxText ? #FFD166 : color.new(#FFD166, 100),
                   text_halign=text.align_right, force_overlay=true)
         if hasSell
-            int bandOrigin = math.max(sellStruct.origin, sellZone.origin)
+            int bandOrigin = math.max(nz(sellStruct.available, sellStruct.origin), nz(sellZone.available, sellZone.origin))
             float bandLo = math.max(sellStruct.lo, sellZone.lo)
             float bandHi = math.min(sellStruct.hi, sellZone.hi)
             if bandHi > bandLo
