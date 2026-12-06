@@ -97,6 +97,7 @@ f_stepZones(array<Zone> zones, simple int lag) =>
     float srcLow = low[lag]
     float srcHigh = high[lag]
     float srcClose = close[lag]
+    int sourceTime = time[lag]
     int index = zones.size() - 1
     while index >= 0
         Zone zone = zones.get(index)
@@ -105,7 +106,7 @@ f_stepZones(array<Zone> zones, simple int lag) =>
         // A touch counts only from the first bar that opens at/after the
         // availability boundary. The boundary bar still marks contact so a
         // continuation cannot become a "new" visit without an exit.
-        bool ready = na(zone.known) or time >= f_available(zone.known, timeframe.in_seconds())
+        bool ready = na(zone.known) or sourceTime >= f_available(zone.known, timeframe.in_seconds())
         if ready and touched and not zone.touching
             zone.tests += 1
         zone.touching := touched
@@ -186,8 +187,7 @@ type VisibleBand
 var array<VisibleBand> candidates = array.new<VisibleBand>()
 
 f_offer(float lo, float hi, int origin, int right, int kind, string tf, bool tested, bool defended, float priority, string grade = "", int available = na, int confirmed = na) =>
-    int barEnd = time + timeframe.in_seconds() * 1000
-    if not na(origin) and hi > lo and (na(available) or available <= barEnd)
+    if not na(origin) and hi > lo and (na(available) or available <= timenow)
         int ticks = math.max(1, math.round((hi - lo) / syminfo.mintick))
         int tfSec = timeframe.in_seconds(tf)
         candidates.push(VisibleBand.new(lo, hi, origin, right, kind, tf, tested, defended, priority, ticks,
@@ -263,6 +263,7 @@ float book_defendATR = 0.5
 
 type nz_Packet
     int stamp = na
+    int barTime = na
     float barLow = na
     float barHigh = na
     float barClose = na
@@ -501,7 +502,7 @@ f_nz_event(simple int lag) =>
     int outputPbStart = side == 1 ? bookHighTime : bookLowTime
     int outputPbEnd = side == 1 ? bookLowTime : bookHighTime
     // Offset every payload field explicitly, including metadata and phase state.
-    nz_Packet.new(stamp=time_close[lag], barLow=outputLow[lag], barHigh=outputHigh[lag], barClose=outputClose[lag], direction=side[lag], eventLo=eventLo[lag], eventHi=eventHi[lag], trend=bookTrend[lag], proof=bookProof[lag], pbRatio=pbRatio[lag], pbNear=chosenPbNear[lag], departureATR=chosenDepartureATR[lag], origin=originTime[lag], pbStart=outputPbStart[lag], pbEnd=outputPbEnd[lag], mssTime=mssTime[lag], firstAfterMss=firstAfterMss[lag], mainDir=mainDir[lag], mainLo=mainLo[lag], mainHi=mainHi[lag], mainStart=mainStart[lag], mainEpoch=mainEpoch[lag], mainLeg=mainLeg[lag], smallLow=internalL[lag], smallHigh=internalH[lag], smallLowTime=internalLTime[lag], smallHighTime=internalHTime[lag], fvgLo=sourceFvgLo[lag], fvgHi=sourceFvgHi[lag], counterSwing=counterSwing[lag], atrValue=srcAtr[lag + 1])
+    nz_Packet.new(stamp=time_close[lag], barTime=time[lag], barLow=outputLow[lag], barHigh=outputHigh[lag], barClose=outputClose[lag], direction=side[lag], eventLo=eventLo[lag], eventHi=eventHi[lag], trend=bookTrend[lag], proof=bookProof[lag], pbRatio=pbRatio[lag], pbNear=chosenPbNear[lag], departureATR=chosenDepartureATR[lag], origin=originTime[lag], pbStart=outputPbStart[lag], pbEnd=outputPbEnd[lag], mssTime=mssTime[lag], firstAfterMss=firstAfterMss[lag], mainDir=mainDir[lag], mainLo=mainLo[lag], mainHi=mainHi[lag], mainStart=mainStart[lag], mainEpoch=mainEpoch[lag], mainLeg=mainLeg[lag], smallLow=internalL[lag], smallHigh=internalH[lag], smallLowTime=internalLTime[lag], smallHighTime=internalHTime[lag], fvgLo=sourceFvgLo[lag], fvgHi=sourceFvgHi[lag], counterSwing=counterSwing[lag], atrValue=srcAtr[lag + 1])
 
 type nz_Zone
     varip float lo
@@ -580,7 +581,7 @@ f_nz_identifyIdm(nz_Zone zone, nz_Packet packet) =>
 
 f_nz_monitor(nz_Zone zone, nz_Packet packet) =>
     bool retire = false
-    bool ready = not na(zone.available) and packet.stamp - zone.tfSec * 1000 >= zone.available
+    bool ready = not na(zone.available) and packet.barTime >= zone.available
     if packet.stamp > zone.lastChecked and not na(packet.barLow) and not na(packet.barHigh) and not na(packet.barClose)
         if not na(zone.mainSwingEpoch) and not na(packet.mainEpoch) and zone.mainSwingEpoch != packet.mainEpoch
             zone.mainSwingEpoch := na

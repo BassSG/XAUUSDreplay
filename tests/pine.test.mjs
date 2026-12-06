@@ -400,7 +400,7 @@ test('Focus preserves both timeframe zones at a one-tick overlap and merges thei
    assert.ok(demand.every(b=>b.bgcolor.startsWith('#22B8A9')));
    assert.deepEqual(demand.map(b=>[b.bottom,b.top]),expected);
    if(demand.length===1){
-     assert.equal(demand[0].text,'1m+5m · D · A · Tested');
+     assert.equal(demand[0].text,'1m+5m · D · A · Fresh','the earlier touch happened before the merged zone became available');
      assert.equal(demand[0].left,bars[prefix.length+3].time*1000,'the merged box starts when both timeframes are available');
    }
  }
@@ -423,6 +423,33 @@ test('Focus grades S/D from departure, base and freshness, and hides below B bef
   // Weaker departure: 10+5+5+30 = 50, hidden from the start.
   const cBars=mk([...warm,...base,[99.8,102,99.4,101.4],...hold]);
   assert.equal((await chartZoneBoxes(cBars,{showStatus:false})).length,0,'a below-B zone is not drawn');
+});
+
+test('higher-timeframe S/D scanner ignores a lagged touch from the bar that ends at availability',async()=>{
+ const warm=Array.from({length:40},()=>[99,101,99,100.8]);
+ const base=[[99.4,100.8,99.2,100.0],[99.6,100.7,99.3,99.9]];
+ const departure=[100.4,102,99.4,102];
+ const boundaryTouch=[102,102.2,100.7,101.5];
+ const hold=[102,102.4,101.8,102.2];
+ const readyTouch=[101.4,101.9,99.8,101.2];
+ const sourceBars=[...warm,...base,departure,boundaryTouch,hold,readyTouch,hold];
+ const start=Math.ceil(1700000100/900)*900;
+ const expand=rows=>rows.flatMap(([open,high,low,close],i)=>Array.from({length:3},(_,minute)=>({
+   time:start+i*900+minute*300,volume:10,open,high,low,close,
+ })));
+ const bars=expand(sourceBars);
+ const inputs={showChartZones:false,showSD:true,showStruct:false,showParent:false,scanAll:true,
+   scan1:false,scan3:false,scan5:false,scan15:true,scan30:false,scan60:false,scan120:false,scan240:false,scanD:false,scanW:false,showStatus:true};
+ const control=await chartZoneBoxes(expand([...warm,...base,departure,hold,hold]),inputs,300);
+ assert.ok(control.find(box=>box.text.includes(' · D ·')),'the same source fixture draws when no boundary candle touches');
+ const beforeReadyTouch=sourceBars.length-2;
+ const fresh=await chartZoneBoxes(bars.slice(0,beforeReadyTouch*3),inputs,300);
+ const boundary= fresh.find(box=>box.text.includes(' · D ·'));
+ assert.ok(boundary,'the parent demand zone is visible before counting a post-ready visit');
+ assert.match(boundary.text,/Fresh$/,'the lagged boundary-touch candle opened before availability');
+ const retouched=await chartZoneBoxes(bars,inputs,300);
+ assert.equal(retouched.find(box=>box.text.includes(' · D ·')),undefined,
+   'the first clear touch after exit and availability demotes the B zone');
 });
 
 test('Focus labels every drawn zone with its A/B evidence grade',async()=>{
@@ -576,6 +603,36 @@ test('Focus STRUCT zones follow the confirmed source swing, its origin and the s
    assert.equal((await boxes([...changedSwing,after[0]])).length,1,'the pre-ready touch does not retire the zone');
   }
 });
+
+test('STRUCT counts the first touch on the bar that opens at availability',async()=>{
+ const warm=Array.from({length:30},(_,i)=>{const c=110-0.25*i;return [c+0.1,c+0.56,c-0.56,c];});
+ const swing=[
+   [102.75,102.85,100.8,101.15],[101.15,102.65,101,102.4],[102.4,104.3,102.3,104],[104,106.15,103.9,105.8],
+   [105.8,105.95,104.7,104.9],[104.9,105,104,104.3],[104.3,104.45,103.7,103.9],
+ ];
+ const departure=[[103.9,104.65,103.85,104.6],[104.6,105.5,104.55,105.45],[105.45,107.3,105.4,107.2]];
+ const hold=[104.6,105,104.5,104.8], hit=[104.5,104.9,104.3,104.4];
+ const base=[...warm,...swing,...departure];
+ for(const buy of [true,false]){
+   const boxes=async(tail)=>{
+     const bars=[...base,...tail].map(([o,h,l,c],i)=>({time:1700000100+i*300,volume:20,
+       open:buy?o:220-o,high:buy?h:220-l,low:buy?l:220-h,close:buy?c:220-c}));
+     return chartZoneBoxes(bars,{showSD:false,showStruct:true,z_swingLen:2,structScope:'ทั้งหมด'},300);
+   };
+   const [ready]=await boxes([hold]);
+   assert.ok(ready);
+   assert.equal(ready.left,(1700000100+41*300)*1000);
+   assert.match(ready.text,/Fresh$/,'41 bars end at the available boundary with no touch');
+   assert.match((await boxes([hold,hit]))[0]?.text??'',/Tested$/,
+     'the first hit opens exactly at availability and reaches the zone after opening outside it');
+   assert.match((await boxes([hold,hit,hit]))[0]?.text??'',/Tested$/,'a continuing touch counts once');
+   assert.match((await boxes([hold,hit,hit,hold]))[0]?.text??'',/Tested$/,'an exit does not add a visit');
+   assert.equal((await boxes([hold,hit,hit,hold,hit])).length,0,'a later re-entry uses the existing second-touch quota');
+   assert.match((await boxes([hit,hold]))[0]?.text??'',/Fresh$/,'a pre-ready hit followed by an exit remains Fresh');
+   assert.match((await boxes([hit,hold,hit]))[0]?.text??'',/Tested$/,'a clear post-ready re-entry counts after the pre-ready exit');
+  }
+});
+
 test('STRUCT invalidation and age still run on every packet around availability',async()=>{
  const warm=Array.from({length:30},(_,i)=>{const c=110-0.25*i;return [c+0.1,c+0.56,c-0.56,c];});
  const swing=[
@@ -645,6 +702,9 @@ test('scanner source TF below the chart keeps its source-clock left edge',async(
 const btc15=JSON.parse(fs.readFileSync(new URL('./fixtures/btc-usdt-15m-20261205.json',import.meta.url),'utf8'));
 const btc30=JSON.parse(fs.readFileSync(new URL('./fixtures/btc-usdt-30m-20261205.json',import.meta.url),'utf8'));
 const btcWindow=(rows,tf,asOf)=>rows.filter(bar=>bar.time+tf<=asOf);
+const btcFrameWindow=(rows,tf,asOf)=>rows.filter(bar=>bar.time<asOf).map(bar=>bar.time+tf<=asOf?bar:{
+ ...bar,high:bar.open,low:bar.open,close:bar.open,volume:0,
+});
 const btcTamper=(rows,tf,asOf)=>rows.map(bar=>bar.time+tf<=asOf?bar:{...bar,
  open:bar.open+1000,high:bar.high+1000,low:bar.low+1000,close:bar.close+1000});
 async function btcZoneBoxes(asOf,inputs,bars=btcWindow(btc15,900,asOf),source={m15:btc15,m30:btc30},baseBars=bars,replay=false){
@@ -698,6 +758,45 @@ test('BTC 30m STRUCT box starts at its first available 15m bar in reference and 
  assert.ok(full,'full box text still draws the target zone');
  assert.match(full.text,/ฐาน 15:30 · ยืนยัน 20:00 → เริ่มแสดง 20:15$/,'details keep base, source close and first display cutoff apart');
 });
+
+test('BTC scanner waits for the actual frame clock during a developing 15m candle',async()=>{
+ const early=utc('2026-12-05T13:18:00Z'); // 20:18 ICT
+ const justBefore=utc('2026-12-05T13:29:59Z'); // 20:29:59 ICT
+ const ready=utc('2026-12-05T13:30:00Z'); // 20:30 ICT
+ const referenceReady=utc('2026-12-05T13:15:00Z'); // 20:15 ICT
+ for(const replay of [false,true]){
+   const frame=(cutoff,inputs,source={m15:btc15,m30:btc30})=>{
+     const bars=btcFrameWindow(btc15,900,cutoff);
+     return btcZoneBoxes(cutoff,inputs,bars,source,bars,replay);
+   };
+   for(const cutoff of [early,justBefore]){
+     const bars=btcFrameWindow(btc15,900,cutoff);
+     assert.equal(bars.at(-1).time+900>cutoff,true,'the final bar is still forming');
+     assert.deepEqual([bars.at(-1).open,bars.at(-1).high,bars.at(-1).low,bars.at(-1).close,bars.at(-1).volume],
+       [bars.at(-1).open,bars.at(-1).open,bars.at(-1).open,bars.at(-1).open,0],'no future OHLC enters the live/replay frame');
+     assert.equal(btcTarget(await frame(cutoff,btcScan)),undefined,
+       `scanner remains hidden at ${new Date(cutoff*1000).toISOString()}`);
+   }
+   const ref=btcTarget(await frame(referenceReady,btcRef));
+   assert.ok(ref,'the reference mode remains available at 20:15 ICT');
+   assert.equal(ref.left,Date.parse('2026-12-05T13:15:00Z'));
+   assert.match(ref.text,/Fresh$/);
+   const scan=btcTarget(await frame(ready,btcScan));
+   assert.ok(scan,'the scanner appears exactly at the 20:30 ICT cutoff');
+   assert.equal(scan.left,Date.parse('2026-12-05T13:30:00Z'),'the scanner x-left matches first availability');
+   assert.match(scan.text,/Fresh$/,'the display label preserves the zone state');
+   const full=(await frame(ready,{...btcScan,boxText:'เต็ม'})).find(box=>
+     Math.abs(box.top-45427.81)<1&&Math.abs(box.bottom-44983.11)<1);
+   assert.ok(full,'the full scanner box keeps the known BTC bounds');
+   assert.match(full.text,/ฐาน 15:30 · ยืนยัน 20:00 → เริ่มแสดง 20:30$/,'the full label uses the scanner availability time');
+   const changedFuture=btcTarget(await frame(ready,btcScan,{
+     m15:btcTamper(btc15,900,ready),m30:btcTamper(btc30,1800,ready),
+   }));
+   assert.deepEqual(changedFuture&&[changedFuture.left,changedFuture.top,changedFuture.bottom,changedFuture.text],
+     [scan.left,scan.top,scan.bottom,scan.text],'later chart/HTF prices cannot move the live or replay cutoff');
+ }
+});
+
 test('BTC 30m zone counts the first touch only after availability and ignores later future data',async()=>{
  const beforeTouch=utc('2026-12-05T17:45:00Z'); // 00:45 ICT, before the 00:46 retest closes
  const afterTouch=utc('2026-12-05T18:15:00Z'); // 01:15 ICT, after the 00:45-01:00 bar closes

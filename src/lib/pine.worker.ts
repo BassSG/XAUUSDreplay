@@ -106,7 +106,13 @@ context.onmessage=async(event:MessageEvent)=>{
   context.postMessage({id,historyRequest:{number,query}});
  }):undefined;
  const timeframe=live && seconds===86400?'D':String(seconds/60);
- const realNow=Date.now;Date.now=()=>asOf*1000;
+ const realDate=Date;
+ const FrameDate=new Proxy(realDate,{
+  construct(target,args,newTarget){return Reflect.construct(target,args.length?args:[asOf*1000],newTarget);},
+  apply(){return new realDate(asOf*1000).toString();},
+  get(target,property,receiver){return property==='now'?()=>asOf*1000:Reflect.get(target,property,receiver);},
+ });
+ globalThis.Date=FrameDate;
  try{for(const job of jobs){
   setPineMainTimeframe(timeframe);
   activeCalculation=live?{id,name:job.name,nextSignal:0}:undefined;
@@ -252,7 +258,7 @@ context.onmessage=async(event:MessageEvent)=>{
   if(live&&studies.length<jobs.length){
    context.postMessage({id,partial:true,plots,fills,shapes,drawings,tables,studies,strategies,alerts,errors,warnings:[...new Set(warnings)].slice(0,12)});
   }
- }}finally{activeCalculation=undefined;Date.now=realNow;}
+ }}finally{activeCalculation=undefined;globalThis.Date=realDate;}
  for(const key of compiled.keys())if(!jobs.some(j=>j.id===key))compiled.delete(key);
  const result={id,plots,fills,shapes,drawings,tables,warnings:[...new Set(warnings)].slice(0,12),errors,studies,strategies,alerts};
  if(cacheKey&&!errors.length){results.set(cacheKey,result);while(results.size>8||[...results.values()].reduce((n,r)=>n+r.plots.reduce((v:number,p:any)=>v+p.data.length,0),0)>400000)results.delete(results.keys().next().value!);}
