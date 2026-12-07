@@ -342,6 +342,49 @@ test('Focus overrides change the chart window and draw the selected zone and Fib
  assert.equal(result.tables.filter(table=>table.indicatorId==='fibo-options').length,1);
 });
 
+test('single pending frame picks the frame nearest price, not the first timeframe in scan order',async()=>{
+ const calendar='eightcap', seconds=86400;
+ const root=new URL('../public/',import.meta.url);
+ const {datasets}=JSON.parse(fs.readFileSync(new URL('data/catalog-v2.json',root),'utf8'));
+ const sources=new Map(datasets.map(dataset=>{
+   const chunk=dataset.chunks.at(-1);
+   const data=JSON.parse(gunzipSync(fs.readFileSync(new URL(chunk.file,root))));
+   return [dataset.timeframe,data.bars??data];
+ }));
+ const original=sources.get(seconds).slice(-1400);
+ const price=4100;
+ const bars=original.slice(0,-1).concat([{...original.at(-1),close:price,high:Math.max(price,original.at(-1).open),low:Math.min(price,original.at(-1).open)}]);
+ const asOf=periodEnd(bars.at(-1).time,'1440',calendar);
+ const source=fs.readFileSync(new URL('../src/indicators/ebw-fibo-focus.pine',import.meta.url),'utf8');
+ const inputs={showParent:false,showSecond:false,showVacuum:false,showTargets:false,showTFPanel:false,showSwingLink:false,show1618:false,frameLimit:8};
+ const runFibo=mode=>{
+   historyCallback=({number,query})=>{
+     const rows=sources.get(periods[query.period]).filter(bar=>bar.time<query.before).slice(-query.limit);
+     queueMicrotask(()=>self.onmessage({data:{historyResponse:{number,bars:rows}}}));
+   };
+   return run('',{bars,seconds,calendar,live:{asOf,minutes:[],nativeHistory:true},scripts:[{id:'fibo-nearest',name:'Fibo nearest',source,inputs:{...inputs,frameMode:mode}}]}).finally(()=>{historyCallback=undefined;});
+ };
+ const all=await runFibo('ทั้งหมด');
+ assertGood(all);
+ const labels=all.drawings.filter(drawing=>drawing.kind==='label'&&drawing.indicatorId==='fibo-nearest'&&/รอ Break/.test(drawing.text));
+ assert.equal(labels.length,2,'the fixture keeps two pending frames');
+ const distance=label=>{
+   const box=all.drawings.find(drawing=>drawing.kind==='box'&&drawing.indicatorId==='fibo-nearest'&&(drawing.left===label.x||drawing.right===label.x));
+   assert.ok(box,'each pending label pairs with its frame');
+   return price<box.bottom?box.bottom-price:price>box.top?price-box.top:0;
+ };
+ const near=labels.find(label=>label.text.startsWith('1W'));
+ const far=labels.find(label=>label.text.startsWith('1m'));
+ assert.ok(near&&far,'the nearest frame is the later 1W candidate');
+ assert.ok(distance(near)<distance(far),'the later candidate is closer to price than the first candidate');
+ const single=await runFibo('กรอบเดียว');
+ assertGood(single);
+ const chosen=single.drawings.filter(drawing=>drawing.kind==='label'&&drawing.indicatorId==='fibo-nearest'&&/รอ Break/.test(drawing.text));
+ assert.equal(chosen.length,1,'single mode keeps one pending frame');
+ assert.match(chosen[0].text,/^1W · รอ Break/,'single mode must choose the nearer later candidate, not the first 1m candidate');
+ assert.equal(chosen[0].style,'style_label_left');
+});
+
 const focusZoneSource=fs.readFileSync(new URL('../src/indicators/all-indy-ebw-focus.pine',import.meta.url),'utf8');
 async function chartZoneBoxes(bars,inputs={},seconds=60,asOf,calendar='utc',replay=false) {
  const live=asOf===undefined?undefined:{asOf,minutes:[],...(replay?{replay:true}:{})};

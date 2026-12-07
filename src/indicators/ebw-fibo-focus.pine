@@ -52,7 +52,7 @@ bool showArchived = input.bool(false, "แสดงชุดครบเป้�
 bool showVacuum = input.bool(true, "แสดงโซน 261.8–423.6% · TF กราฟ", group=G_LEVELS)
 bool showClusters = input.bool(true, "เน้นเป้าถัดไปที่ซ้อนข้าม TF", group=G_LEVELS, tooltip="เส้นคงราคาของแต่ละ TF แยกกัน")
 int frameLimit = input.int(3, "จำนวนกรอบรอ Break สูงสุด", minval=0, maxval=8, group=G4, tooltip="เลือกจากกรอบที่ยังรอ Break เริ่มจาก TF กราฟและ TF อ้างอิง")
-string frameMode = input.string("กรอบเดียว", "รูปแบบกรอบรอ Break", options=["ปิด", "กรอบเดียว", "ทั้งหมด"], group=G4, tooltip="กรอบเดียว = แสดงเฉพาะกรอบแรกที่ใกล้ราคาที่สุด ลดกล่องซ้อน · ทั้งหมด = ตามจำนวนสูงสุด · ปิด = ซ่อนกรอบรอ Break")
+string frameMode = input.string("กรอบเดียว", "รูปแบบกรอบรอ Break", options=["ปิด", "กรอบเดียว", "ทั้งหมด"], group=G4, tooltip="กรอบเดียว = แสดงเฉพาะกรอบที่อยู่ใกล้ราคาที่สุด ลดกล่องซ้อน · ทั้งหมด = ตามจำนวนสูงสุด · ปิด = ซ่อนกรอบรอ Break")
 bool showSwingLink = input.bool(true, "เส้นเชื่อมสวิง B → C", group=G4)
 bool showPrices = input.bool(true, "แสดงราคาในป้ายเป้า", group=G_STYLE)
 string labelScale = input.string("เล็ก", "ขนาดป้าย", options=["เล็ก", "ปกติ", "ใหญ่"], group=G_STYLE)
@@ -957,6 +957,15 @@ if drawNow
         frameBudget := 0
     else if frameMode == "กรอบเดียว" and frameBudget > 1
         frameBudget := 1
+    int nearestFrameIndex = -1
+    float nearestFrameDistance = na
+    if showPendingFrame and frameMode == "กรอบเดียว" and frameBudget > 0
+        for [i, source] in sources
+            if not na(source) and source.frameSide != 0
+                float distance = close < source.frameLo ? source.frameLo - close : close > source.frameHi ? close - source.frameHi : 0.0
+                if na(nearestFrameDistance) or distance < nearestFrameDistance
+                    nearestFrameDistance := distance
+                    nearestFrameIndex := i
     int framesDrawn = 0
     for [i, source] in sources
         if not na(source)
@@ -974,7 +983,7 @@ if drawNow
                             overlap := true
                             break
                 f_drawSource(source, name, tint, pattern, laneT, i < 3 or expandExtra, sec > chartSeconds, overlap)
-            if showPendingFrame and source.frameSide != 0 and framesDrawn < frameBudget
+            if showPendingFrame and source.frameSide != 0 and framesDrawn < frameBudget and (frameMode != "กรอบเดียว" or i == nearestFrameIndex)
                 f_drawFrame(source, name, laneT, tint, frameMode == "กรอบเดียว")
                 framesDrawn += 1
 
