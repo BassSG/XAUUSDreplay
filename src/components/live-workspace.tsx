@@ -37,6 +37,7 @@ import {defaultMarketSymbol, formatMarketPrice, isCryptoSymbol, isForexSymbol, i
 import {loadSpotMarkets, spotSnapshot} from '../lib/binance-spot';
 import {saveLiveAutoSave, saveLiveLayout, type SavedLayout} from '../lib/storage';
 import {useLiveTimeframes} from '../lib/use-live-timeframes';
+import {useTaproOrders} from '../lib/use-tapro-orders';
 import {replayBatch,type LiveViewport} from '../lib/chart-tools';
 import {drawingTools} from '../lib/drawing-definitions';
 import {positionMetrics} from '../lib/drawing-geometry';
@@ -300,6 +301,9 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
   const liveFrame = timeframes[period];
   const {market,historical,needsBackup,backupFailed,through,minuteBased}=liveFrame;
   const {bars,pine,plots,badges}=replaying?replayFrames[period]:liveFrame;
+  const webhookEnabled=jobs.some(job=>job.builtinId==='webhook');
+  const webhook=useTaproOrders(webhookEnabled,(bars.at(-1)?.time??0)+periods[period],periods[period]);
+  const chartPineDrawings=useMemo(()=>[...pine.drawings,...webhook.drawings],[pine.drawings,webhook.drawings]);
   const analysisScope = [symbol, period, layoutVersion, replay.picking ? 'picking' : replaying
     ? 'replay:' + replay.id + ':' + replayAsOf : market.archive ? market.key : historical.length ? 'backup' : 'live'].join(':');
   const analysis = useChartAnalysisLayer(analysisScope);
@@ -751,7 +755,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
         replayPicker={replayPicker}
         liveViewport={replaying?null:viewport} initialView={replaying?null:initialView} appearance={appearance}
         liveBid={liveNow && (!spot || !market.barError) ? market.livePrice : undefined} liveClock={market.serverNow}
-        fills={pine.fills} shapes={pine.shapes} pineDrawings={pine.drawings} pineTables={pine.tables} calculating={pine.calculating}
+        fills={pine.fills} shapes={pine.shapes} pineDrawings={chartPineDrawings} pineTables={pine.tables} calculating={pine.calculating}
         bars={bars} trades={noTrades} plots={plots} follow={replaying?replayFollow:follow} seconds={periods[period]}
         drawings={visibleDrawings} drawingMode={replay.picking?null:mode} magnet={magnet} strongMagnet={strongMagnet} onToggleMagnet={toggleMagnet} hiddenDrawings={hiddenDrawings}
         selectedDrawing={selected} onDrawingSelect={setSelected} onDrawingEdit={editDrawing} onDrawingRemove={id=>saveDrawings(drawings.filter(d=>d.id!==id))} onDrawingCancel={cancelDrawing}
@@ -760,7 +764,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
         liveLegend={<LiveStudyLegend badges={badges} onOpen={() => setPanel('studies')}
           showTitles={appearance.studyTitles}
           hiddenStudies={workspace.hiddenStudies} onToggleStudy={toggleStudyVisibility}
-          details={[pine.error,pine.warnings.join(' · '),pine.stale.length?'ผลเก่า: '+pine.stale.join(', '):''].filter(Boolean).join(' · ')} onDetails={() => setPanel('pine')}/>}
+          details={[pine.error,pine.warnings.join(' · '),pine.stale.length?'ผลเก่า: '+pine.stale.join(', '):'',webhook.error?'Webhook: '+webhook.error:''].filter(Boolean).join(' · ')} onDetails={() => setPanel('pine')}/>}
         onDrawing={drawing => {
           const plan = replaying || spot ? null : forwardPlan(drawing);
           const placed = plan ? {...drawing, forwardTest: startForwardTest(plan, liveQuote)} : drawing;

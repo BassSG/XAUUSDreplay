@@ -1,4 +1,4 @@
-import {isFocusedIndicator} from '../lib/focused-indicators';
+import {isFocusedIndicator,isManagedIndicator} from '../lib/focused-indicators';
 import {useState} from 'react';
 import {
   Activity, BarChart3, ChartArea, ChartLine, ChartSpline, ChevronUp, CircleHelp, Gauge,
@@ -91,7 +91,7 @@ export default function LiveStudyPanel({
                 aria-expanded={inputsFor === script.id} title="ตั้งค่าพารามิเตอร์"
                 disabled={pending || (!evaluation?.inputs.length && !script.enabled)}
                 onClick={() => setInputsFor(inputsFor === script.id ? null : script.id)}><SlidersHorizontal size={16}/></button>
-              {!isFocusedIndicator(script.builtinId)&&<button className="live-icon" type="button" aria-label={'แก้ไขโค้ด ' + script.name}
+              {!isManagedIndicator(script.builtinId)&&<button className="live-icon" type="button" aria-label={'แก้ไขโค้ด ' + script.name}
                 disabled={Boolean(pendingId)} title="แก้ไขโค้ด" onClick={() => onEdit(script)}><Pencil size={16}/></button>}
             </div>
             {pending && <div className="live-custom-progress">
@@ -99,7 +99,7 @@ export default function LiveStudyPanel({
             </div>}
             {script.enabled && evaluation?.error && <p role="alert">{evaluation.error}</p>}
             {inputsFor === script.id && <PineInputs study={evaluation} values={script.inputs}
-              managed={isFocusedIndicator(script.builtinId)}
+              managed={isManagedIndicator(script.builtinId)}
               onChange={inputs => { if (!pendingId) onScriptChange({...script, inputs}); }}/>}
           </div>;
         })}

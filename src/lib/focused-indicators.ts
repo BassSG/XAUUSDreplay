@@ -8,6 +8,11 @@ export function isFocusedIndicator(id?:string): boolean {
   return id===focusIds[0]||id===focusIds[1];
 }
 
+// Managed scripts ship with the app and are not free-form Pine drafts.
+export function isManagedIndicator(id?:string): boolean {
+  return isFocusedIndicator(id)||id==='webhook';
+}
+
 // All Indy Focus already computes its own STRUCT/S-D intersection outline.
 // The chart renderer must not add a second gold zone cluster for that study.
 export function rendererZoneCluster(builtinId?:string): boolean {

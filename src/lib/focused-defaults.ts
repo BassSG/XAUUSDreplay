@@ -1,11 +1,13 @@
 import allIndy from '../indicators/all-indy-ebw-focus.pine?raw';
 import ebwFibo from '../indicators/ebw-fibo-focus.pine?raw';
+import webhook from '../indicators/webhook.pine?raw';
 import type {IndicatorSpec} from './engine';
 import {focusIds,installFocusedIndicators} from './focused-indicators';
 
 export const focusedDefaults: readonly IndicatorSpec[] = [
   {id:'0ce78de2-7bf2-4e73-a4b0-de3c5ad1e811',builtinId:focusIds[0],name:'All Indy · EBW Focus',source:allIndy,enabled:true},
   {id:'929e9d3a-918f-4fcc-8c16-747b8e8e4ca1',builtinId:focusIds[1],name:'EBW Fibo · Focus',source:ebwFibo,enabled:true},
+  {id:'webhook-tapro',builtinId:'webhook',name:'Webhook',source:webhook,enabled:false},
 ];
 
 const knownVariants=new Set([
