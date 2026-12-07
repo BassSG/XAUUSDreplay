@@ -153,6 +153,29 @@ test('Replay shows a MISSED NO_TRADE signal from CreatedAt until its source Exit
  assert.deepEqual(activeTaproOrders([order],updated),[],'do not retain WAIT after exit or UpdatedAt');
 });
 
+test('Replay removes a closed TP/SL row that has no Exit TriggeredAt once UpdatedAt passes',()=>{
+ const sourceSnapshot=[
+  'Run ID,Username,CreatedAt,Symbol,Trade Type,Model,Entry,SL,TP1,Entry Status,Exit Status,Outcome,Entry TriggeredAt,Exit TriggeredAt,Order Type,Pending Expires At,UpdatedAt',
+  'SYNTHETIC-CLOSED-SL,fixture-user,2026-11-13 01:16:58,XAU/USD,daytrade,,3880.57,3887.11,3872.59,Triggered,SL,LOSS,,,SELL LIMIT,,2026-11-13 16:30:24',
+  'SYNTHETIC-CLOSED-TP,fixture-user,2026-11-13 01:16:58,XAU/USD,daytrade,,3880.57,3873.00,3887.11,Triggered,TP1,WIN,,,BUY LIMIT,,2026-11-13 16:30:24',
+  'SYNTHETIC-CLOSED-NO-TIME,fixture-user,2026-11-13 01:16:58,XAU/USD,daytrade,,3880.57,3887.11,3872.59,Triggered,SL,LOSS,,,SELL LIMIT,,',
+ ].join('\n');
+ const [sl,tp,noTime]=parseTaproCsv(sourceSnapshot);
+ assert.equal(sl.exitTriggeredAt,null);
+ assert.equal(sl.updatedAt,eventTime('2026-11-13T16:30:24+07:00'));
+ const before=eventTime('2026-11-13T16:29:59+07:00');
+ const atUpdated=eventTime('2026-11-13T16:30:24+07:00');
+ const row=activeTaproOrders([sl],before)[0];
+ assert.equal(row?.state,'WAIT');
+ assert.equal(row?.terminalTimeBasis,'updated-at-estimate');
+ assert.match(taproDrawings([sl],before,60).find(item=>item.kind==='box')?.text??'',/End time estimated from UpdatedAt/);
+ assert.deepEqual(activeTaproOrders([sl,tp],atUpdated),[],
+  'a closed SL/TP row without Exit TriggeredAt must not stay WAIT for the rest of the chart');
+ assert.equal(taproDrawings([sl],eventTime('2026-12-07T00:00:00+07:00'),60).some(item=>item.kind==='box'),false);
+ assert.deepEqual(activeTaproOrders([noTime],eventTime('2026-11-13T01:16:58+07:00')),[],
+  'a closed row with no terminal time is never projected as an open WAIT');
+});
+
 test('Replay separates verified terminal time from UpdatedAt estimate and ignores scheduled expiry on cancellation',()=>{
  const sourceSnapshot=[
   'Run ID,Username,CreatedAt,Symbol,Trade Type,Model,Entry,SL,TP1,Entry Status,Exit Status,Outcome,Entry TriggeredAt,Exit TriggeredAt,Order Type,Pending Expires At,UpdatedAt',

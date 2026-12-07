@@ -131,8 +131,15 @@ function stateAt(order: TaproOrder, asOf: number): {state: 'WAIT' | 'LIVE'; term
   const kind = taproEventKindFromOrder(order);
   if (kind === null) return null;
   if (kind === 'TP' || kind === 'SL') {
-    if (order.exitTriggeredAt !== null && order.exitTriggeredAt <= asOf) return null;
-    return {state: order.entryTriggeredAt !== null && order.entryTriggeredAt <= asOf ? 'LIVE' : 'WAIT'};
+    // A closed row can arrive without Exit TriggeredAt. UpdatedAt is the only
+    // remaining source time; without either, never project the closed row as
+    // an open WAIT box for the rest of the chart.
+    const terminalAt = order.exitTriggeredAt ?? order.updatedAt;
+    if (terminalAt === null || terminalAt <= asOf) return null;
+    return {
+      state: order.entryTriggeredAt !== null && order.entryTriggeredAt <= asOf ? 'LIVE' : 'WAIT',
+      terminalTimeBasis: order.exitTriggeredAt === null ? 'updated-at-estimate' : undefined,
+    };
   }
   if (kind === 'LIVE') return {state: order.entryTriggeredAt === null || order.entryTriggeredAt <= asOf ? 'LIVE' : 'WAIT'};
   if (kind === 'WAIT') return {state: 'WAIT'};
