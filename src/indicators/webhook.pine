@@ -1,5 +1,0 @@
-//@version=6
-indicator("Webhook", overlay=true)
-// TAPro Signal orders are fetched and drawn by the app's Webhook layer.
-// This script only registers the indicator in the Indy list.
-plot(na, "Webhook")

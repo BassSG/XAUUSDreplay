@@ -1,0 +1,5 @@
+//@version=6
+indicator("TAPro Signal", overlay=true)
+// TAPro Signal orders are fetched from TAProSignalLog and the app's
+// /api/tapro-webhook receiver. This script only registers the Indy entry.
+plot(na, "TAPro Signal")

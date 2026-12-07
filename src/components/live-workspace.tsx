@@ -764,7 +764,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
         liveLegend={<LiveStudyLegend badges={badges} onOpen={() => setPanel('studies')}
           showTitles={appearance.studyTitles}
           hiddenStudies={workspace.hiddenStudies} onToggleStudy={toggleStudyVisibility}
-          details={[pine.error,pine.warnings.join(' · '),pine.stale.length?'ผลเก่า: '+pine.stale.join(', '):'',webhook.error?'Webhook: '+webhook.error:''].filter(Boolean).join(' · ')} onDetails={() => setPanel('pine')}/>}
+          details={[pine.error,pine.warnings.join(' · '),pine.stale.length?'ผลเก่า: '+pine.stale.join(', '):'',webhook.error?'Webhook: '+webhook.error:'',webhookEnabled?'Webhook '+(webhook.receiver==='live'?'Live':'CSV'):''].filter(Boolean).join(' · ')} onDetails={() => setPanel('pine')}/>}
         onDrawing={drawing => {
           const plan = replaying || spot ? null : forwardPlan(drawing);
           const placed = plan ? {...drawing, forwardTest: startForwardTest(plan, liveQuote)} : drawing;

@@ -7,3 +7,4 @@ dist/
 .DS_Store
 test-results/
 .sites-runtime/
+.tapro-webhook-events.json
