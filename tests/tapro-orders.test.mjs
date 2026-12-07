@@ -35,7 +35,7 @@ test('orders and future exits are hidden at the replay cutoff',()=>{
 test('webhook drawings keep entry, SL, TP and the order state on the chart',()=>{
  const rows=parseTaproCsv(csv);
  const at1045=parseTaproTime('2026-12-07 10:45:00');
- const drawings=taproDrawings(rows,at1045,60);
+ const drawings=taproDrawings(rows.map(order=>order.runId==='RUN-WAIT'?{...order,orderType:'limit'}:order),at1045,60);
  assert.equal(drawings.length,5,'two active boxes, two entry lines and one closed-history label');
  const waitKey=encodeURIComponent(orderKey(rows[0]));
  const wait=drawings.find(item=>item.id===`webhook-${waitKey}-box`);
@@ -46,7 +46,9 @@ test('webhook drawings keep entry, SL, TP and the order state on the chart',()=>
  assert.equal(wait.top,3776.82);
  assert.equal(wait.bottom,3752.9);
  assert.equal(wait.left,parseTaproTime('2026-12-07 10:41:44')*1000);
- assert.match(wait.text,/WAIT BUY/);
+ assert.match(wait.text,/WAIT.*BUY LIMIT/);
+ assert.doesNotMatch(wait.text,/model-a|gpt-6\.1/i,'chart labels must not expose username or model');
+ assert.notEqual(wait.text_size,'tiny','signal text must remain readable at chart scale');
  assert.match(wait.text,/Entry 3761.30 · SL 3752.90 · TP 3776.82/);
  assert.equal(drawings.filter(item=>item.kind==='line').length,2);
  const closedKey=encodeURIComponent(orderKey(rows[3]));
@@ -54,6 +56,7 @@ test('webhook drawings keep entry, SL, TP and the order state on the chart',()=>
  assert.ok(closed);
  assert.equal(closed.kind,'label');
  assert.match(closed.text,/TP/);
+ assert.doesNotMatch(closed.text,/model-b|gpt-6\.1/i,'closed labels must not expose username or model');
  assert.equal(closed.x,parseTaproTime('2026-12-07 09:30:00')*1000);
 });
 
@@ -65,7 +68,7 @@ test('webhook events enforce the same WAIT/LIVE/TP/SL rules and merge only newer
  const bangkok=seconds=>new Date((seconds+7*3600)*1000).toISOString().slice(0,19).replace('T',' ');
  const orderOf=(order,changes={})=>({
   runId:order.runId,username:order.username,symbol:order.symbol,tradeType:order.tradeType,model:order.model,
-  entry:order.entry,sl:order.sl,tp1:order.tp,tpMost:order.tpMost,plannedRR:order.plannedRR,realizedR:order.realizedR,
+  entry:order.entry,sl:order.sl,tp1:order.tp,tpMost:order.tpMost,plannedRR:order.plannedRR,realizedR:order.realizedR,orderType:'limit',
   entryStatus:order.entryStatus,exitStatus:order.exitStatus,outcome:order.outcome,phase:order.phase,
   createdAt:bangkok(order.createdAt),entryTriggeredAt:null,exitTriggeredAt:null,updatedAt:'2026-12-07 10:50:49',...changes,
  });
@@ -120,6 +123,24 @@ function replayEvent(order,kind,at,changes={}){
  return parsed.event;
 }
 
+test('Replay shows expired pending orders only until their terminal update at the local cutoff',()=>{
+ const sourceSnapshot=[
+  'Run ID,Username,CreatedAt,Symbol,Trade Type,Model,Entry,SL,TP1,Entry Status,Exit Status,Outcome,Entry TriggeredAt,Exit TriggeredAt,Order Type,Pending Expires At,UpdatedAt',
+  'SYNTHETIC-1021,fixture-user,2026-12-07 10:21:43,XAU/USD,daytrade,,3763.17,3752.90,3777.59,Not Filled,EXPIRED,CANCELLED,,,,,2026-12-07 10:40:26',
+  'SYNTHETIC-1041,fixture-user,2026-12-07 10:41:44,XAU/USD,daytrade,,3761.30,3752.90,3776.82,Not Filled,EXPIRED,CANCELLED,,,,,2026-12-07 11:25:26',
+ ].join('\n');
+ const orders=parseTaproCsv(sourceSnapshot);
+ assert.equal(orders[0].pendingExpiresAt,null,'these snapshot rows have no explicit pending expiry timestamp');
+ assert.equal(orders[0].updatedAt,eventTime('2026-12-07T10:40:26+07:00'));
+ assert.equal(orders[1].updatedAt,eventTime('2026-12-07T11:25:26+07:00'));
+ const at1035=eventTime('2026-12-07T10:35:00+07:00');
+ const at1046=eventTime('2026-12-07T10:46:00+07:00');
+ const at1126=eventTime('2026-12-07T11:26:00+07:00');
+ assert.deepEqual(activeTaproOrders(orders,at1035).map(order=>order.runId),['SYNTHETIC-1021']);
+ assert.deepEqual(activeTaproOrders(orders,at1046).map(order=>order.runId),['SYNTHETIC-1041']);
+ assert.deepEqual(activeTaproOrders(orders,at1126),[]);
+});
+
 test('Replay TAPro uses the revealed base-bar close and ignores future WAIT/LIVE/TP/SL events',()=>{
  const closeBeforeWait=replayTaproCutoff(eventTime('2026-12-07T10:00:00+07:00'),300,'utc');
  const atWait=replayTaproCutoff(eventTime('2026-12-07T10:05:00+07:00'),300,'utc');
@@ -162,7 +183,7 @@ test('Replay TAPro uses the revealed base-bar close and ignores future WAIT/LIVE
  const drawingsAtCutoff=taproDrawings(atCutoff,replayCutoff,300);
  assert.equal(activeTaproOrders(atCutoff,replayCutoff).find(order=>order.runId==='RUN-LIVE')?.state,'LIVE',
   'LIVE is visible when Entry TriggeredAt equals the base close');
- assert.equal(drawingsAtCutoff.find(item=>item.kind==='box'&&item.text.startsWith('LIVE BUY · model-live'))?.top,112);
+ assert.equal(drawingsAtCutoff.find(item=>item.kind==='box'&&/^LIVE.*BUY/.test(item.text))?.top,112);
  assert.equal(drawingsAtCutoff.some(item=>item.kind==='label'&&/^(TP|SL)/.test(item.text)),false,
   'TP/SL labels stay hidden before their Exit TriggeredAt');
  assert.equal(drawingsAtCutoff.some(item=>item.text?.includes('model-new')),false,
@@ -177,9 +198,9 @@ test('Replay TAPro uses the revealed base-bar close and ignores future WAIT/LIVE
 
  const afterClose=mergeTaproOrders(snapshot,future,nextBaseCutoff);
  const drawingsAfterClose=taproDrawings(afterClose,nextBaseCutoff,300);
- assert.ok(drawingsAfterClose.some(item=>item.kind==='label'&&item.text.startsWith('TP · model-tp')));
- assert.ok(drawingsAfterClose.some(item=>item.kind==='label'&&item.text.startsWith('SL · model-sl')));
- assert.ok(drawingsAfterClose.some(item=>item.kind==='box'&&item.text.startsWith('WAIT BUY · model-new')));
+ assert.ok(drawingsAfterClose.some(item=>item.kind==='label'&&/^TP.*BUY/.test(item.text)));
+ assert.ok(drawingsAfterClose.some(item=>item.kind==='label'&&/^SL.*BUY/.test(item.text)));
+ assert.ok(drawingsAfterClose.some(item=>item.kind==='box'&&/^WAIT.*BUY/.test(item.text)));
 });
 
 test('same Run ID for different Usernames gets unique box, entry-line and closed-label IDs',()=>{

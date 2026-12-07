@@ -1,0 +1,41 @@
+.tapro-signal-strip {
+  display: flex;
+  gap: 6px;
+  width: fit-content;
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+  scrollbar-width: thin;
+  pointer-events: none;
+}
+
+.tapro-signal-card {
+  flex: 0 0 320px;
+  min-width: 0;
+  padding: 7px 9px 6px;
+  border: 1px solid #eab30899;
+  border-inline-start-width: 3px;
+  border-radius: 7px;
+  background: #0d141ef2;
+  color: #f8fafc;
+  box-shadow: 0 3px 12px #0006;
+  font: 12px/1.25 'Segoe UI', sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+.tapro-signal-card[data-state='LIVE'] { border-color: #22c55e99; }
+.tapro-signal-card header { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.tapro-signal-card header strong { overflow: hidden; color: #fff; font-size: 12px; font-weight: 750; text-overflow: ellipsis; white-space: nowrap; }
+.tapro-signal-state { flex: none; padding: 2px 5px; border-radius: 4px; background: #eab30825; color: #facc15; font-size: 10px; font-weight: 800; letter-spacing: .04em; }
+.tapro-signal-card[data-state='LIVE'] .tapro-signal-state { background: #22c55e25; color: #86efac; }
+.tapro-signal-card dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; margin: 6px 0 0; }
+.tapro-signal-card dl div { display: flex; justify-content: space-between; gap: 4px; min-width: 0; }
+.tapro-signal-card dt { color: #aab8ca; font-size: 10px; font-weight: 650; }
+.tapro-signal-card dd { margin: 0; color: #fff; font-size: 12px; font-weight: 750; }
+
+@media (max-width: 600px) {
+  .tapro-signal-strip { width: 100%; }
+  .tapro-signal-card { flex-basis: min(310px, calc(100vw - 88px)); padding: 6px 8px; }
+  .tapro-signal-card header strong { font-size: 12px; }
+  .tapro-signal-card dd { font-size: 12px; }
+}

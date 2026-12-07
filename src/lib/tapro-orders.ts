@@ -109,6 +109,15 @@ export function parseTaproCsv(text: string): TaproOrder[] {
 function stateAt(order: TaproOrder, asOf: number): 'WAIT' | 'LIVE' | null {
   if (!order.createdAt || order.createdAt > asOf) return null;
   const kind = taproEventKindFromOrder(order);
+  if (kind === null) {
+    const outcome = order.outcome.trim().toUpperCase();
+    const exit = order.exitStatus.trim().toUpperCase();
+    const pendingTerminal = ['CANCELLED', 'NOT_FILLED_MISSED'].includes(outcome) || ['EXPIRED', 'CANCELLED'].includes(exit);
+    if (!pendingTerminal) return null;
+    const terminalAt = order.pendingExpiresAt ?? order.updatedAt;
+    if (terminalAt === null || terminalAt <= asOf) return null;
+    return order.entryTriggeredAt !== null && order.entryTriggeredAt <= asOf ? 'LIVE' : 'WAIT';
+  }
   if (kind === 'TP' || kind === 'SL') {
     if (order.exitTriggeredAt !== null && order.exitTriggeredAt <= asOf) return null;
     return order.entryTriggeredAt !== null && order.entryTriggeredAt <= asOf ? 'LIVE' : 'WAIT';
@@ -155,7 +164,7 @@ function eventOrder(event: TaproWebhookEvent): TaproOrder {
     realizedR: order.realizedR, entryTriggeredAt: order.entryTriggeredAt ? parseTaproTime(order.entryTriggeredAt) : null,
     exitTriggeredAt: order.exitTriggeredAt ? parseTaproTime(order.exitTriggeredAt) : null,
     pendingExpiresAt: null, updatedAt: order.updatedAt ? parseTaproTime(order.updatedAt) : null,
-    orderType: '', plannedRR: order.plannedRR, netRR: null,
+    orderType: order.orderType, plannedRR: order.plannedRR, netRR: null,
     side: order.tp1 > order.entry ? 'BUY' : order.tp1 < order.entry ? 'SELL' : '',
   };
 }
@@ -193,11 +202,11 @@ export function taproDrawings(orders: TaproOrder[], asOf: number, seconds: numbe
     const bottom = Math.min(order.entry, order.sl, order.tp);
     if (top <= bottom) continue;
     const color = order.state === 'WAIT' ? '#eab308' : order.side === 'BUY' ? '#22c55e' : '#ef4444';
-    const rr = order.netRR ?? order.plannedRR;
+    const type = order.orderType.trim().toUpperCase();
+    const designation = [order.side, type].filter(Boolean).join(' ');
     const lines = [
-      `${order.state} ${order.side || 'โ€”'} · ${modelName(order)}`,
+      `${order.state} · ${designation || 'SIGNAL'}`,
       `Entry ${price(order.entry)} · SL ${price(order.sl)} · TP ${price(order.tp)}`,
-      `RR ${rr === null ? 'โ€”' : rr.toFixed(2)}${order.orderType ? ' · ' + order.orderType.toUpperCase() : ''}`,
     ];
     const left = (order.state === 'LIVE' ? order.entryTriggeredAt ?? order.createdAt : order.createdAt) * 1000;
     const right = Math.max(asOf, order.createdAt + seconds) * 1000;
@@ -207,7 +216,7 @@ export function taproDrawings(orders: TaproOrder[], asOf: number, seconds: numbe
       overlay: true, xloc: 'bar_time', left, right, top, bottom, text: lines.join('\n'),
       bgcolor: color + '14', border_color: color + 'CC', border_width: 2,
       border_style: order.state === 'WAIT' ? 'style_dashed' : 'style_solid',
-      text_color: '#e5e7eb', text_size: 'tiny', text_halign: 'right', text_valign: 'top',
+      text_color: '#f8fafc', text_size: 'normal', text_halign: 'right', text_valign: 'top',
     });
     drawings.push({
       id: 'webhook-' + drawingKey + '-entry', kind: 'line', indicatorId: 'webhook-tapro', indicatorName: 'TAPro Signal', builtinId: 'webhook',
@@ -223,8 +232,8 @@ export function taproDrawings(orders: TaproOrder[], asOf: number, seconds: numbe
     drawings.push({
       id: 'webhook-' + drawingKey + '-closed', kind: 'label', indicatorId: 'webhook-tapro', indicatorName: 'TAPro Signal', builtinId: 'webhook',
       overlay: true, x: order.exitAt * 1000, y, style: tp ? 'style_label_up' : 'style_label_down',
-      color: tp ? '#22c55e' : '#ef4444', textcolor: '#ffffff', text_size: 'tiny',
-      text: `${order.state} · ${modelName(order)}${order.realizedR === null ? '' : ' · ' + order.realizedR.toFixed(2) + 'R'}`,
+      color: tp ? '#22c55e' : '#ef4444', textcolor: '#ffffff', text_size: 'small',
+      text: `${order.state} · ${order.side || 'SIGNAL'}`,
     });
   }
   return drawings;

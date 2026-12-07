@@ -39,6 +39,7 @@ import {saveLiveAutoSave, saveLiveLayout, type SavedLayout} from '../lib/storage
 import {useLiveTimeframes} from '../lib/use-live-timeframes';
 import {useTaproOrders} from '../lib/use-tapro-orders';
 import {replayTaproCutoff} from '../lib/tapro-orders';
+import TaproSignalStrip from './tapro-signal-strip';
 import {replayBatch,type LiveViewport} from '../lib/chart-tools';
 import {drawingTools} from '../lib/drawing-definitions';
 import {positionMetrics} from '../lib/drawing-geometry';
@@ -763,10 +764,10 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
         selectedDrawing={selected} onDrawingSelect={setSelected} onDrawingEdit={editDrawing} onDrawingRemove={id=>saveDrawings(drawings.filter(d=>d.id!==id))} onDrawingCancel={cancelDrawing}
         liveSelection={drawingToolsOverlay} liveStudyBadges={badges}
         hiddenStudies={workspace.hiddenStudies} onToggleStudy={toggleStudyVisibility}
-        liveLegend={<LiveStudyLegend badges={badges} onOpen={() => setPanel('studies')}
+        liveLegend={<><TaproSignalStrip orders={webhook.orders} asOf={webhookAsOf}/><LiveStudyLegend badges={badges} onOpen={() => setPanel('studies')}
           showTitles={appearance.studyTitles}
           hiddenStudies={workspace.hiddenStudies} onToggleStudy={toggleStudyVisibility}
-          details={[pine.error,pine.warnings.join(' · '),pine.stale.length?'ผลเก่า: '+pine.stale.join(', '):'',webhook.error?'TAPro: '+webhook.error:'',webhookEnabled?'TAPro '+webhook.receiverLabel:''].filter(Boolean).join(' · ')} onDetails={() => setPanel('pine')}/>}
+          details={[pine.error,pine.warnings.join(' · '),pine.stale.length?'ผลเก่า: '+pine.stale.join(', '):'',webhook.error?'TAPro: '+webhook.error:'',webhookEnabled?'TAPro '+webhook.receiverLabel:''].filter(Boolean).join(' · ')} onDetails={() => setPanel('pine')}/></>}
         onDrawing={drawing => {
           const plan = replaying || spot ? null : forwardPlan(drawing);
           const placed = plan ? {...drawing, forwardTest: startForwardTest(plan, liveQuote)} : drawing;

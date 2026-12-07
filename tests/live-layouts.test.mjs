@@ -58,6 +58,21 @@ test('a saved layout restores the migrated workspace, styling, camera, drawings 
   assert.equal((await listLiveLayouts()).length, 0);
 });
 
+test('workspace save and reload preserve managed and legacy stable indicator IDs', async () => {
+  const workspace = loadLiveWorkspace();
+  workspace.scripts = [
+    {id:'webhook-tapro', name:'TAPro Signal', source:'//@version=6\\nindicator("TAPro Signal")\\nplot(close)', enabled:false, builtinId:'webhook'},
+    {id:'legacy-tapro-signal-v1', name:'Legacy TAPro Signal', source:'//@version=6\\nindicator("Legacy TAPro Signal")\\nplot(close)', enabled:false},
+  ];
+  const file = makeLayoutFile('TAPro workspace test', workspace, defaultChartView);
+  const saved = await saveLiveLayout(file);
+  const [record] = await listLiveLayouts();
+  const restored = readLayoutFile(JSON.parse(JSON.stringify(record.file)));
+  assert.deepEqual(restored.workspace.scripts.map(script => script.id), ['webhook-tapro', 'legacy-tapro-signal-v1']);
+  assert.equal(restored.workspace.scripts[0].enabled, false, 'the managed indicator remains off unless the user enables it');
+  await deleteLiveLayout(saved);
+});
+
 test('exported Live drawings preserve observed Forward Test times and leave old positions inactive', () => {
   const points = [2350, 2360, 2345].map((price, i) => ({time:1700000000+i*60, price}));
   const checked = {id:'forward-long', kind:'long', points, forwardTest:{

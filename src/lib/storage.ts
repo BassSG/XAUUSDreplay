@@ -46,7 +46,7 @@ const commandSchema = z.object({
  if ((v.type === 'cancel' || v.type === 'modify') && !v.orderId) ctx.addIssue({ code: 'custom', message: 'ไม่พบ Pending order' });
  if (v.type === 'open' && (v.orderType === 'limit' || v.orderType === 'stop') && !v.entry) ctx.addIssue({ code: 'custom', message: 'Pending order ต้องมี Entry' });
 });
-export const indicatorSchema=z.object({id:uuid,name:z.string().trim().min(1).max(120),source:z.string().max(250000),enabled:z.boolean(),builtinId:z.string().optional(),inputs:z.record(z.union([z.string(),z.number(),z.boolean()])).optional()});
+export const indicatorSchema=z.object({id:safeId,name:z.string().trim().min(1).max(120),source:z.string().max(250000),enabled:z.boolean(),builtinId:z.string().optional(),inputs:z.record(z.union([z.string(),z.number(),z.boolean()])).optional()});
 const drawingColor = z.string().regex(/^#[0-9a-f]{6}$/i);
 const drawingStyle = z.object({
  width:z.number().int().min(1).max(8),line:z.enum(['solid','dashed','dotted']),

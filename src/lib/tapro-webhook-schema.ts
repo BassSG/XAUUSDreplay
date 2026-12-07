@@ -7,6 +7,7 @@ export type TaproWebhookOrder = {
   username: string;
   symbol: string;
   tradeType: string;
+  orderType: string;
   model: string;
   entry: number;
   sl: number;
@@ -99,7 +100,7 @@ export function parseTaproWebhookEvent(value: unknown): TaproEventValidation {
   const entry = numberOrNull(order.entry), sl = numberOrNull(order.sl), tp1 = numberOrNull(order.tp1);
   if (!entry || !sl || !tp1 || entry <= 0 || sl <= 0 || tp1 <= 0) return {ok: false, error: 'order.entry, order.sl และ order.tp1 ต้องเป็นราคาบวก'};
   const normalized: TaproWebhookOrder = {
-    runId, username, symbol, tradeType: text(order.tradeType), model: text(order.model),
+    runId, username, symbol, tradeType: text(order.tradeType), orderType: text(order.orderType), model: text(order.model),
     entry, sl, tp1, tpMost: numberOrNull(order.tpMost), plannedRR: numberOrNull(order.plannedRR), realizedR: numberOrNull(order.realizedR),
     entryStatus: text(order.entryStatus), exitStatus: text(order.exitStatus), outcome: text(order.outcome), phase: text(order.phase),
     createdAt: text(order.createdAt), entryTriggeredAt: text(order.entryTriggeredAt) || null,
