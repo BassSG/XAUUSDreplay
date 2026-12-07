@@ -4,14 +4,18 @@ import {
   parseTaproCsv,
   taproDrawings,
   taproEndpoint,
-  taproEventsPath,
-  taproStreamPath,
   type TaproOrder,
 } from './tapro-orders.ts';
 import {parseTaproAt, parseTaproWebhookEvent, type TaproWebhookEvent} from './tapro-webhook-schema.ts';
+import {taproReceiverConfig, taproReceiverLabel, type TaproReceiverMode} from './tapro-receiver-config.ts';
 
 const refreshMs = 60_000;
-export type TaproReceiverMode = 'connecting' | 'live' | 'csv';
+const eventRefreshMs = 30_000;
+// Build-time opt-in. Empty on GitHub Pages, so the static site never calls
+// /api/* and never implies that a webhook is connected.
+const receiverConfig = taproReceiverConfig(import.meta.env.VITE_TAPRO_RECEIVER_URL, import.meta.env.DEV);
+
+export type {TaproReceiverMode} from './tapro-receiver-config.ts';
 
 export function useTaproOrders(enabled: boolean, asOf: number, seconds: number, max = 8) {
   const [orders, setOrders] = useState<TaproOrder[]>([]);
@@ -20,11 +24,11 @@ export function useTaproOrders(enabled: boolean, asOf: number, seconds: number, 
   const [loading, setLoading] = useState(false);
   const [lastSync, setLastSync] = useState<number | null>(null);
   const [lastEvent, setLastEvent] = useState<number | null>(null);
-  const [receiver, setReceiver] = useState<TaproReceiverMode>('connecting');
+  const [receiver, setReceiver] = useState<TaproReceiverMode>('csv');
 
   useEffect(() => {
     if (!enabled) {
-      setOrders([]); setEvents([]); setError(''); setLoading(false); setLastSync(null); setLastEvent(null); setReceiver('connecting');
+      setOrders([]); setEvents([]); setError(''); setLoading(false); setLastSync(null); setLastEvent(null); setReceiver('csv');
       return;
     }
     let alive = true;
@@ -50,9 +54,12 @@ export function useTaproOrders(enabled: boolean, asOf: number, seconds: number, 
   }, [enabled]);
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled) { setReceiver('csv'); return; }
+    if (!receiverConfig.enabled) { setReceiver('csv'); return; }
     let alive = true;
+    let polling = false;
     let stream: EventSource | undefined;
+    let timer: ReturnType<typeof setInterval> | undefined;
     const add = (event: TaproWebhookEvent) => {
       if (!alive) return;
       setEvents(previous => previous.some(item => item.eventId === event.eventId) ? previous : [...previous, event]);
@@ -61,7 +68,7 @@ export function useTaproOrders(enabled: boolean, asOf: number, seconds: number, 
     };
     const loadEvents = async () => {
       try {
-        const response = await fetch(taproEventsPath + '?limit=500', {cache: 'no-store'});
+        const response = await fetch(receiverConfig.eventsUrl + '?limit=500', {cache: 'no-store'});
         if (!response.ok) return;
         const data = await response.json();
         if (!Array.isArray(data?.events)) return;
@@ -69,12 +76,16 @@ export function useTaproOrders(enabled: boolean, asOf: number, seconds: number, 
           const valid = parseTaproWebhookEvent(item);
           if (valid.ok) add(valid.event);
         }
-        if (alive) setReceiver(previous => previous === 'live' ? 'live' : 'csv');
+        // A working events endpoint is a real receiver path, but polling is
+        // not a live stream: show Events until the SSE connection opens.
+        polling = true;
+        if (alive) setReceiver(previous => previous === 'live' ? 'live' : 'events');
       } catch { /* The receiver is optional; CSV remains the source. */ }
     };
     void loadEvents();
+    timer = setInterval(() => void loadEvents(), eventRefreshMs);
     try {
-      stream = new EventSource(taproStreamPath);
+      stream = new EventSource(receiverConfig.streamUrl);
       stream.onopen = () => { if (alive) setReceiver('live'); };
       stream.onmessage = message => {
         try {
@@ -84,20 +95,31 @@ export function useTaproOrders(enabled: boolean, asOf: number, seconds: number, 
       };
       stream.onerror = () => {
         if (!alive) return;
-        setReceiver('csv');
+        // Polling may still work (for example a Worker without SSE); drop the
+        // Live claim and fall back to the source that actually answered.
         stream?.close();
         stream = undefined;
+        setReceiver(polling ? 'events' : 'csv');
       };
-    } catch {
-      setReceiver('csv');
-    }
+    } catch { /* Polling above keeps working. */ }
     return () => {
       alive = false;
+      if (timer) clearInterval(timer);
       stream?.close();
     };
   }, [enabled]);
 
-  const merged = useMemo(() => enabled ? mergeTaproOrders(orders, events) : [], [enabled, orders, events]);
+  const merged = useMemo(() => enabled ? mergeTaproOrders(orders, events, asOf) : [], [enabled, orders, events, asOf]);
   const drawings = useMemo(() => enabled ? taproDrawings(merged, asOf, seconds, max) : [], [enabled, merged, asOf, seconds, max]);
-  return {orders: merged, drawings, error, loading, lastSync, lastEvent, receiver};
+  return {
+    orders: merged,
+    drawings,
+    error,
+    loading,
+    lastSync,
+    lastEvent,
+    receiver,
+    receiverLabel: taproReceiverLabel(receiver),
+    receiverEnabled: receiverConfig.enabled,
+  };
 }

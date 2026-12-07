@@ -1,4 +1,6 @@
 import type {PineDrawing} from '../components/replay-chart';
+import type {CandleCalendar} from './engine';
+import {candleWindow} from './live-market.ts';
 import {
   parseTaproAt,
   parseTaproTime,
@@ -50,6 +52,12 @@ export type TaproClosedOrder = TaproOrder & {state: 'TP' | 'SL'; exitAt: number}
 
 export {parseTaproTime, taproEventKindFromOrder};
 export type {TaproEventKind, TaproWebhookEvent, TaproWebhookOrder};
+
+/** Close time of the last base candle actually revealed to Replay/Live. */
+export function replayTaproCutoff(time: number | undefined, seconds: number, calendar: CandleCalendar = 'eightcap'): number {
+  if (time === undefined || !Number.isFinite(time) || time <= 0 || !Number.isFinite(seconds) || seconds <= 0) return 0;
+  return candleWindow(time, seconds, calendar).close;
+}
 
 function csvRows(text: string): string[][] {
   const rows: string[][] = []; let row: string[] = [], value = '', quoted = false;
@@ -153,13 +161,19 @@ function eventOrder(event: TaproWebhookEvent): TaproOrder {
 }
 
 export function orderKey(order: Pick<TaproOrder, 'runId' | 'username'>): string {
-  return order.runId + '|' + order.username;
+  return JSON.stringify([order.runId, order.username]);
 }
 
 /** Snapshot first, then apply only events newer than the snapshot's UpdatedAt. */
-export function mergeTaproOrders(snapshot: TaproOrder[], events: TaproWebhookEvent[]): TaproOrder[] {
+export function mergeTaproOrders(snapshot: TaproOrder[], events: TaproWebhookEvent[], asOf = Number.POSITIVE_INFINITY): TaproOrder[] {
   const map = new Map(snapshot.map(order => [orderKey(order), order]));
-  const sorted = [...events].sort((a, b) => (parseTaproAt(a.at) ?? 0) - (parseTaproAt(b.at) ?? 0));
+  const sorted = events
+    .filter(event => {
+      if (!Number.isFinite(asOf)) return true;
+      const at = parseTaproAt(event.at);
+      return at !== null && at <= asOf;
+    })
+    .sort((a, b) => (parseTaproAt(a.at) ?? 0) - (parseTaproAt(b.at) ?? 0));
   for (const event of sorted) {
     const next = eventOrder(event);
     const at = parseTaproAt(event.at) ?? next.updatedAt ?? 0;
@@ -187,15 +201,16 @@ export function taproDrawings(orders: TaproOrder[], asOf: number, seconds: numbe
     ];
     const left = (order.state === 'LIVE' ? order.entryTriggeredAt ?? order.createdAt : order.createdAt) * 1000;
     const right = Math.max(asOf, order.createdAt + seconds) * 1000;
+    const drawingKey = encodeURIComponent(orderKey(order));
     drawings.push({
-      id: 'webhook-' + order.runId, kind: 'box', indicatorId: 'webhook-tapro', indicatorName: 'TAPro Signal', builtinId: 'webhook',
+      id: 'webhook-' + drawingKey + '-box', kind: 'box', indicatorId: 'webhook-tapro', indicatorName: 'TAPro Signal', builtinId: 'webhook',
       overlay: true, xloc: 'bar_time', left, right, top, bottom, text: lines.join('\n'),
       bgcolor: color + '14', border_color: color + 'CC', border_width: 2,
       border_style: order.state === 'WAIT' ? 'style_dashed' : 'style_solid',
       text_color: '#e5e7eb', text_size: 'tiny', text_halign: 'right', text_valign: 'top',
     });
     drawings.push({
-      id: 'webhook-entry-' + order.runId, kind: 'line', indicatorId: 'webhook-tapro', indicatorName: 'TAPro Signal', builtinId: 'webhook',
+      id: 'webhook-' + drawingKey + '-entry', kind: 'line', indicatorId: 'webhook-tapro', indicatorName: 'TAPro Signal', builtinId: 'webhook',
       overlay: true, xloc: 'bar_time', x1: left, x2: right, y1: order.entry, y2: order.entry,
       color, width: 2, style: 'style_dashed',
     });
@@ -204,8 +219,9 @@ export function taproDrawings(orders: TaproOrder[], asOf: number, seconds: numbe
     const tp = order.state === 'TP';
     const y = tp ? order.tp : order.sl;
     if (y === null || !Number.isFinite(y)) continue;
+    const drawingKey = encodeURIComponent(orderKey(order));
     drawings.push({
-      id: 'webhook-closed-' + order.runId, kind: 'label', indicatorId: 'webhook-tapro', indicatorName: 'TAPro Signal', builtinId: 'webhook',
+      id: 'webhook-' + drawingKey + '-closed', kind: 'label', indicatorId: 'webhook-tapro', indicatorName: 'TAPro Signal', builtinId: 'webhook',
       overlay: true, x: order.exitAt * 1000, y, style: tp ? 'style_label_up' : 'style_label_down',
       color: tp ? '#22c55e' : '#ef4444', textcolor: '#ffffff', text_size: 'tiny',
       text: `${order.state} · ${modelName(order)}${order.realizedR === null ? '' : ' · ' + order.realizedR.toFixed(2) + 'R'}`,

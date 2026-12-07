@@ -62,3 +62,22 @@ test('TAPro webhook receiver authenticates, validates, deduplicates and returns 
   await rm(dir,{recursive:true,force:true});
  }
 });
+
+test('local receiver fails closed when no token is configured',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'tapro-webhook-'));
+ const receiver=createTaproWebhookReceiver({storePath:join(dir,'events.json')});
+ const server=http.createServer((req,res)=>{void receiver.handle(req,res,()=>{res.statusCode=404;res.end('not found');});});
+ await new Promise(resolve=>server.listen(0,'127.0.0.1',()=>resolve()));
+ const address=server.address();
+ const port=typeof address==='object'&&address?address.port:0;
+ const url=`http://127.0.0.1:${port}`;
+ try{
+  const response=await fetch(url+'/api/tapro-webhook',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(event)});
+  assert.equal(response.status,503);
+  const health=await (await fetch(url+'/api/tapro-webhook')).json();
+  assert.equal(health.auth,false);
+ }finally{
+  await new Promise(resolve=>server.close(()=>resolve()));
+  await rm(dir,{recursive:true,force:true});
+ }
+});

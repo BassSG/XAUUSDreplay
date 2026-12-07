@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
-import {activeTaproOrders,mergeTaproOrders,parseTaproCsv,parseTaproTime,taproDrawings} from '../src/lib/tapro-orders.ts';
-import {parseTaproWebhookEvent,taproEventKindFromOrder} from '../src/lib/tapro-webhook-schema.ts';
+import {activeTaproOrders,mergeTaproOrders,orderKey,parseTaproCsv,parseTaproTime,replayTaproCutoff,taproDrawings} from '../src/lib/tapro-orders.ts';
+import {parseTaproAt,parseTaproWebhookEvent,taproEventKindFromOrder} from '../src/lib/tapro-webhook-schema.ts';
 
 const header='Run ID,Username,CreatedAt,Symbol,Trade Type,Model,Entry,SL,TP1,Entry Status,Exit Status,Outcome,Realized R,Entry TriggeredAt,Exit TriggeredAt,Order Type,Pending ExpiresAt,Plan State,Current Price,Planned RR,Net Planned RR';
 const csv=[
@@ -37,7 +37,8 @@ test('webhook drawings keep entry, SL, TP and the order state on the chart',()=>
  const at1045=parseTaproTime('2026-12-07 10:45:00');
  const drawings=taproDrawings(rows,at1045,60);
  assert.equal(drawings.length,5,'two active boxes, two entry lines and one closed-history label');
- const wait=drawings.find(item=>item.id==='webhook-RUN-WAIT');
+ const waitKey=encodeURIComponent(orderKey(rows[0]));
+ const wait=drawings.find(item=>item.id===`webhook-${waitKey}-box`);
  assert.ok(wait);
  assert.equal(wait.kind,'box');
  assert.equal(wait.indicatorId,'webhook-tapro');
@@ -48,7 +49,8 @@ test('webhook drawings keep entry, SL, TP and the order state on the chart',()=>
  assert.match(wait.text,/WAIT BUY/);
  assert.match(wait.text,/Entry 3761.30 · SL 3752.90 · TP 3776.82/);
  assert.equal(drawings.filter(item=>item.kind==='line').length,2);
- const closed=drawings.find(item=>item.id==='webhook-closed-RUN-CLOSED');
+ const closedKey=encodeURIComponent(orderKey(rows[3]));
+ const closed=drawings.find(item=>item.id===`webhook-${closedKey}-closed`);
  assert.ok(closed);
  assert.equal(closed.kind,'label');
  assert.match(closed.text,/TP/);
@@ -93,4 +95,106 @@ test('TAPro Signal is registered in Indy but not enabled by default',()=>{
  const defaults=fs.readFileSync(new URL('../src/lib/focused-defaults.ts',import.meta.url),'utf8');
  assert.match(defaults,/name:'TAPro Signal'/);
  assert.match(defaults,/name:'TAPro Signal',source:taproSignal,enabled:false/);
+});
+
+const eventTime=value=>parseTaproAt(value);
+const bangkokText=seconds=>new Date((seconds+7*3600)*1000).toISOString().slice(0,19).replace('T',' ');
+function replayOrder(runId,username,createdAt,changes={}){
+ const created=eventTime(createdAt);
+ assert.notEqual(created,null);
+ return {runId,username,model:username,symbol:'XAU/USD',tradeType:'daytrade',createdAt:created,
+  entry:100,sl:95,tp:110,tpMost:null,entryStatus:'Active',exitStatus:'WAITING',outcome:'OPEN',phase:'WAITING',
+  realizedR:null,entryTriggeredAt:null,exitTriggeredAt:null,pendingExpiresAt:null,updatedAt:created,
+  orderType:'limit',plannedRR:2,netRR:null,side:'BUY',...changes};
+}
+function replayEvent(order,kind,at,changes={}){
+ const next={...order,...changes};
+ const textTime=seconds=>seconds===null?null:bangkokText(seconds);
+ const parsed=parseTaproWebhookEvent({schema:'tapro.signal.v1',eventId:`${order.runId}|${order.username}|${kind}|${at}`,kind,at,
+  order:{runId:next.runId,username:next.username,symbol:next.symbol,tradeType:next.tradeType,model:next.model,
+   entry:next.entry,sl:next.sl,tp1:next.tp,tpMost:next.tpMost,plannedRR:next.plannedRR,realizedR:next.realizedR,
+   entryStatus:next.entryStatus,exitStatus:next.exitStatus,outcome:next.outcome,phase:next.phase,
+   createdAt:textTime(next.createdAt),entryTriggeredAt:textTime(next.entryTriggeredAt),
+   exitTriggeredAt:textTime(next.exitTriggeredAt),updatedAt:textTime(next.updatedAt)}});
+ assert.equal(parsed.ok,true,parsed.ok?'':parsed.error);
+ return parsed.event;
+}
+
+test('Replay TAPro uses the revealed base-bar close and ignores future WAIT/LIVE/TP/SL events',()=>{
+ const closeBeforeWait=replayTaproCutoff(eventTime('2026-12-07T10:00:00+07:00'),300,'utc');
+ const atWait=replayTaproCutoff(eventTime('2026-12-07T10:05:00+07:00'),300,'utc');
+ const replayCutoff=replayTaproCutoff(eventTime('2026-12-07T10:05:00+07:00'),300,'utc');
+ const nextBaseCutoff=replayTaproCutoff(eventTime('2026-12-07T10:10:00+07:00'),300,'utc');
+ const displayParentOpen=eventTime('2026-12-07T10:00:00+07:00');
+ assert.equal(closeBeforeWait,eventTime('2026-12-07T10:05:00+07:00'));
+ assert.equal(atWait,eventTime('2026-12-07T10:10:00+07:00'));
+ assert.equal(replayCutoff,eventTime('2026-12-07T10:10:00+07:00'));
+ assert.equal(displayParentOpen+900,eventTime('2026-12-07T10:15:00+07:00'),
+  'the old 15m display-bar end is five minutes later than the revealed 5m close');
+ assert.equal(nextBaseCutoff,eventTime('2026-12-07T10:15:00+07:00'));
+ assert.equal(replayTaproCutoff(eventTime('2026-12-07T05:00:00+07:00'),86400,'eightcap'),
+  eventTime('2026-12-08T05:00:00+07:00'),'Eightcap daily cutoff respects the broker calendar and Bangkok offset');
+
+ const wait=replayOrder('RUN-WAIT','model-wait','2026-12-07T10:08:00+07:00');
+ const live=replayOrder('RUN-LIVE','model-live','2026-12-07T10:02:00+07:00');
+ const tp=replayOrder('RUN-TP','model-tp','2026-12-07T10:01:00+07:00',{
+  entryStatus:'Triggered',entryTriggeredAt:eventTime('2026-12-07T10:03:00+07:00')});
+ const sl=replayOrder('RUN-SL','model-sl','2026-12-07T10:01:00+07:00',{
+  entryStatus:'Triggered',entryTriggeredAt:eventTime('2026-12-07T10:03:00+07:00')});
+ const snapshot=[wait,live,tp,sl];
+ const liveAtBoundary=replayEvent(live,'LIVE','2026-12-07T10:10:00+07:00',{
+  entry:101,sl:96,tp:112,entryStatus:'Triggered',entryTriggeredAt:eventTime('2026-12-07T10:10:00+07:00'),
+  updatedAt:eventTime('2026-12-07T10:10:00+07:00')});
+ const tpAfterCutoff=replayEvent(tp,'TP','2026-12-07T10:12:00+07:00',{
+  entry:901,sl:890,tp:920,exitStatus:'TP1',outcome:'WIN',exitTriggeredAt:eventTime('2026-12-07T10:12:00+07:00'),
+  updatedAt:eventTime('2026-12-07T10:12:00+07:00')});
+ const slAfterCutoff=replayEvent(sl,'SL','2026-12-07T10:13:00+07:00',{
+  entry:801,sl:790,tp:820,exitStatus:'SL',outcome:'LOSS',exitTriggeredAt:eventTime('2026-12-07T10:13:00+07:00'),
+  updatedAt:eventTime('2026-12-07T10:13:00+07:00')});
+ const insertedWait=replayEvent(replayOrder('RUN-INSERTED','model-new','2026-12-07T10:09:00+07:00'),'WAIT',
+  '2026-12-07T10:12:30+07:00',{updatedAt:eventTime('2026-12-07T10:12:30+07:00')});
+ const future=[liveAtBoundary,tpAfterCutoff,slAfterCutoff,insertedWait];
+
+ assert.deepEqual(activeTaproOrders(snapshot,closeBeforeWait).map(order=>order.runId),['RUN-LIVE','RUN-TP','RUN-SL']);
+ assert.ok(activeTaproOrders(snapshot,atWait).some(order=>order.runId==='RUN-WAIT'),
+  'WAIT appears only after its source CreatedAt');
+ const atCutoff=mergeTaproOrders(snapshot,future,replayCutoff);
+ const drawingsAtCutoff=taproDrawings(atCutoff,replayCutoff,300);
+ assert.equal(activeTaproOrders(atCutoff,replayCutoff).find(order=>order.runId==='RUN-LIVE')?.state,'LIVE',
+  'LIVE is visible when Entry TriggeredAt equals the base close');
+ assert.equal(drawingsAtCutoff.find(item=>item.kind==='box'&&item.text.startsWith('LIVE BUY · model-live'))?.top,112);
+ assert.equal(drawingsAtCutoff.some(item=>item.kind==='label'&&/^(TP|SL)/.test(item.text)),false,
+  'TP/SL labels stay hidden before their Exit TriggeredAt');
+ assert.equal(drawingsAtCutoff.some(item=>item.text?.includes('model-new')),false,
+  'a WAIT event recorded after the cutoff cannot create a past drawing');
+
+ const changedFuture=[liveAtBoundary,
+  replayEvent(tp,'TP','2026-12-07T10:12:00+07:00',{entry:999,sl:980,tp:1020,exitStatus:'TP1',outcome:'WIN',
+   exitTriggeredAt:eventTime('2026-12-07T10:12:00+07:00'),updatedAt:eventTime('2026-12-07T10:12:00+07:00')}),
+  slAfterCutoff,insertedWait];
+ assert.deepEqual(taproDrawings(mergeTaproOrders(snapshot,changedFuture,replayCutoff),replayCutoff,300),drawingsAtCutoff,
+  'changing or inserting post-cutoff events leaves earlier prices, states and labels unchanged');
+
+ const afterClose=mergeTaproOrders(snapshot,future,nextBaseCutoff);
+ const drawingsAfterClose=taproDrawings(afterClose,nextBaseCutoff,300);
+ assert.ok(drawingsAfterClose.some(item=>item.kind==='label'&&item.text.startsWith('TP · model-tp')));
+ assert.ok(drawingsAfterClose.some(item=>item.kind==='label'&&item.text.startsWith('SL · model-sl')));
+ assert.ok(drawingsAfterClose.some(item=>item.kind==='box'&&item.text.startsWith('WAIT BUY · model-new')));
+});
+
+test('same Run ID for different Usernames gets unique box, entry-line and closed-label IDs',()=>{
+ const a=replayOrder('RUN-SAME','model-a','2026-12-07T10:00:00+07:00');
+ const b=replayOrder('RUN-SAME','model-b','2026-12-07T10:00:00+07:00',{entry:101,sl:96,tp:111});
+ const c=replayOrder('RUN-SAME','model-c','2026-12-07T09:00:00+07:00',{
+  entryStatus:'Triggered',exitStatus:'TP1',outcome:'WIN',entryTriggeredAt:eventTime('2026-12-07T09:05:00+07:00'),
+  exitTriggeredAt:eventTime('2026-12-07T09:10:00+07:00')});
+ const d=replayOrder('RUN-SAME','model-d','2026-12-07T09:00:00+07:00',{
+  entryStatus:'Triggered',exitStatus:'SL',outcome:'LOSS',entryTriggeredAt:eventTime('2026-12-07T09:05:00+07:00'),
+  exitTriggeredAt:eventTime('2026-12-07T09:12:00+07:00')});
+ assert.equal(mergeTaproOrders([a,b,c,d],[]).length,4);
+ const drawings=taproDrawings([a,b,c,d],eventTime('2026-12-07T10:20:00+07:00'),60);
+ assert.equal(drawings.filter(item=>item.kind==='box').length,2);
+ assert.equal(drawings.filter(item=>item.kind==='line').length,2);
+ assert.equal(drawings.filter(item=>item.kind==='label').length,2);
+ assert.equal(new Set(drawings.map(item=>item.id)).size,drawings.length);
 });

@@ -16,9 +16,16 @@ The CSV is the snapshot and the initial state. The receiver handles new state ch
 - `GET  http://127.0.0.1:5199/api/tapro-events?since=<unix-seconds>&limit=<1-500>`
 - `GET  http://127.0.0.1:5199/api/tapro-events/stream` (SSE)
 
-Run with `npm run dev` or `npm run preview`. The public GitHub Pages build is static and cannot receive POST; use a Node host that mounts `server/tapro-webhook.ts`, or a Cloudflare Worker adapter, before giving the URL to Apps Script. A tunnel can expose the local receiver for a short test.
+Run with `npm run dev` (receiver mounted on the same origin) or `npm run preview`. The public GitHub Pages build is static and cannot receive POST; deploy `server/tapro-webhook.ts` to an HTTPS Node host or use the Cloudflare Worker in `worker/tapro-receiver.ts` before giving the URL to Apps Script. Do not use a tunnel: the URL must be a stable HTTPS origin, and a tunnel exposes the local machine. The prepared Cloudflare plan and approval gates are in [tapro-receiver-cloudflare.md](tapro-receiver-cloudflare.md).
 
-If `TAPRO_WEBHOOK_TOKEN` is set, POST requires `x-tapro-token: <token>` (or `Authorization: Bearer <token>`). Never put the token in a query string or commit it.
+POST requires `TAPRO_WEBHOOK_TOKEN` and `x-tapro-token: <token>` (or `Authorization: Bearer <token>`). If the token is not configured, every POST returns `503`; the receiver never accepts unauthenticated writes. Never put the token in a query string or commit it. The Cloudflare Worker behaves the same way.
+
+## Frontend configuration
+
+- **GitHub Pages (default):** `VITE_TAPRO_RECEIVER_URL` is unset. The app reads only the public CSV and makes no `/api/*` request. The legend shows `TAPro CSV`.
+- **Local dev:** the receiver is same-origin and enabled automatically.
+- **Production receiver:** build with `VITE_TAPRO_RECEIVER_URL=https://<receiver-host>`; the app bootstraps `/api/tapro-events`, polls it every 30 s and tries `/api/tapro-events/stream`. The legend shows `TAPro Events` for polling and `TAPro Live` only after the SSE connection opens.
+- A configured URL alone never produces `Live`: the static CSV source is always the fallback.
 
 ## POST JSON schema: `tapro.signal.v1`
 
@@ -122,7 +129,8 @@ The receiver deduplicates by `eventId`, by `runId|username|kind|at`, and by mono
 
 ## Chart behavior
 
-- CSV snapshot is fetched on load and every 60s.
-- New events arrive over SSE (`/api/tapro-events/stream`) with a `GET /api/tapro-events` bootstrap.
+- CSV snapshot is fetched on load and every 60 s.
+- When a receiver is configured, events are bootstrapped from `GET /api/tapro-events`, polled every 30 s and pushed over SSE (`/api/tapro-events/stream`) when the host supports it.
+- Without a receiver URL, no `/api/tapro-events` request is made and the CSV remains the only source.
 - Event orders merge by `Run ID + Username`; an older event never overwrites a newer CSV `UpdatedAt`.
 - Replay filters WAIT/LIVE/TP/SL by the chart cutoff; future events are not drawn. Closed orders appear as TP/SL labels only after `Exit TriggeredAt` has passed the cutoff.

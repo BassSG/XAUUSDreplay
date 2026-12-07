@@ -108,6 +108,7 @@ export function createTaproWebhookReceiver(options: Options = {}): TaproWebhookR
       return;
     }
     if (url.pathname === '/api/tapro-webhook' && req.method === 'POST') {
+      if (!token) { json(res, 503, {ok: false, error: 'receiver token is not configured'}); return; }
       if (!tokenOK(req, token)) { json(res, 401, {ok: false, error: 'invalid or missing token'}); return; }
       let text: string;
       try { text = await body(req); } catch (error) { json(res, 413, {ok: false, error: (error as Error).message}); return; }

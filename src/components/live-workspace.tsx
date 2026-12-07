@@ -38,6 +38,7 @@ import {loadSpotMarkets, spotSnapshot} from '../lib/binance-spot';
 import {saveLiveAutoSave, saveLiveLayout, type SavedLayout} from '../lib/storage';
 import {useLiveTimeframes} from '../lib/use-live-timeframes';
 import {useTaproOrders} from '../lib/use-tapro-orders';
+import {replayTaproCutoff} from '../lib/tapro-orders';
 import {replayBatch,type LiveViewport} from '../lib/chart-tools';
 import {drawingTools} from '../lib/drawing-definitions';
 import {positionMetrics} from '../lib/drawing-geometry';
@@ -302,7 +303,8 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
   const {market,historical,needsBackup,backupFailed,through,minuteBased}=liveFrame;
   const {bars,pine,plots,badges}=replaying?replayFrames[period]:liveFrame;
   const webhookEnabled=jobs.some(job=>job.builtinId==='webhook');
-  const webhook=useTaproOrders(webhookEnabled,(bars.at(-1)?.time??0)+periods[period],periods[period]);
+  const webhookAsOf=replaying?replayAsOf??0:through??replayTaproCutoff(bars.at(-1)?.time,periods[period],market.calendar);
+  const webhook=useTaproOrders(webhookEnabled,webhookAsOf,periods[period]);
   const chartPineDrawings=useMemo(()=>[...pine.drawings,...webhook.drawings],[pine.drawings,webhook.drawings]);
   const analysisScope = [symbol, period, layoutVersion, replay.picking ? 'picking' : replaying
     ? 'replay:' + replay.id + ':' + replayAsOf : market.archive ? market.key : historical.length ? 'backup' : 'live'].join(':');
@@ -764,7 +766,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
         liveLegend={<LiveStudyLegend badges={badges} onOpen={() => setPanel('studies')}
           showTitles={appearance.studyTitles}
           hiddenStudies={workspace.hiddenStudies} onToggleStudy={toggleStudyVisibility}
-          details={[pine.error,pine.warnings.join(' · '),pine.stale.length?'ผลเก่า: '+pine.stale.join(', '):'',webhook.error?'Webhook: '+webhook.error:'',webhookEnabled?'Webhook '+(webhook.receiver==='live'?'Live':'CSV'):''].filter(Boolean).join(' · ')} onDetails={() => setPanel('pine')}/>}
+          details={[pine.error,pine.warnings.join(' · '),pine.stale.length?'ผลเก่า: '+pine.stale.join(', '):'',webhook.error?'TAPro: '+webhook.error:'',webhookEnabled?'TAPro '+webhook.receiverLabel:''].filter(Boolean).join(' · ')} onDetails={() => setPanel('pine')}/>}
         onDrawing={drawing => {
           const plan = replaying || spot ? null : forwardPlan(drawing);
           const placed = plan ? {...drawing, forwardTest: startForwardTest(plan, liveQuote)} : drawing;
