@@ -52,6 +52,7 @@ bool showArchived = input.bool(false, "แสดงชุดครบเป้�
 bool showVacuum = input.bool(true, "แสดงโซน 261.8–423.6% · TF กราฟ", group=G_LEVELS)
 bool showClusters = input.bool(true, "เน้นเป้าถัดไปที่ซ้อนข้าม TF", group=G_LEVELS, tooltip="เส้นคงราคาของแต่ละ TF แยกกัน")
 int frameLimit = input.int(3, "จำนวนกรอบรอ Break สูงสุด", minval=0, maxval=8, group=G4, tooltip="เลือกจากกรอบที่ยังรอ Break เริ่มจาก TF กราฟและ TF อ้างอิง")
+string frameMode = input.string("กรอบเดียว", "รูปแบบกรอบรอ Break", options=["ปิด", "กรอบเดียว", "ทั้งหมด"], group=G4, tooltip="กรอบเดียว = แสดงเฉพาะกรอบแรกที่ใกล้ราคาที่สุด ลดกล่องซ้อน · ทั้งหมด = ตามจำนวนสูงสุด · ปิด = ซ่อนกรอบรอ Break")
 bool showSwingLink = input.bool(true, "เส้นเชื่อมสวิง B → C", group=G4)
 bool showPrices = input.bool(true, "แสดงราคาในป้ายเป้า", group=G_STYLE)
 string labelScale = input.string("เล็ก", "ขนาดป้าย", options=["เล็ก", "ปกติ", "ใหญ่"], group=G_STYLE)
@@ -857,11 +858,11 @@ f_drawSource(DisplaySet source, string name, color tint, string pattern, int rig
                 break
     true
 
-f_drawFrame(DisplaySet source, string name, int rightT, color tint) =>
+f_drawFrame(DisplaySet source, string name, int rightT, color tint, bool compact) =>
     string caption = name + " · รอ Break " + (source.frameSide == 1 ? "↑" : "↓")
-    drawnBoxes.push(box.new(source.frameStart, source.frameHi, rightT, source.frameLo, xloc=xloc.bar_time, border_color=color.new(tint, 53), border_style=line.style_dotted, bgcolor=color.new(tint, 96)))
+    drawnBoxes.push(box.new(source.frameStart, source.frameHi, rightT, source.frameLo, xloc=xloc.bar_time, border_color=color.new(tint, compact ? 68 : 53), border_style=line.style_dotted, bgcolor=color.new(tint, compact ? 100 : 96)))
     if uiLabels
-        drawnLabels.push(label.new(source.frameStart, source.frameLo, caption, xloc=xloc.bar_time, style=label.style_label_upper_left, color=PANEL, textcolor=tint, size=captionSize))
+        drawnLabels.push(label.new(compact ? rightT : source.frameStart, source.frameLo, caption, xloc=xloc.bar_time, style=compact ? label.style_label_left : label.style_label_upper_left, color=PANEL, textcolor=tint, size=captionSize))
     true
 
 f_drawReached(BookTarget plan, string name, color tint, bool archived) =>
@@ -951,6 +952,11 @@ if drawNow
                 sources.push(extra)
                 tfs.push(scanTFs.get(i))
     float stableAtr = barstate.isconfirmed ? chartAtr : chartAtr[1]
+    int frameBudget = frameLimit
+    if frameMode == "ปิด"
+        frameBudget := 0
+    else if frameMode == "กรอบเดียว" and frameBudget > 1
+        frameBudget := 1
     int framesDrawn = 0
     for [i, source] in sources
         if not na(source)
@@ -968,8 +974,8 @@ if drawNow
                             overlap := true
                             break
                 f_drawSource(source, name, tint, pattern, laneT, i < 3 or expandExtra, sec > chartSeconds, overlap)
-            if showPendingFrame and source.frameSide != 0 and framesDrawn < frameLimit
-                f_drawFrame(source, name, laneT, tint)
+            if showPendingFrame and source.frameSide != 0 and framesDrawn < frameBudget
+                f_drawFrame(source, name, laneT, tint, frameMode == "กรอบเดียว")
                 framesDrawn += 1
 
     if showTFPanel
