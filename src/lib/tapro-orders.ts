@@ -47,7 +47,8 @@ export type TaproOrder = {
   netRR: number | null;
   side: 'BUY' | 'SELL' | '';
 };
-export type TaproActiveOrder = TaproOrder & {state: 'WAIT' | 'LIVE'};
+export type TaproTerminalTimeBasis = 'source-exit-triggered-at' | 'updated-at-estimate' | 'scheduled-expiry-estimate';
+export type TaproActiveOrder = TaproOrder & {state: 'WAIT' | 'LIVE'; terminalTimeBasis?: TaproTerminalTimeBasis};
 export type TaproClosedOrder = TaproOrder & {state: 'TP' | 'SL'; exitAt: number};
 
 export {parseTaproTime, taproEventKindFromOrder};
@@ -106,35 +107,46 @@ export function parseTaproCsv(text: string): TaproOrder[] {
   });
 }
 
-function stateAt(order: TaproOrder, asOf: number): 'WAIT' | 'LIVE' | null {
+export function taproPendingTerminalTime(order: TaproOrder): {at: number; basis: TaproTerminalTimeBasis} | null {
+  if (order.exitTriggeredAt !== null) return {at: order.exitTriggeredAt, basis: 'source-exit-triggered-at'};
+  // UpdatedAt is only a proxy when TAPro provides no event-time. Pending Expires At
+  // is a scheduled deadline, not proof that a later cancellation happened then.
+  if (order.updatedAt !== null) return {at: order.updatedAt, basis: 'updated-at-estimate'};
+  if (order.pendingExpiresAt !== null) return {at: order.pendingExpiresAt, basis: 'scheduled-expiry-estimate'};
+  return null;
+}
+
+function stateAt(order: TaproOrder, asOf: number): {state: 'WAIT' | 'LIVE'; terminalTimeBasis?: TaproTerminalTimeBasis} | null {
   if (!order.createdAt || order.createdAt > asOf) return null;
-  const kind = taproEventKindFromOrder(order);
-  if (kind === null) {
-    const outcome = order.outcome.trim().toUpperCase();
-    const exit = order.exitStatus.trim().toUpperCase();
-    const pendingTerminal = ['CANCELLED', 'NOT_FILLED_MISSED'].includes(outcome) || ['EXPIRED', 'CANCELLED'].includes(exit);
-    if (!pendingTerminal) return null;
-    const terminalAt = order.pendingExpiresAt ?? order.updatedAt;
-    if (terminalAt === null || terminalAt <= asOf) return null;
-    return order.entryTriggeredAt !== null && order.entryTriggeredAt <= asOf ? 'LIVE' : 'WAIT';
+  const outcome = order.outcome.trim().toUpperCase();
+  const exit = order.exitStatus.trim().toUpperCase();
+  const pendingTerminal = ['NO_TRADE', 'CANCELLED', 'NOT_FILLED_MISSED'].includes(outcome) ||
+    ['MISSED', 'EXPIRED', 'CANCELLED'].includes(exit);
+  if (pendingTerminal) {
+    const terminal = taproPendingTerminalTime(order);
+    if (!terminal || terminal.at <= asOf) return null;
+    // MISSED/NO_TRADE is a pending signal that never filled; never project it as LIVE.
+    return {state: 'WAIT', terminalTimeBasis: terminal.basis};
   }
+  const kind = taproEventKindFromOrder(order);
+  if (kind === null) return null;
   if (kind === 'TP' || kind === 'SL') {
     if (order.exitTriggeredAt !== null && order.exitTriggeredAt <= asOf) return null;
-    return order.entryTriggeredAt !== null && order.entryTriggeredAt <= asOf ? 'LIVE' : 'WAIT';
+    return {state: order.entryTriggeredAt !== null && order.entryTriggeredAt <= asOf ? 'LIVE' : 'WAIT'};
   }
-  if (kind === 'LIVE') return order.entryTriggeredAt === null || order.entryTriggeredAt <= asOf ? 'LIVE' : 'WAIT';
-  if (kind === 'WAIT') return 'WAIT';
+  if (kind === 'LIVE') return {state: order.entryTriggeredAt === null || order.entryTriggeredAt <= asOf ? 'LIVE' : 'WAIT'};
+  if (kind === 'WAIT') return {state: 'WAIT'};
   return null;
 }
 
 export function activeTaproOrders(orders: TaproOrder[], asOf: number, max = 8): TaproActiveOrder[] {
   return orders
-    .map(order => ({order, state: stateAt(order, asOf)}))
-    .filter((row): row is {order: TaproOrder; state: 'WAIT' | 'LIVE'} => Boolean(row.state))
+    .map(order => ({order, projection: stateAt(order, asOf)}))
+    .filter((row): row is {order: TaproOrder; projection: {state: 'WAIT' | 'LIVE'; terminalTimeBasis?: TaproTerminalTimeBasis}} => Boolean(row.projection))
     .filter(row => row.order.symbol.replaceAll(' ', '').toUpperCase().includes('XAU'))
     .sort((a, b) => b.order.createdAt - a.order.createdAt)
     .slice(0, max)
-    .map(row => ({...row.order, state: row.state}));
+    .map(row => ({...row.order, state: row.projection.state, terminalTimeBasis: row.projection.terminalTimeBasis}));
 }
 
 export function closedTaproOrders(orders: TaproOrder[], asOf: number, max = 6): TaproClosedOrder[] {
@@ -173,6 +185,13 @@ export function orderKey(order: Pick<TaproOrder, 'runId' | 'username'>): string 
   return JSON.stringify([order.runId, order.username]);
 }
 
+export function taproOrderDesignation(order: Pick<TaproOrder, 'side' | 'orderType'>): string {
+  const side = order.side;
+  const type = order.orderType.trim().toUpperCase();
+  if (!side) return type || 'SIGNAL';
+  return type.split(/\s+/).includes(side) ? type : [side, type].filter(Boolean).join(' ') || 'SIGNAL';
+}
+
 /** Snapshot first, then apply only events newer than the snapshot's UpdatedAt. */
 export function mergeTaproOrders(snapshot: TaproOrder[], events: TaproWebhookEvent[], asOf = Number.POSITIVE_INFINITY): TaproOrder[] {
   const map = new Map(snapshot.map(order => [orderKey(order), order]));
@@ -202,12 +221,13 @@ export function taproDrawings(orders: TaproOrder[], asOf: number, seconds: numbe
     const bottom = Math.min(order.entry, order.sl, order.tp);
     if (top <= bottom) continue;
     const color = order.state === 'WAIT' ? '#eab308' : order.side === 'BUY' ? '#22c55e' : '#ef4444';
-    const type = order.orderType.trim().toUpperCase();
-    const designation = [order.side, type].filter(Boolean).join(' ');
+    const designation = taproOrderDesignation(order);
     const lines = [
       `${order.state} · ${designation || 'SIGNAL'}`,
       `Entry ${price(order.entry)} · SL ${price(order.sl)} · TP ${price(order.tp)}`,
     ];
+    if (order.terminalTimeBasis === 'updated-at-estimate') lines.push('End time estimated from UpdatedAt');
+    if (order.terminalTimeBasis === 'scheduled-expiry-estimate') lines.push('End time estimated from scheduled expiry');
     const left = (order.state === 'LIVE' ? order.entryTriggeredAt ?? order.createdAt : order.createdAt) * 1000;
     const right = Math.max(asOf, order.createdAt + seconds) * 1000;
     const drawingKey = encodeURIComponent(orderKey(order));

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
-import {activeTaproOrders,mergeTaproOrders,orderKey,parseTaproCsv,parseTaproTime,replayTaproCutoff,taproDrawings} from '../src/lib/tapro-orders.ts';
+import {activeTaproOrders,mergeTaproOrders,orderKey,parseTaproCsv,parseTaproTime,replayTaproCutoff,taproDrawings,taproOrderDesignation,taproPendingTerminalTime} from '../src/lib/tapro-orders.ts';
 import {parseTaproAt,parseTaproWebhookEvent,taproEventKindFromOrder} from '../src/lib/tapro-webhook-schema.ts';
 
 const header='Run ID,Username,CreatedAt,Symbol,Trade Type,Model,Entry,SL,TP1,Entry Status,Exit Status,Outcome,Realized R,Entry TriggeredAt,Exit TriggeredAt,Order Type,Pending ExpiresAt,Plan State,Current Price,Planned RR,Net Planned RR';
@@ -123,22 +123,59 @@ function replayEvent(order,kind,at,changes={}){
  return parsed.event;
 }
 
-test('Replay shows expired pending orders only until their terminal update at the local cutoff',()=>{
+test('Replay shows a MISSED NO_TRADE signal from CreatedAt until its source Exit TriggeredAt',()=>{
  const sourceSnapshot=[
   'Run ID,Username,CreatedAt,Symbol,Trade Type,Model,Entry,SL,TP1,Entry Status,Exit Status,Outcome,Entry TriggeredAt,Exit TriggeredAt,Order Type,Pending Expires At,UpdatedAt',
-  'SYNTHETIC-1021,fixture-user,2026-12-07 10:21:43,XAU/USD,daytrade,,3763.17,3752.90,3777.59,Not Filled,EXPIRED,CANCELLED,,,,,2026-12-07 10:40:26',
-  'SYNTHETIC-1041,fixture-user,2026-12-07 10:41:44,XAU/USD,daytrade,,3761.30,3752.90,3776.82,Not Filled,EXPIRED,CANCELLED,,,,,2026-12-07 11:25:26',
+  'SYNTHETIC-MISSED,fixture-user,2026-12-07 14:12:33,XAU/USD,daytrade,,3759.11,3751.99,3770.09,Not Filled,MISSED,NO_TRADE,,2026-12-07 15:15:00,,,2026-12-07 15:20:24',
  ].join('\n');
- const orders=parseTaproCsv(sourceSnapshot);
- assert.equal(orders[0].pendingExpiresAt,null,'these snapshot rows have no explicit pending expiry timestamp');
- assert.equal(orders[0].updatedAt,eventTime('2026-12-07T10:40:26+07:00'));
- assert.equal(orders[1].updatedAt,eventTime('2026-12-07T11:25:26+07:00'));
- const at1035=eventTime('2026-12-07T10:35:00+07:00');
- const at1046=eventTime('2026-12-07T10:46:00+07:00');
- const at1126=eventTime('2026-12-07T11:26:00+07:00');
- assert.deepEqual(activeTaproOrders(orders,at1035).map(order=>order.runId),['SYNTHETIC-1021']);
- assert.deepEqual(activeTaproOrders(orders,at1046).map(order=>order.runId),['SYNTHETIC-1041']);
- assert.deepEqual(activeTaproOrders(orders,at1126),[]);
+ const [order]=parseTaproCsv(sourceSnapshot);
+ assert.equal(order.entryTriggeredAt,null);
+ assert.equal(order.exitTriggeredAt,eventTime('2026-12-07T15:15:00+07:00'));
+ assert.equal(order.updatedAt,eventTime('2026-12-07T15:20:24+07:00'));
+ assert.equal(order.orderType,'','the source snapshot has no Order Type; do not infer LIMIT');
+ assert.equal(taproOrderDesignation(order),'BUY','the side is derived from prices, but a missing Order Type is not guessed');
+ assert.equal(taproOrderDesignation({...order,orderType:'BUY LIMIT'}),'BUY LIMIT','do not repeat BUY when the source type already includes the side');
+ const before=eventTime('2026-12-07T14:12:32+07:00');
+ const created=eventTime('2026-12-07T14:12:33+07:00');
+ const during=eventTime('2026-12-07T15:14:59+07:00');
+ const exited=eventTime('2026-12-07T15:15:00+07:00');
+ const updated=eventTime('2026-12-07T15:20:24+07:00');
+ assert.deepEqual(activeTaproOrders([order],before),[],'no signal before CreatedAt');
+ assert.equal(activeTaproOrders([order],created)[0]?.state,'WAIT','CreatedAt is inclusive');
+ const waiting=activeTaproOrders([order],during)[0];
+ assert.equal(waiting?.state,'WAIT','MISSED is still pending before Exit TriggeredAt');
+ assert.equal(waiting?.terminalTimeBasis,'source-exit-triggered-at');
+ const lines=taproDrawings([order],during,60).find(item=>item.kind==='box')?.text??'';
+ assert.match(lines,/WAIT · BUY/);
+ assert.doesNotMatch(lines,/LIVE|LIMIT/,'a missing Entry TriggeredAt and Order Type must not imply a fill or LIMIT');
+ assert.match(lines,/Entry 3759\.11 · SL 3751\.99 · TP 3770\.09/);
+ assert.deepEqual(activeTaproOrders([order],exited),[],'do not retain WAIT at the terminal timestamp');
+ assert.deepEqual(activeTaproOrders([order],updated),[],'do not retain WAIT after exit or UpdatedAt');
+});
+
+test('Replay separates verified terminal time from UpdatedAt estimate and ignores scheduled expiry on cancellation',()=>{
+ const sourceSnapshot=[
+  'Run ID,Username,CreatedAt,Symbol,Trade Type,Model,Entry,SL,TP1,Entry Status,Exit Status,Outcome,Entry TriggeredAt,Exit TriggeredAt,Order Type,Pending Expires At,UpdatedAt',
+  'SYNTHETIC-CANCELLED,fixture-user,2026-12-07 14:12:33,XAU/USD,daytrade,,3759.11,3751.99,3770.09,Not Filled,CANCELLED,CANCELLED,,,BUY LIMIT,2026-12-07 15:00:00,2026-12-07 15:10:00',
+  'SYNTHETIC-EXPIRED,fixture-user,2026-12-07 14:12:33,XAU/USD,daytrade,,3759.11,3751.99,3770.09,Not Filled,EXPIRED,CANCELLED,,,,,2026-12-07 15:10:00',
+ ].join('\n');
+ const [cancelled,expired]=parseTaproCsv(sourceSnapshot);
+ assert.equal(taproPendingTerminalTime(cancelled).basis,'updated-at-estimate');
+ assert.equal(taproPendingTerminalTime(cancelled).at,eventTime('2026-12-07T15:10:00+07:00'));
+ assert.equal(taproPendingTerminalTime(expired).basis,'updated-at-estimate');
+ const beforeScheduled=eventTime('2026-12-07T15:05:00+07:00');
+ const atUpdated=eventTime('2026-12-07T15:10:00+07:00');
+ const row=activeTaproOrders([cancelled],beforeScheduled)[0];
+ assert.equal(row?.state,'WAIT','scheduled expiry at 15:00 does not prove cancellation at 15:00');
+ assert.equal(row?.terminalTimeBasis,'updated-at-estimate');
+ assert.match(taproDrawings([cancelled],beforeScheduled,60).find(item=>item.kind==='box')?.text??'',/estimated from UpdatedAt/);
+ assert.deepEqual(activeTaproOrders([cancelled],atUpdated),[],'UpdatedAt is used as a marked estimate when no exact terminal event time exists');
+
+ const verified={...cancelled,exitTriggeredAt:eventTime('2026-12-07T15:05:00+07:00')};
+ assert.deepEqual(taproPendingTerminalTime(verified),{at:eventTime('2026-12-07T15:05:00+07:00'),basis:'source-exit-triggered-at'});
+ assert.deepEqual(activeTaproOrders([verified],eventTime('2026-12-07T15:04:59+07:00')).map(order=>order.state),['WAIT']);
+ assert.deepEqual(activeTaproOrders([verified],eventTime('2026-12-07T15:05:00+07:00')),[],
+  'a verified cancellation time overrides a mismatching scheduled expiry and later UpdatedAt');
 });
 
 test('Replay TAPro uses the revealed base-bar close and ignores future WAIT/LIVE/TP/SL events',()=>{

@@ -1,12 +1,14 @@
 .tapro-signal-strip {
   display: flex;
   gap: 6px;
-  width: fit-content;
+  width: 100%;
   max-width: 100%;
   overflow-x: auto;
   overscroll-behavior-inline: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x;
   scrollbar-width: thin;
-  pointer-events: none;
+  pointer-events: auto;
 }
 
 .tapro-signal-card {
@@ -32,9 +34,9 @@
 .tapro-signal-card dl div { display: flex; justify-content: space-between; gap: 4px; min-width: 0; }
 .tapro-signal-card dt { color: #aab8ca; font-size: 10px; font-weight: 650; }
 .tapro-signal-card dd { margin: 0; color: #fff; font-size: 12px; font-weight: 750; }
+.tapro-signal-time-note { margin-top: 4px; color: #facc15; font-size: 9px; }
 
 @media (max-width: 600px) {
-  .tapro-signal-strip { width: 100%; }
   .tapro-signal-card { flex-basis: min(310px, calc(100vw - 88px)); padding: 6px 8px; }
   .tapro-signal-card header strong { font-size: 12px; }
   .tapro-signal-card dd { font-size: 12px; }

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import test from 'node:test';
 import 'fake-indexeddb/auto';
 import {loadLiveWorkspace, readLayoutFile, makeLayoutFile, defaultChartView} from '../src/lib/live-layouts.ts';
@@ -71,6 +72,16 @@ test('workspace save and reload preserve managed and legacy stable indicator IDs
   assert.deepEqual(restored.workspace.scripts.map(script => script.id), ['webhook-tapro', 'legacy-tapro-signal-v1']);
   assert.equal(restored.workspace.scripts[0].enabled, false, 'the managed indicator remains off unless the user enables it');
   await deleteLiveLayout(saved);
+});
+
+test('TAPro signal strip accepts horizontal touch scrolling without blocking the chart elsewhere', () => {
+  const css = fs.readFileSync(new URL('../src/components/tapro-signal-strip.css', import.meta.url), 'utf8');
+  const strip = css.match(/\.tapro-signal-strip\s*\{([^}]+)\}/)?.[1] ?? '';
+  assert.match(strip, /overflow-x:\s*auto/);
+  assert.match(strip, /touch-action:\s*pan-x/);
+  assert.match(strip, /pointer-events:\s*auto/);
+  assert.doesNotMatch(strip, /pointer-events:\s*none/);
+  assert.match(css, /\.tapro-signal-card\s*\{[^}]*flex:\s*0 0 320px/s);
 });
 
 test('exported Live drawings preserve observed Forward Test times and leave old positions inactive', () => {
