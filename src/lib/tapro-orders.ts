@@ -218,6 +218,15 @@ export function mergeTaproOrders(snapshot: TaproOrder[], events: TaproWebhookEve
   return [...map.values()];
 }
 
+const taproEntryColor = '#60a5fa';
+const taproSlColor = '#ef4444';
+const taproTpColor = '#22c55e';
+
+/**
+ * Draw a TAPro order as a trade ticket: a red risk zone, a green reward zone,
+ * a blue entry line and colour-coded price tags. The strip above the chart
+ * carries the full text, so the chart can stay readable at any zoom level.
+ */
 export function taproDrawings(orders: TaproOrder[], asOf: number, seconds: number, max = 8): PineDrawing[] {
   if (!asOf || !seconds) return [];
   const drawings: PineDrawing[] = [];
@@ -227,29 +236,36 @@ export function taproDrawings(orders: TaproOrder[], asOf: number, seconds: numbe
     const top = Math.max(order.entry, order.sl, order.tp);
     const bottom = Math.min(order.entry, order.sl, order.tp);
     if (top <= bottom) continue;
-    const color = order.state === 'WAIT' ? '#eab308' : order.side === 'BUY' ? '#22c55e' : '#ef4444';
-    const designation = taproOrderDesignation(order);
-    const lines = [
-      `${order.state} · ${designation || 'SIGNAL'}`,
-      `Entry ${price(order.entry)} · SL ${price(order.sl)} · TP ${price(order.tp)}`,
-    ];
-    if (order.terminalTimeBasis === 'updated-at-estimate') lines.push('End time estimated from UpdatedAt');
-    if (order.terminalTimeBasis === 'scheduled-expiry-estimate') lines.push('End time estimated from scheduled expiry');
+    const wait = order.state === 'WAIT';
     const left = (order.state === 'LIVE' ? order.entryTriggeredAt ?? order.createdAt : order.createdAt) * 1000;
     const right = Math.max(asOf, order.createdAt + seconds) * 1000;
     const drawingKey = encodeURIComponent(orderKey(order));
+    const common = {indicatorId: 'webhook-tapro', indicatorName: 'TAPro Signal', builtinId: 'webhook', overlay: true, xloc: 'bar_time'};
+    const addZone = (suffix: string, first: number, second: number, color: string) => {
+      const zoneTop = Math.max(first, second), zoneBottom = Math.min(first, second);
+      if (zoneTop <= zoneBottom) return;
+      drawings.push({
+        ...common, id: 'webhook-' + drawingKey + '-' + suffix, kind: 'box', left, right, top: zoneTop, bottom: zoneBottom,
+        bgcolor: color + (wait ? '0D' : '12'), border_color: color + (wait ? '66' : '99'),
+        border_width: 1, border_style: wait ? 'style_dotted' : 'style_solid',
+      });
+    };
+    addZone('sl-box', order.entry, order.sl, taproSlColor);
+    addZone('tp-box', order.entry, order.tp, taproTpColor);
     drawings.push({
-      id: 'webhook-' + drawingKey + '-box', kind: 'box', indicatorId: 'webhook-tapro', indicatorName: 'TAPro Signal', builtinId: 'webhook',
-      overlay: true, xloc: 'bar_time', left, right, top, bottom, text: lines.join('\n'),
-      bgcolor: color + '14', border_color: color + 'CC', border_width: 2,
-      border_style: order.state === 'WAIT' ? 'style_dashed' : 'style_solid',
-      text_color: '#f8fafc', text_size: 'normal', text_halign: 'right', text_valign: 'top',
+      ...common, id: 'webhook-' + drawingKey + '-entry', kind: 'line', x1: left, x2: right,
+      y1: order.entry, y2: order.entry, color: taproEntryColor, width: 2,
+      style: wait ? 'style_dashed' : 'style_solid',
     });
-    drawings.push({
-      id: 'webhook-' + drawingKey + '-entry', kind: 'line', indicatorId: 'webhook-tapro', indicatorName: 'TAPro Signal', builtinId: 'webhook',
-      overlay: true, xloc: 'bar_time', x1: left, x2: right, y1: order.entry, y2: order.entry,
-      color, width: 2, style: 'style_dashed',
-    });
+    const addLevel = (suffix: string, y: number, color: string, text: string) => {
+      drawings.push({
+        ...common, id: 'webhook-' + drawingKey + '-' + suffix, kind: 'label', x: right, y,
+        style: 'style_label_left', color, textcolor: '#ffffff', size: 'small', text,
+      });
+    };
+    addLevel('tp-label', order.tp, taproTpColor, 'TP ' + price(order.tp));
+    addLevel('sl-label', order.sl, taproSlColor, 'SL ' + price(order.sl));
+    addLevel('entry-label', order.entry, taproEntryColor, 'ENTRY ' + price(order.entry));
   }
   for (const order of closedTaproOrders(orders, asOf)) {
     const tp = order.state === 'TP';
@@ -259,7 +275,7 @@ export function taproDrawings(orders: TaproOrder[], asOf: number, seconds: numbe
     drawings.push({
       id: 'webhook-' + drawingKey + '-closed', kind: 'label', indicatorId: 'webhook-tapro', indicatorName: 'TAPro Signal', builtinId: 'webhook',
       overlay: true, x: order.exitAt * 1000, y, style: tp ? 'style_label_up' : 'style_label_down',
-      color: tp ? '#22c55e' : '#ef4444', textcolor: '#ffffff', text_size: 'small',
+      color: tp ? taproTpColor : taproSlColor, textcolor: '#ffffff', size: 'small',
       text: `${order.state} · ${order.side || 'SIGNAL'}`,
     });
   }

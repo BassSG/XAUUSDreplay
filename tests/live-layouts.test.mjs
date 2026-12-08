@@ -84,6 +84,20 @@ test('TAPro signal strip accepts horizontal touch scrolling without blocking the
   assert.match(css, /\.tapro-signal-card\s*\{[^}]*flex:\s*0 0 320px/s);
 });
 
+test('TAPro ticket keeps Entry, SL and TP distinct and readable on a phone', () => {
+  const css = fs.readFileSync(new URL('../src/components/tapro-signal-strip.css', import.meta.url), 'utf8');
+  const tsx = fs.readFileSync(new URL('../src/components/tapro-signal-strip.tsx', import.meta.url), 'utf8');
+  assert.match(css, /--tapro-entry:\s*#60a5fa/);
+  assert.match(css, /--tapro-sl:\s*#f87171/);
+  assert.match(css, /--tapro-tp:\s*#34d399/);
+  assert.match(css, /\.tapro-level\[data-level='entry'\]\s*\{[^}]*--level:\s*var\(--tapro-entry\)/s);
+  assert.match(css, /\.tapro-level\[data-level='sl'\]\s*\{[^}]*--level:\s*var\(--tapro-sl\)/s);
+  assert.match(css, /\.tapro-level\[data-level='tp'\]\s*\{[^}]*--level:\s*var\(--tapro-tp\)/s);
+  assert.match(css, /\.tapro-signal-card dl\s*\{[^}]*grid-template-columns:\s*repeat\(3/s);
+  assert.match(css, /@media \(max-width: 600px\)[\s\S]*\.tapro-level dd\s*\{[^}]*font-size:\s*12px/);
+  for (const level of ['entry', 'sl', 'tp']) assert.match(tsx, new RegExp(`data-level="${level}"`));
+});
+
 test('exported Live drawings preserve observed Forward Test times and leave old positions inactive', () => {
   const points = [2350, 2360, 2345].map((price, i) => ({time:1700000000+i*60, price}));
   const checked = {id:'forward-long', kind:'long', points, forwardTest:{

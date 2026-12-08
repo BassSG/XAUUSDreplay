@@ -1,43 +1,199 @@
 .tapro-signal-strip {
   display: flex;
-  gap: 6px;
+  gap: 8px;
   width: 100%;
   max-width: 100%;
+  padding: 1px 1px 5px;
   overflow-x: auto;
   overscroll-behavior-inline: contain;
   -webkit-overflow-scrolling: touch;
   touch-action: pan-x;
+  scroll-snap-type: x proximity;
   scrollbar-width: thin;
   pointer-events: auto;
 }
 
 .tapro-signal-card {
+  --tapro-entry: #60a5fa;
+  --tapro-sl: #f87171;
+  --tapro-tp: #34d399;
+  --tapro-state: #fbbf24;
+  position: relative;
   flex: 0 0 320px;
   min-width: 0;
-  padding: 7px 9px 6px;
-  border: 1px solid #eab30899;
-  border-inline-start-width: 3px;
-  border-radius: 7px;
-  background: #0d141ef2;
-  color: #f8fafc;
-  box-shadow: 0 3px 12px #0006;
+  padding: 10px 10px 8px;
+  overflow: hidden;
+  scroll-snap-align: start;
+  border: 1px solid #2b3a4d;
+  border-radius: 10px;
+  background: radial-gradient(110% 120% at 12% 0%, #1c2b3e 0%, #0d141e 58%, #090f16 100%);
+  color: #e8eef7;
+  box-shadow: 0 7px 22px #00000073, inset 0 1px 0 #ffffff0d;
   font: 12px/1.25 'Segoe UI', sans-serif;
   font-variant-numeric: tabular-nums;
 }
 
-.tapro-signal-card[data-state='LIVE'] { border-color: #22c55e99; }
-.tapro-signal-card header { display: flex; align-items: center; gap: 7px; min-width: 0; }
-.tapro-signal-card header strong { overflow: hidden; color: #fff; font-size: 12px; font-weight: 750; text-overflow: ellipsis; white-space: nowrap; }
-.tapro-signal-state { flex: none; padding: 2px 5px; border-radius: 4px; background: #eab30825; color: #facc15; font-size: 10px; font-weight: 800; letter-spacing: .04em; }
-.tapro-signal-card[data-state='LIVE'] .tapro-signal-state { background: #22c55e25; color: #86efac; }
-.tapro-signal-card dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; margin: 6px 0 0; }
-.tapro-signal-card dl div { display: flex; justify-content: space-between; gap: 4px; min-width: 0; }
-.tapro-signal-card dt { color: #aab8ca; font-size: 10px; font-weight: 650; }
-.tapro-signal-card dd { margin: 0; color: #fff; font-size: 12px; font-weight: 750; }
-.tapro-signal-time-note { margin-top: 4px; color: #facc15; font-size: 9px; }
+.tapro-signal-card::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 2px;
+  background: var(--tapro-state);
+  opacity: .9;
+}
+
+.tapro-signal-card[data-state='LIVE'] { --tapro-state: #34d399; border-color: #2b5c46; }
+.tapro-signal-card[data-state='WAIT'] { --tapro-state: #fbbf24; border-color: #5c4a24; }
+
+.tapro-signal-card header {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.tapro-signal-state {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border: 1px solid #fbbf2440;
+  border-radius: 999px;
+  background: #fbbf2417;
+  color: #fcd34d;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: .08em;
+}
+
+.tapro-signal-state i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 0 3px #fbbf2417;
+  animation: tapro-state-pulse 2.4s ease-out infinite;
+}
+
+.tapro-signal-card[data-state='LIVE'] .tapro-signal-state {
+  border-color: #34d39940;
+  background: #34d39917;
+  color: #6ee7b7;
+}
+
+.tapro-signal-card[data-state='LIVE'] .tapro-signal-state i { box-shadow: 0 0 0 3px #34d39917; }
+
+@keyframes tapro-state-pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.35); opacity: .65; }
+}
+
+.tapro-signal-side {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  overflow: hidden;
+  color: #f8fafc;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: .01em;
+  white-space: nowrap;
+}
+
+.tapro-signal-side svg { flex: none; }
+.tapro-signal-side span { overflow: hidden; text-overflow: ellipsis; }
+.tapro-signal-card[data-side='buy'] .tapro-signal-side svg { color: #4ade80; }
+.tapro-signal-card[data-side='sell'] .tapro-signal-side svg { color: #f87171; }
+
+.tapro-signal-rr {
+  flex: none;
+  margin-left: auto;
+  padding: 2px 5px;
+  border: 1px solid #ffffff12;
+  border-radius: 5px;
+  background: #ffffff06;
+  color: #8fa3b8;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: .04em;
+}
+
+.tapro-signal-card dl {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin: 8px 0 0;
+}
+
+.tapro-level {
+  position: relative;
+  min-width: 0;
+  padding: 5px 6px 6px 8px;
+  overflow: hidden;
+  border: 1px solid #ffffff10;
+  border-radius: 7px;
+  background: #ffffff05;
+}
+
+.tapro-level::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 2px;
+  border-radius: 7px 0 0 7px;
+  background: var(--level);
+}
+
+.tapro-level[data-level='entry'] { --level: var(--tapro-entry); border-color: #60a5fa26; background: #60a5fa0a; }
+.tapro-level[data-level='sl'] { --level: var(--tapro-sl); border-color: #f8717126; background: #f871710a; }
+.tapro-level[data-level='tp'] { --level: var(--tapro-tp); border-color: #34d39926; background: #34d3990a; }
+
+.tapro-level dt {
+  color: var(--level);
+  font-size: 8.5px;
+  font-weight: 800;
+  line-height: 1.1;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+}
+
+.tapro-level dd {
+  margin: 3px 0 0;
+  overflow: hidden;
+  color: #f8fafc;
+  font-size: 13px;
+  font-weight: 750;
+  line-height: 1.1;
+  letter-spacing: -.01em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tapro-signal-time-note {
+  margin-top: 6px;
+  padding-top: 5px;
+  border-top: 1px dashed #ffffff12;
+  color: #fbbf24;
+  font-size: 9px;
+  line-height: 1.3;
+}
 
 @media (max-width: 600px) {
-  .tapro-signal-card { flex-basis: min(310px, calc(100vw - 88px)); padding: 6px 8px; }
-  .tapro-signal-card header strong { font-size: 12px; }
-  .tapro-signal-card dd { font-size: 12px; }
+  .tapro-signal-strip { scrollbar-width: none; }
+  .tapro-signal-strip::-webkit-scrollbar { display: none; }
+  .tapro-signal-card {
+    flex-basis: min(310px, calc(100vw - 88px));
+    padding: 8px 8px 7px;
+  }
+  .tapro-signal-card dl { gap: 4px; margin-top: 7px; }
+  .tapro-level { padding: 5px 5px 6px 7px; }
+  .tapro-level dd { font-size: 12px; }
+  .tapro-signal-side { font-size: 11.5px; }
+  .tapro-signal-rr { font-size: 8.5px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tapro-signal-state i { animation: none; }
 }

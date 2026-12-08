@@ -36,20 +36,32 @@ test('webhook drawings keep entry, SL, TP and the order state on the chart',()=>
  const rows=parseTaproCsv(csv);
  const at1045=parseTaproTime('2026-12-07 10:45:00');
  const drawings=taproDrawings(rows.map(order=>order.runId==='RUN-WAIT'?{...order,orderType:'limit'}:order),at1045,60);
- assert.equal(drawings.length,5,'two active boxes, two entry lines and one closed-history label');
+ assert.equal(drawings.length,13,'two active tickets (risk, reward, entry, three tags) and one closed-history label');
  const waitKey=encodeURIComponent(orderKey(rows[0]));
- const wait=drawings.find(item=>item.id===`webhook-${waitKey}-box`);
- assert.ok(wait);
- assert.equal(wait.kind,'box');
- assert.equal(wait.indicatorId,'webhook-tapro');
- assert.equal(wait.indicatorName,'TAPro Signal');
- assert.equal(wait.top,3776.82);
- assert.equal(wait.bottom,3752.9);
- assert.equal(wait.left,parseTaproTime('2026-12-07 10:41:44')*1000);
- assert.match(wait.text,/WAIT.*BUY LIMIT/);
- assert.doesNotMatch(wait.text,/model-a|gpt-6\.1/i,'chart labels must not expose username or model');
- assert.notEqual(wait.text_size,'tiny','signal text must remain readable at chart scale');
- assert.match(wait.text,/Entry 3761.30 · SL 3752.90 · TP 3776.82/);
+ const risk=drawings.find(item=>item.id===`webhook-${waitKey}-sl-box`);
+ const reward=drawings.find(item=>item.id===`webhook-${waitKey}-tp-box`);
+ assert.ok(risk&&reward);
+ assert.equal(risk.kind,'box');
+ assert.equal(risk.indicatorId,'webhook-tapro');
+ assert.equal(risk.indicatorName,'TAPro Signal');
+ assert.equal(risk.top,3761.3);
+ assert.equal(risk.bottom,3752.9);
+ assert.equal(risk.left,parseTaproTime('2026-12-07 10:41:44')*1000);
+ assert.equal(risk.border_color,'#ef444466');
+ assert.equal(risk.border_style,'style_dotted','unfilled WAIT zones stay dotted');
+ assert.equal(reward.top,3776.82);
+ assert.equal(reward.bottom,3761.3);
+ assert.equal(reward.border_color,'#22c55e66');
+ assert.equal(risk.text,undefined,'the chart boxes stay clean; the strip carries the sentence');
+ assert.equal(drawings.some(item=>/model-a|gpt-6\.1/i.test(String(item.text??'')+String(item.tooltip??''))),false,
+  'chart tags must not expose username or model');
+ const tags=Object.fromEntries(drawings.filter(item=>item.id.startsWith(`webhook-${waitKey}-`)&&item.id.endsWith('-label')).map(item=>[item.id.split('-').at(-2),item]));
+ assert.equal(tags.tp.text,'TP 3776.82');
+ assert.equal(tags.tp.color,'#22c55e');
+ assert.equal(tags.sl.text,'SL 3752.90');
+ assert.equal(tags.sl.color,'#ef4444');
+ assert.equal(tags.entry.text,'ENTRY 3761.30');
+ assert.equal(tags.entry.color,'#60a5fa');
  assert.equal(drawings.filter(item=>item.kind==='line').length,2);
  const closedKey=encodeURIComponent(orderKey(rows[3]));
  const closed=drawings.find(item=>item.id===`webhook-${closedKey}-closed`);
@@ -145,10 +157,14 @@ test('Replay shows a MISSED NO_TRADE signal from CreatedAt until its source Exit
  const waiting=activeTaproOrders([order],during)[0];
  assert.equal(waiting?.state,'WAIT','MISSED is still pending before Exit TriggeredAt');
  assert.equal(waiting?.terminalTimeBasis,'source-exit-triggered-at');
- const lines=taproDrawings([order],during,60).find(item=>item.kind==='box')?.text??'';
- assert.match(lines,/WAIT · BUY/);
- assert.doesNotMatch(lines,/LIVE|LIMIT/,'a missing Entry TriggeredAt and Order Type must not imply a fill or LIMIT');
- assert.match(lines,/Entry 3759\.11 · SL 3751\.99 · TP 3770\.09/);
+ const signal=taproDrawings([order],during,60);
+ const signalText=signal.map(item=>item.text).filter(Boolean).join(' | ');
+ assert.match(signalText,/ENTRY 3759\.11/);
+ assert.match(signalText,/SL 3751\.99/);
+ assert.match(signalText,/TP 3770\.09/);
+ assert.doesNotMatch(signalText,/LIVE|LIMIT/,'a missing Entry TriggeredAt and Order Type must not imply a fill or LIMIT');
+ assert.equal(signal.filter(item=>item.kind==='box').length,2);
+ assert.equal(signal.filter(item=>item.kind==='line').length,1);
  assert.deepEqual(activeTaproOrders([order],exited),[],'do not retain WAIT at the terminal timestamp');
  assert.deepEqual(activeTaproOrders([order],updated),[],'do not retain WAIT after exit or UpdatedAt');
 });
@@ -168,7 +184,6 @@ test('Replay removes a closed TP/SL row that has no Exit TriggeredAt once Update
  const row=activeTaproOrders([sl],before)[0];
  assert.equal(row?.state,'WAIT');
  assert.equal(row?.terminalTimeBasis,'updated-at-estimate');
- assert.match(taproDrawings([sl],before,60).find(item=>item.kind==='box')?.text??'',/End time estimated from UpdatedAt/);
  assert.deepEqual(activeTaproOrders([sl,tp],atUpdated),[],
   'a closed SL/TP row without Exit TriggeredAt must not stay WAIT for the rest of the chart');
  assert.equal(taproDrawings([sl],eventTime('2026-12-07T00:00:00+07:00'),60).some(item=>item.kind==='box'),false);
@@ -191,7 +206,6 @@ test('Replay separates verified terminal time from UpdatedAt estimate and ignore
  const row=activeTaproOrders([cancelled],beforeScheduled)[0];
  assert.equal(row?.state,'WAIT','scheduled expiry at 15:00 does not prove cancellation at 15:00');
  assert.equal(row?.terminalTimeBasis,'updated-at-estimate');
- assert.match(taproDrawings([cancelled],beforeScheduled,60).find(item=>item.kind==='box')?.text??'',/estimated from UpdatedAt/);
  assert.deepEqual(activeTaproOrders([cancelled],atUpdated),[],'UpdatedAt is used as a marked estimate when no exact terminal event time exists');
 
  const verified={...cancelled,exitTriggeredAt:eventTime('2026-12-07T15:05:00+07:00')};
@@ -243,9 +257,9 @@ test('Replay TAPro uses the revealed base-bar close and ignores future WAIT/LIVE
  const drawingsAtCutoff=taproDrawings(atCutoff,replayCutoff,300);
  assert.equal(activeTaproOrders(atCutoff,replayCutoff).find(order=>order.runId==='RUN-LIVE')?.state,'LIVE',
   'LIVE is visible when Entry TriggeredAt equals the base close');
- assert.equal(drawingsAtCutoff.find(item=>item.kind==='box'&&/^LIVE.*BUY/.test(item.text))?.top,112);
- assert.equal(drawingsAtCutoff.some(item=>item.kind==='label'&&/^(TP|SL)/.test(item.text)),false,
-  'TP/SL labels stay hidden before their Exit TriggeredAt');
+ assert.equal(drawingsAtCutoff.find(item=>item.id===`webhook-${encodeURIComponent(orderKey(live))}-tp-box`)?.top,112);
+ assert.equal(drawingsAtCutoff.some(item=>item.id.endsWith('-closed')),false,
+  'closed TP/SL labels stay hidden before their Exit TriggeredAt');
  assert.equal(drawingsAtCutoff.some(item=>item.text?.includes('model-new')),false,
   'a WAIT event recorded after the cutoff cannot create a past drawing');
 
@@ -258,9 +272,10 @@ test('Replay TAPro uses the revealed base-bar close and ignores future WAIT/LIVE
 
  const afterClose=mergeTaproOrders(snapshot,future,nextBaseCutoff);
  const drawingsAfterClose=taproDrawings(afterClose,nextBaseCutoff,300);
- assert.ok(drawingsAfterClose.some(item=>item.kind==='label'&&/^TP.*BUY/.test(item.text)));
- assert.ok(drawingsAfterClose.some(item=>item.kind==='label'&&/^SL.*BUY/.test(item.text)));
- assert.ok(drawingsAfterClose.some(item=>item.kind==='box'&&/^WAIT.*BUY/.test(item.text)));
+ assert.ok(drawingsAfterClose.some(item=>item.id.endsWith('-closed')&&/^TP.*BUY/.test(item.text)));
+ assert.ok(drawingsAfterClose.some(item=>item.id.endsWith('-closed')&&/^SL.*BUY/.test(item.text)));
+ assert.equal(drawingsAfterClose.some(item=>item.kind==='label'&&/^(WAIT|LIVE)/.test(item.text??'')),false,
+  'active zones stay silent; the strip above the chart carries the WAIT label');
 });
 
 test('same Run ID for different Usernames gets unique box, entry-line and closed-label IDs',()=>{
@@ -274,8 +289,8 @@ test('same Run ID for different Usernames gets unique box, entry-line and closed
   exitTriggeredAt:eventTime('2026-12-07T09:12:00+07:00')});
  assert.equal(mergeTaproOrders([a,b,c,d],[]).length,4);
  const drawings=taproDrawings([a,b,c,d],eventTime('2026-12-07T10:20:00+07:00'),60);
- assert.equal(drawings.filter(item=>item.kind==='box').length,2);
+ assert.equal(drawings.filter(item=>item.kind==='box').length,4,'each active order has a risk and a reward zone');
  assert.equal(drawings.filter(item=>item.kind==='line').length,2);
- assert.equal(drawings.filter(item=>item.kind==='label').length,2);
+ assert.equal(drawings.filter(item=>item.kind==='label').length,8,'six price tags and two closed labels');
  assert.equal(new Set(drawings.map(item=>item.id)).size,drawings.length);
 });
