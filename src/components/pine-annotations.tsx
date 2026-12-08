@@ -74,7 +74,8 @@ export function PineLabel({d,x,y,anchorY,side,bounds}: {
     // A near-right projection can keep its tag by flipping it inward. Leave
     // off-screen swing marks unmounted when the user pans away from them.
     const projected = style === 'left' && x <= bounds.width * 1.25;
-    if (x < 0 || (x > bounds.width && !projected) || y < 0 || y > bounds.height) return null;
+    const visibleY = anchorY ?? y;
+    if (x < 0 || (x > bounds.width && !projected) || visibleY < 0 || visibleY > bounds.height) return null;
     x = Math.min(x,bounds.width - margin);
     if (style === 'left' && x + tip + width > bounds.width - margin) style = 'right';
     else if (style === 'right' && x - width - tip < margin) style = 'left';

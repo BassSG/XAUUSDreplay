@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import test from 'node:test';
 import 'fake-indexeddb/auto';
 import {loadLiveWorkspace, readLayoutFile, makeLayoutFile, defaultChartView} from '../src/lib/live-layouts.ts';
-import {placeChartLabels} from '../src/lib/chart-label-layout.ts';
+import {chartLabelVisible, placeChartLabels} from '../src/lib/chart-label-layout.ts';
 import {listLiveLayouts, saveLiveLayout, saveLiveAutoSave, deleteLiveLayout} from '../src/lib/storage.ts';
 
 
@@ -140,13 +140,43 @@ test('TAPro level tags use the free side on a desktop chart too', () => {
   assert.deepEqual(placed.map(item => item.side), ['left', 'left', 'left']);
 });
 
+test('TAPro tags squeezed at the bottom edge stay inside and apart', () => {
+  // Sol's pane: min=3, max=417, tag height 16.5. Clamping all three to the
+  // bottom row produced top [390.75, 400.5, 400.5]; the whole block must move
+  // up instead, and the two lower tags must not share a row.
+  const tags = [399, 410, 417].map((center, index) => ({
+    id: 'edge-' + index, center, height: 16.5, preferredSide: 'left', otherSide: null,
+  }));
+  const placed = placeChartLabels(tags, {min: 3, max: 417, gap: 2});
+  const ordered = placed.slice().sort((a, b) => a.top - b.top);
+  assert.ok(ordered[0].top >= 3 - 1e-9, 'the first tag stays below the top edge');
+  assert.ok(ordered.at(-1).top + 16.5 <= 417 + 1e-9, 'the last tag stays above the bottom edge');
+  assert.deepEqual(ordered.map(item => +item.top.toFixed(2)), [363.5, 382, 400.5]);
+  for (let i = 1; i < ordered.length; i++) {
+    assert.ok(ordered[i].top >= ordered[i - 1].top + 16.5 + 2 - 1e-9);
+  }
+  assert.ok(placed.every(item => item.visible));
+});
+
+test('off-pane TAPro prices stay on the card instead of being pulled into the pane', () => {
+  // Sol's 1m pane is 700px high; these are the real price coordinates.
+  assert.equal(chartLabelVisible(-51.29, 700), false, 'SL 3797.00 above the pane is hidden');
+  assert.equal(chartLabelVisible(743.1, 700), false, 'SL 3764.00 below the pane is hidden');
+  assert.equal(chartLabelVisible(839.39, 700), false, 'TP 3760.00 below the pane is hidden');
+  assert.equal(chartLabelVisible(0, 700), true);
+  assert.equal(chartLabelVisible(700, 700), true);
+});
+
 test('TAPro chart labels keep their price anchor and use both sides of the line', () => {
   const chart = fs.readFileSync(new URL('../src/components/replay-chart.tsx', import.meta.url), 'utf8');
   const annotations = fs.readFileSync(new URL('../src/components/pine-annotations.tsx', import.meta.url), 'utf8');
   assert.match(chart, /placeChartLabels\(tags/);
   assert.match(chart, /indicatorId!=='webhook-tapro'/);
+  assert.match(chart, /chartLabelVisible\(y,paneHeight\)/);
+  assert.match(chart, /if\(tag&&!tag\.visible\)continue/);
   assert.match(chart, /side=\{tag\?\.side\}/);
   assert.match(chart, /anchorY=\{tag&&Math\.abs\(tag\.center-y\)>\.5\?y:undefined\}/);
+  assert.match(annotations, /const visibleY = anchorY \?\? y/);
   assert.match(annotations, /if \(side\) style = side/);
   assert.match(annotations, /Math\.abs\(anchor-centreY\)/);
   assert.match(annotations, /leader = `M\$\{x\} \$\{anchor\}L/);
