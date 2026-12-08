@@ -54,14 +54,21 @@ export function PineBox({d,left,right,top,bottom,paneWidth,showText,compact=fals
       {lines.map((line,i)=><tspan key={i} x={tx} dy={i ? lineHeight : 0}>{line}</tspan>)}</text>}</g>;
 }
 
-export function PineLabel({d,x,y,bounds}: {d: PineDrawing; x: number; y: number; bounds?: {width:number;height:number}}) {
+export function pineLabelMetrics(d: PineDrawing, bounds?: {width:number;height:number}) {
   const caption = String(d.text ?? '');
   const sourceLines = caption.split('\n');
   const size = bounds ? Math.min(12,fontSize(d.size)) : fontSize(d.size);
   const maxText = bounds ? Math.min(180,bounds.width - 16) : Infinity;
   const lines = bounds ? [fitLine(sourceLines.join(' · '),maxText,size)] : sourceLines;
-  const step = size * 1.25, tip = 4, margin = 3;
-  const width = textWidth(lines,size) + 8, height = lines.length * step + 4;
+  const step = size * 1.25;
+  return {lines,size,step,width:textWidth(lines,size) + 8,height:lines.length * step + 4};
+}
+
+export function PineLabel({d,x,y,anchorY,side,bounds}: {
+  d: PineDrawing; x: number; y: number; anchorY?: number; side?: 'left'|'right'; bounds?: {width:number;height:number};
+}) {
+  const {lines,size,step,width,height} = pineLabelMetrics(d,bounds);
+  const tip = 4, margin = 3;
   let style = String(d.style ?? 'style_label_down').replace(/^style_(label_)?/,'');
   if (bounds) {
     // A near-right projection can keep its tag by flipping it inward. Leave
@@ -72,6 +79,7 @@ export function PineLabel({d,x,y,bounds}: {d: PineDrawing; x: number; y: number;
     if (style === 'left' && x + tip + width > bounds.width - margin) style = 'right';
     else if (style === 'right' && x - width - tip < margin) style = 'left';
   }
+  if (side) style = side;
   const isVertical = ['up','down','upper_left','upper_right','lower_left','lower_right'].includes(style);
   const below = style === 'up' || style.startsWith('upper');
   let left = x-width/2, top = y-height/2;
@@ -86,19 +94,27 @@ export function PineLabel({d,x,y,bounds}: {d: PineDrawing; x: number; y: number;
     left = Math.max(margin,Math.min(left,bounds.width-width-margin));
     top = Math.max(margin,Math.min(top,bounds.height-height-margin));
   }
-  let pointer = '';
+  let pointer = '', leader = '';
   const centreY = top + height/2;
-  if (style === 'left') pointer = `${x},${y} ${left+1},${centreY-tip} ${left+1},${centreY+tip}`;
-  else if (style === 'right') pointer = `${x},${y} ${left+width-1},${centreY-tip} ${left+width-1},${centreY+tip}`;
+  const anchor = anchorY ?? y;
+  if (style === 'left') {
+    if (Math.abs(anchor-centreY) > .5) leader = `M${x} ${anchor}L${left+1} ${centreY}`;
+    else pointer = `${x},${anchor} ${left+1},${centreY-tip} ${left+1},${centreY+tip}`;
+  }
+  else if (style === 'right') {
+    if (Math.abs(anchor-centreY) > .5) leader = `M${x} ${anchor}L${left+width-1} ${centreY}`;
+    else pointer = `${x},${anchor} ${left+width-1},${centreY-tip} ${left+width-1},${centreY+tip}`;
+  }
   else if (isVertical) {
     const base = below ? top+1 : top+height-1, mid = Math.max(left+tip,Math.min(x,left+width-tip));
     pointer = `${x},${y} ${mid-tip},${base} ${mid+tip},${base}`;
   }
   const textX = d.textalign === 'left' ? left+4 : d.textalign === 'right' ? left+width-4 : left+width/2;
-  const title = d.tooltip || (bounds && caption);
+  const title = d.tooltip || (bounds && String(d.text ?? ''));
   return <g className="pine-caption" fill={d.color || 'transparent'}>
     {title && <title>{title}</title>}
-    {style !== 'none' && <><rect x={left} y={top} width={width} height={height} rx={2}/>{pointer && <polygon points={pointer}/>}</>}
+    {style !== 'none' && <><rect x={left} y={top} width={width} height={height} rx={2}/>{pointer && <polygon points={pointer}/>}
+      {leader && <path d={leader} stroke={d.color || '#94a3b8'} strokeWidth={1} fill="none"/>}</>}
     <text x={textX} y={top+2+step/2} textAnchor={d.textalign === 'left'?'start':d.textalign === 'right'?'end':'middle'}
       dominantBaseline="central" fill={d.textcolor || '#fff'} fontSize={size} fontFamily={font}>
       {lines.map((line,i)=><tspan key={i} x={textX} dy={i ? step : 0}>{line}</tspan>)}

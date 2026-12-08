@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import test from 'node:test';
 import 'fake-indexeddb/auto';
 import {loadLiveWorkspace, readLayoutFile, makeLayoutFile, defaultChartView} from '../src/lib/live-layouts.ts';
+import {placeChartLabels} from '../src/lib/chart-label-layout.ts';
 import {listLiveLayouts, saveLiveLayout, saveLiveAutoSave, deleteLiveLayout} from '../src/lib/storage.ts';
 
 
@@ -96,6 +97,59 @@ test('TAPro ticket keeps Entry, SL and TP distinct and readable on a phone', () 
   assert.match(css, /\.tapro-signal-card dl\s*\{[^}]*grid-template-columns:\s*repeat\(3/s);
   assert.match(css, /@media \(max-width: 600px\)[\s\S]*\.tapro-level dd\s*\{[^}]*font-size:\s*12px/);
   for (const level of ['entry', 'sl', 'tp']) assert.match(tsx, new RegExp(`data-level="${level}"`));
+});
+
+test('TAPro level tags stay readable at 390px without leaving their price', () => {
+  // Measured on Sol's 390 CSS px screenshot: labels are 16.5px tall, SL 3779.20
+  // covered TP 3779.00 by 14.03px and SL 3770.00 covered TP 3771.00 by 4.15px.
+  // On a narrow chart the wide ENTRY tags fit only left of the line; SL/TP fit
+  // on either side.
+  const tags = [
+    {id: 'sl-live', center: 100, height: 16.5, preferredSide: 'left', otherSide: 'right'},
+    {id: 'tp-wait', center: 102.47, height: 16.5, preferredSide: 'left', otherSide: 'right'},
+    {id: 'entry-live', center: 130, height: 16.5, preferredSide: 'right', otherSide: null},
+    {id: 'entry-wait', center: 153, height: 16.5, preferredSide: 'right', otherSide: null},
+    {id: 'tp-live', center: 190, height: 16.5, preferredSide: 'left', otherSide: 'right'},
+    {id: 'sl-wait', center: 202, height: 16.5, preferredSide: 'left', otherSide: 'right'},
+  ];
+  const placed = placeChartLabels(tags, {min: 3, max: 420, gap: 2});
+  const byId = Object.fromEntries(placed.map(item => [item.id, item]));
+  assert.deepEqual(placed.map(item => item.center), tags.map(item => item.center),
+    'every tag stays at its original price; no vertical nudge is needed');
+  assert.equal(byId['sl-live'].side, 'left');
+  assert.equal(byId['tp-wait'].side, 'right', 'the 14.03px overlap moves to the free side of the line');
+  assert.equal(byId['entry-live'].side, 'right');
+  assert.equal(byId['entry-wait'].side, 'right');
+  assert.equal(byId['tp-live'].side, 'left');
+  assert.equal(byId['sl-wait'].side, 'right', 'the 4.15px overlap moves to the free side');
+  for (const side of ['left', 'right']) {
+    const lane = placed.filter(item => item.side === side).sort((a, b) => a.top - b.top);
+    for (let i = 1; i < lane.length; i++) {
+      assert.ok(lane[i].top >= lane[i - 1].top + 16.5 + 2 - 1e-9,
+        `${lane[i].id} must not cover ${lane[i - 1].id} on the ${side} side`);
+    }
+  }
+});
+
+test('TAPro level tags use the free side on a desktop chart too', () => {
+  const tags = [100, 130, 160].map((center, index) => ({
+    id: 'tag-' + index, center, height: 16.5, preferredSide: 'left', otherSide: 'right',
+  }));
+  const placed = placeChartLabels(tags, {min: 3, max: 900, gap: 2});
+  assert.deepEqual(placed.map(item => item.center), [100, 130, 160]);
+  assert.deepEqual(placed.map(item => item.side), ['left', 'left', 'left']);
+});
+
+test('TAPro chart labels keep their price anchor and use both sides of the line', () => {
+  const chart = fs.readFileSync(new URL('../src/components/replay-chart.tsx', import.meta.url), 'utf8');
+  const annotations = fs.readFileSync(new URL('../src/components/pine-annotations.tsx', import.meta.url), 'utf8');
+  assert.match(chart, /placeChartLabels\(tags/);
+  assert.match(chart, /indicatorId!=='webhook-tapro'/);
+  assert.match(chart, /side=\{tag\?\.side\}/);
+  assert.match(chart, /anchorY=\{tag&&Math\.abs\(tag\.center-y\)>\.5\?y:undefined\}/);
+  assert.match(annotations, /if \(side\) style = side/);
+  assert.match(annotations, /Math\.abs\(anchor-centreY\)/);
+  assert.match(annotations, /leader = `M\$\{x\} \$\{anchor\}L/);
 });
 
 test('exported Live drawings preserve observed Forward Test times and leave old positions inactive', () => {
