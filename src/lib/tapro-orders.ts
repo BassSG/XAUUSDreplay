@@ -222,10 +222,15 @@ const taproEntryColor = '#60a5fa';
 const taproSlColor = '#ef4444';
 const taproTpColor = '#22c55e';
 
+/** The trade zones run this many bars past the newest revealed candle. */
+export const taproZoneRightBars = 5;
+
 /**
  * Draw a TAPro order as a trade ticket: a red risk zone, a green reward zone,
- * a blue entry line and colour-coded price tags. The strip above the chart
- * carries the full text, so the chart can stay readable at any zoom level.
+ * a blue entry line and colour-coded price tags. The zones and the entry line
+ * stop five bars after the newest candle so the ticket stays readable next to
+ * the price instead of ending on top of it. The strip above the chart carries
+ * the full text, so the chart can stay readable at any zoom level.
  */
 export function taproDrawings(orders: TaproOrder[], asOf: number, seconds: number, max = 8): PineDrawing[] {
   if (!asOf || !seconds) return [];
@@ -238,7 +243,7 @@ export function taproDrawings(orders: TaproOrder[], asOf: number, seconds: numbe
     if (top <= bottom) continue;
     const wait = order.state === 'WAIT';
     const left = (order.state === 'LIVE' ? order.entryTriggeredAt ?? order.createdAt : order.createdAt) * 1000;
-    const right = Math.max(asOf, order.createdAt + seconds) * 1000;
+    const right = (Math.max(asOf, order.createdAt + seconds) + seconds * taproZoneRightBars) * 1000;
     const drawingKey = encodeURIComponent(orderKey(order));
     const common = {indicatorId: 'webhook-tapro', indicatorName: 'TAPro Signal', builtinId: 'webhook', overlay: true, xloc: 'bar_time'};
     const addZone = (suffix: string, first: number, second: number, color: string) => {
@@ -246,15 +251,15 @@ export function taproDrawings(orders: TaproOrder[], asOf: number, seconds: numbe
       if (zoneTop <= zoneBottom) return;
       drawings.push({
         ...common, id: 'webhook-' + drawingKey + '-' + suffix, kind: 'box', left, right, top: zoneTop, bottom: zoneBottom,
-        bgcolor: color + (wait ? '0D' : '12'), border_color: color + (wait ? '66' : '99'),
-        border_width: 1, border_style: wait ? 'style_dotted' : 'style_solid',
+        bgcolor: color + (wait ? '24' : '2E'), border_color: color + (wait ? 'E6' : 'FF'),
+        border_width: wait ? 1.5 : 2, border_style: wait ? 'style_dotted' : 'style_solid',
       });
     };
     addZone('sl-box', order.entry, order.sl, taproSlColor);
     addZone('tp-box', order.entry, order.tp, taproTpColor);
     drawings.push({
       ...common, id: 'webhook-' + drawingKey + '-entry', kind: 'line', x1: left, x2: right,
-      y1: order.entry, y2: order.entry, color: taproEntryColor, width: 2,
+      y1: order.entry, y2: order.entry, color: taproEntryColor, width: wait ? 2.5 : 3,
       style: wait ? 'style_dashed' : 'style_solid',
     });
     const addLevel = (suffix: string, y: number, color: string, text: string) => {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {after, before, test} from 'node:test';
-import {mkdtemp, mkdir, readFile, rm, writeFile} from 'node:fs/promises';
+import {mkdtemp, mkdir, readdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -259,6 +259,25 @@ test('a push can display with every page closed and opens the alerts panel when 
   await sw.dispatch('notificationclick', {notification:{data: sw.notifications[0].options.data, close() {closed = true;}}});
   assert.equal(closed, true);
   assert.deepEqual(sw.opened,[base+'?mode=live&panel=alerts']);
+});
+
+test('the installed app follows the phone portrait lock instead of the tilt sensor', async () => {
+  const manifest = JSON.parse(await readFile(path.join(root, 'public/manifest.webmanifest'), 'utf8'));
+  // Chromium maps manifest orientation "any" to Android SCREEN_ORIENTATION_FULL_SENSOR,
+  // which rotates an installed PWA even while the phone's rotation lock is on.
+  assert.equal(manifest.orientation, 'portrait');
+});
+
+test('the runtime never reads motion sensors or forces an orientation by script', async () => {
+  const files = (await readdir(path.join(root, 'src'), {recursive: true}))
+    .filter(file => /\.(ts|tsx|css|html)$/.test(file))
+    .map(file => path.join('src', file));
+  files.push('index.html');
+  const forbidden = /\bDeviceOrientationEvent\b|\bdeviceorientation\b|\bdevicemotion\b|screen\.orientation\.lock|requestFullscreen/;
+  for (const file of files) {
+    const text = await readFile(path.join(root, file), 'utf8');
+    assert.doesNotMatch(text, forbidden, `${file} must not rotate the app by itself`);
+  }
 });
 
 test('installed identity is EBW XAUUSD and its updated maskable icon resolves to a real asset', async () => {

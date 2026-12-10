@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
-import {activeTaproOrders,mergeTaproOrders,orderKey,parseTaproCsv,parseTaproTime,replayTaproCutoff,taproDrawings,taproOrderDesignation,taproPendingTerminalTime} from '../src/lib/tapro-orders.ts';
+import {activeTaproOrders,mergeTaproOrders,orderKey,parseTaproCsv,parseTaproTime,replayTaproCutoff,taproDrawings,taproOrderDesignation,taproPendingTerminalTime,taproZoneRightBars} from '../src/lib/tapro-orders.ts';
 import {parseTaproAt,parseTaproWebhookEvent,taproEventKindFromOrder} from '../src/lib/tapro-webhook-schema.ts';
 
 const header='Run ID,Username,CreatedAt,Symbol,Trade Type,Model,Entry,SL,TP1,Entry Status,Exit Status,Outcome,Realized R,Entry TriggeredAt,Exit TriggeredAt,Order Type,Pending ExpiresAt,Plan State,Current Price,Planned RR,Net Planned RR';
@@ -47,11 +47,23 @@ test('webhook drawings keep entry, SL, TP and the order state on the chart',()=>
  assert.equal(risk.top,3761.3);
  assert.equal(risk.bottom,3752.9);
  assert.equal(risk.left,parseTaproTime('2026-12-07 10:41:44')*1000);
- assert.equal(risk.border_color,'#ef444466');
+ assert.equal(risk.border_color,'#ef4444E6','WAIT risk border is bright enough for a black phone chart');
+ assert.equal(risk.bgcolor,'#ef444424','WAIT risk fill keeps the candles visible');
+ assert.equal(risk.border_width,1.5);
  assert.equal(risk.border_style,'style_dotted','unfilled WAIT zones stay dotted');
  assert.equal(reward.top,3776.82);
  assert.equal(reward.bottom,3761.3);
- assert.equal(reward.border_color,'#22c55e66');
+ assert.equal(reward.border_color,'#22c55eE6');
+ assert.equal(reward.bgcolor,'#22c55e24');
+ const liveKey=encodeURIComponent(orderKey(rows[1]));
+ const liveReward=drawings.find(item=>item.id===`webhook-${liveKey}-tp-box`);
+ const liveRisk=drawings.find(item=>item.id===`webhook-${liveKey}-sl-box`);
+ assert.ok(liveReward&&liveRisk);
+ assert.equal(liveRisk.border_color,'#ef4444FF','a LIVE border is fully opaque');
+ assert.equal(liveRisk.bgcolor,'#ef44442E');
+ assert.equal(liveRisk.border_width,2);
+ assert.equal(liveRisk.border_style,'style_solid');
+ assert.equal(liveReward.border_color,'#22c55eFF');
  assert.equal(risk.text,undefined,'the chart boxes stay clean; the strip carries the sentence');
  assert.equal(drawings.some(item=>/model-a|gpt-6\.1/i.test(String(item.text??'')+String(item.tooltip??''))),false,
   'chart tags must not expose username or model');
@@ -63,6 +75,8 @@ test('webhook drawings keep entry, SL, TP and the order state on the chart',()=>
  assert.equal(tags.entry.text,'ENTRY 3761.30');
  assert.equal(tags.entry.color,'#60a5fa');
  assert.equal(drawings.filter(item=>item.kind==='line').length,2);
+ assert.equal(drawings.find(item=>item.id===`webhook-${waitKey}-entry`)?.width,2.5,'WAIT entry is a thicker dashed line');
+ assert.equal(drawings.find(item=>item.id===`webhook-${liveKey}-entry`)?.width,3,'LIVE entry is a thicker solid line');
  const closedKey=encodeURIComponent(orderKey(rows[3]));
  const closed=drawings.find(item=>item.id===`webhook-${closedKey}-closed`);
  assert.ok(closed);
@@ -70,6 +84,29 @@ test('webhook drawings keep entry, SL, TP and the order state on the chart',()=>
  assert.match(closed.text,/TP/);
  assert.doesNotMatch(closed.text,/model-b|gpt-6\.1/i,'closed labels must not expose username or model');
  assert.equal(closed.x,parseTaproTime('2026-12-07 09:30:00')*1000);
+});
+
+test('TAPro frames and price tags stop five bars past the newest candle on every timeframe',()=>{
+ const at=parseTaproTime('2026-12-07 10:45:00');
+ const [order]=parseTaproCsv(csv);
+ assert.equal(taproZoneRightBars,5);
+ for(const seconds of [60,300,900]){
+  const right=(Math.max(at,order.createdAt+seconds)+seconds*taproZoneRightBars)*1000;
+  const drawings=taproDrawings([order],at,seconds);
+  const boxes=drawings.filter(item=>item.kind==='box');
+  assert.equal(boxes.length,2,`${seconds}s keeps both risk and reward zones`);
+  assert.ok(boxes.every(item=>item.right===right),`${seconds}s boxes stop five bars right of the last candle`);
+  const entry=drawings.find(item=>item.kind==='line');
+  assert.equal(entry?.x2,right,`${seconds}s entry line shares the extended right edge`);
+  const tags=drawings.filter(item=>item.kind==='label'&&item.style==='style_label_left');
+  assert.equal(tags.length,3);
+  assert.ok(tags.every(item=>item.x===right),`${seconds}s TP/ENTRY/SL tags sit on the extended right edge`);
+ }
+ const fresh={...order,createdAt:at-10};
+ const freshRight=(fresh.createdAt+300+300*taproZoneRightBars)*1000;
+ const freshBoxes=taproDrawings([fresh],at,300).filter(item=>item.kind==='box');
+ assert.ok(freshBoxes.length===2&&freshBoxes.every(item=>item.right===freshRight),
+  'an order created inside the newest candle still extends five bars from its own close');
 });
 
 test('webhook events enforce the same WAIT/LIVE/TP/SL rules and merge only newer state',()=>{
