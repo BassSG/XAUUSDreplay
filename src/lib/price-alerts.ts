@@ -22,6 +22,8 @@ export type AlertCommand =
   | {op: 'pause' | 'resume' | 'delete'; id: string};
 
 export const alertLimit = 30;
+// Shared by the browser form and the Worker so both accept the same connection codes.
+export const alertTokenPattern = /^[A-Za-z0-9_-]{6,64}$/;
 const validPrice = (price: unknown): price is number =>
   typeof price === 'number' && Number.isFinite(price) && price >= .01 && price <= 1_000_000;
 const validDirection = (direction: unknown): direction is AlertDirection =>

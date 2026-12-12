@@ -18,7 +18,7 @@ node server/price-alerts/credentials.mjs $alertCredentials
 npm exec --yes --package=wrangler -- wrangler deploy --config server/price-alerts/wrangler.toml --secrets-file $alertCredentials
 ~~~
 
-Use the deployed HTTPS URL and the generated ALERT_ACCESS_TOKEN from the secure file in **แจ้งเตือนราคา → อุปกรณ์ → เชื่อมต่อ**. Enter the same details on each device, enable push on each and use **ทดสอบ Push**. Share the token privately. It grants access to all alerts and device registrations for this workspace. It belongs outside GitHub, URLs and screenshots.
+Use the deployed HTTPS URL and the generated ALERT_ACCESS_TOKEN from the secure file in **แจ้งเตือนราคา → อุปกรณ์ → เชื่อมต่อ**. Enter the same details on each device, enable push on each and use **ทดสอบ Push**. Share the token privately. It grants access to all alerts and device registrations for this workspace. It belongs outside GitHub, URLs and screenshots. The code may be 6 to 64 letters, digits, `_` or `-`, so a short device code can replace the generated token; ten wrong codes from one address pause that address for 15 minutes.
 
 For a protected or stable remote Eightcap Bridge, set ALERT_QUOTE_URL and ALERT_QUOTE_KEY as Worker secrets. Use the complete quote URL. Without overrides the worker uses the same public bridge and fallback as the live chart. If the bridge itself runs on the desktop, deploy it to an always-on system as well before relying on alerts with that computer shut down.
 

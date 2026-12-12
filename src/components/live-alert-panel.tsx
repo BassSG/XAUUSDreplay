@@ -159,7 +159,8 @@ export default function LiveAlertPanel({alerts, bid, drawing}: {alerts: ReturnTy
           <p className="chart-hint">ใช้บริการ EBW Alerts ที่ออนไลน์เพื่อเฝ้าราคาและส่ง Push หลังปิดหน้าเว็บ</p>
           <label className="chart-field">ลิงก์บริการ EBW Alerts<input required type="url" placeholder="https://…"
             value={server} onChange={event => setServer(event.target.value)} autoComplete="off"/></label>
-          <label className="chart-field">รหัสเชื่อมอุปกรณ์<input required type="password" value={token}
+          <label className="chart-field">รหัสเชื่อมอุปกรณ์<input required type="password" minLength={6} maxLength={64}
+            placeholder="อย่างน้อย 6 ตัวอักษร" value={token}
             onChange={event => setToken(event.target.value)} autoComplete="off"/></label>
           <button type="submit" disabled={pending}><Link2 size={16}/>เชื่อมต่อ</button>
         </form>

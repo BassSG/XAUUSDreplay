@@ -18,14 +18,21 @@ test('the service watches fresh quotes without a page and sends one encrypted pu
   const receiver = createECDH('prime256v1');
   vapid.generateKeys();
   receiver.generateKeys();
-  const token = randomBytes(32).toString('base64url');
+  const token = '246810';
   const env = {
     ALERT_ACCESS_TOKEN: token, ALERT_WEB_ORIGIN:'https://basssg.github.io',
     ALERT_QUOTE_URL:'https://quotes.invalid/api/quote', VAPID_SUBJECT:'https://basssg.github.io/XAUUSDreplay/',
     VAPID_PUBLIC_KEY:vapid.getPublicKey('base64url'), VAPID_PRIVATE_KEY:vapid.getPrivateKey('base64url'),
   };
   const hub = new AlertHub({storage}, env);
-  env.ALERT_HUB = {idFromName: name => name, get: () => hub};
+  const guardValues = new Map();
+  const guardStore = {
+    get: async key => structuredClone(guardValues.get(key)),
+    put: async (key, value) => { guardValues.set(key, structuredClone(value)); },
+    delete: async key => { guardValues.delete(key); },
+  };
+  const guard = new AlertHub({storage: guardStore}, env);
+  env.ALERT_HUB = {idFromName: name => name, get: name => name === 'guard' ? guard : hub};
   const requests = [];
   let bid = 3450;
   let live = true;
@@ -67,4 +74,10 @@ test('the service watches fresh quotes without a page and sends one encrypted pu
   assert.equal(workspace.events[0].bid, 3460);
   assert.equal(workspace.events.length,1);
   assert.equal(alarmAt,null);
+  for (let attempt = 0; attempt < 10; attempt++) {
+    assert.equal((await send('/state', null, 'Bearer 000000')).status, 401);
+  }
+  assert.equal((await send('/state', null, 'Bearer 000000')).status, 429);
+  assert.equal((await send('/state')).status, 429);
+  assert.equal((await send('/state', null, 'Bearer 246810')).status, 429);
 });

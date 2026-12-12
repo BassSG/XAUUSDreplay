@@ -1,5 +1,5 @@
 import {buildPushPayload} from '@block65/webcrypto-web-push';
-import {blankAlerts, changeAlerts, checkAlerts, isFreshAlertQuote} from '../../src/lib/price-alerts.ts';
+import {blankAlerts, changeAlerts, checkAlerts, isFreshAlertQuote, alertTokenPattern} from '../../src/lib/price-alerts.ts';
 import {readQuote} from '../../src/lib/live-market.ts';
 
 const STATE_KEY = 'workspace';
@@ -7,19 +7,26 @@ const SCAN_MS = 5000;
 const SLOW_MS = 30000;
 const PUSH_TTL = 180;
 const deviceLimit = 6;
+const authWindowMs = 15 * 60 * 1000;
+const authMaxFailures = 10;
 const primarySource = 'https://anything-mrna-work-voted.trycloudflare.com/api/quote';
 const backupSource = 'https://theft-volatile-relock.ngrok-free.dev/api/quote';
 const savedState = () => ({alerts: blankAlerts(), devices: [], queue: [], monitor: 'waiting', checkedAt: null});
 const response = (body, status = 200) => Response.json(body, {status, headers: {'Cache-Control': 'no-store'}});
-const tokenPattern = /^[A-Za-z0-9_-]{43}$/;
 const devicePattern = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const subscriptionKeys = /^[\w-]+$/;
 
 function sameToken(a, b) {
-  if (!tokenPattern.test(a) || !tokenPattern.test(b)) return false;
+  if (a.length !== b.length || !alertTokenPattern.test(a) || !alertTokenPattern.test(b)) return false;
   let mismatch = 0;
   for (let i = 0; i < a.length; i++) mismatch |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return mismatch === 0;
+}
+
+async function clientKey(request) {
+  const ip = request.headers.get('CF-Connecting-IP') ?? 'unknown';
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(ip));
+  return 'auth:' + [...new Uint8Array(digest)].slice(0, 12).map(byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
 function parseSubscription(value) {
@@ -84,14 +91,29 @@ export default {
       'Access-Control-Allow-Origin': env.ALERT_WEB_ORIGIN, 'Access-Control-Allow-Headers': 'Authorization, Content-Type',
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', Vary: 'Origin',
     };
-    if (request.method === 'OPTIONS') return new Response(null, {status: 204, headers});
-    const token = (request.headers.get('Authorization') ?? '').slice(7);
-    const allowed = request.headers.get('Authorization')?.startsWith('Bearer ') && sameToken(token, env.ALERT_ACCESS_TOKEN || '');
-    if (!allowed) {
-      const result = response({error: 'รหัสเชื่อมอุปกรณ์ไม่ถูกต้อง'}, 401);
+    const withHeaders = result => {
       for (const [key, value] of Object.entries(headers)) result.headers.set(key, value);
       return result;
+    };
+    if (request.method === 'OPTIONS') return new Response(null, {status: 204, headers});
+    const path = new URL(request.url).pathname;
+    if (path === '/__auth') return withHeaders(response({error: 'ไม่พบเส้นทาง'}, 404));
+    const authorization = request.headers.get('Authorization') ?? '';
+    const token = authorization.slice(7);
+    const allowed = authorization.startsWith('Bearer ') && sameToken(token, env.ALERT_ACCESS_TOKEN || '');
+    let check = {locked: false, retryAfter: 0};
+    try {
+      const guard = env.ALERT_HUB.get(env.ALERT_HUB.idFromName('guard'));
+      check = await guard.fetch(new Request('https://guard/__auth', {
+        method: 'POST', body: JSON.stringify({key: await clientKey(request), action: allowed ? 'pass' : 'fail'}),
+      })).then(result => result.json());
+    } catch { /* Never lock the workspace out because the guard is unavailable. */ }
+    if (check.locked) {
+      const limited = withHeaders(response({error: 'ลองรหัสผิดหลายครั้ง พัก 15 นาทีแล้วลองใหม่'}, 429));
+      limited.headers.set('Retry-After', String(check.retryAfter || 900));
+      return limited;
     }
+    if (!allowed) return withHeaders(response({error: 'รหัสเชื่อมอุปกรณ์ไม่ถูกต้อง'}, 401));
     const result = await env.ALERT_HUB.get(env.ALERT_HUB.idFromName('xauusd')).fetch(request);
     const output = new Response(result.body, result);
     for (const [key, value] of Object.entries(headers)) output.headers.set(key, value);
@@ -117,6 +139,26 @@ export class AlertHub {
   async fetch(request) {
     const path = new URL(request.url).pathname;
     try {
+      if (path === '/__auth' && request.method === 'POST') {
+        const {key, action} = await request.json();
+        if (typeof key !== 'string' || !key.startsWith('auth:') || !['pass', 'fail'].includes(action)) {
+          return response({error: 'ข้อมูลไม่ถูกต้อง'}, 400);
+        }
+        const now = Date.now();
+        const record = await this.store.get(key);
+        const active = record && typeof record.count === 'number' && now - record.start < authWindowMs ? record : null;
+        if (active && active.count > authMaxFailures) {
+          return response({locked: true, retryAfter: Math.ceil((authWindowMs - (now - active.start)) / 1000)});
+        }
+        if (action === 'fail') {
+          const next = active ? {...active, count: active.count + 1} : {start: now, count: 1};
+          await this.store.put(key, next);
+          const locked = next.count > authMaxFailures;
+          return response({locked, retryAfter: locked ? Math.ceil((authWindowMs - (now - next.start)) / 1000) : 0});
+        }
+        if (active) await this.store.delete(key);
+        return response({locked: false, retryAfter: 0});
+      }
       if (path === '/state' && request.method === 'GET') return response(this.publicState(await this.read()));
       if (request.method !== 'POST' || !['/rules', '/devices', '/devices/remove', '/devices/test'].includes(path)) {
         return response({error: 'ไม่พบเส้นทาง'}, 404);

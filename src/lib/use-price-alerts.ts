@@ -1,5 +1,5 @@
 import {useEffect, useRef, useState} from 'react';
-import {blankAlerts, changeAlerts, checkAlerts, isFreshAlertQuote, type AlertCommand, type AlertEvent, type AlertState} from './price-alerts';
+import {alertTokenPattern, blankAlerts, changeAlerts, checkAlerts, isFreshAlertQuote, type AlertCommand, type AlertEvent, type AlertState} from './price-alerts';
 import type {Quote} from './live-market';
 import {showLocalAlert, subscribeToAlerts} from './alert-push';
 
@@ -136,7 +136,7 @@ export function usePriceAlerts(quote: Quote | null | undefined, enabled = true) 
     const target = new URL(url.trim());
     if ((target.protocol !== 'https:' && !(target.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(target.hostname))) ||
         target.username || target.password || target.search || target.hash ||
-        !/^[A-Za-z0-9_-]{43}$/.test(token.trim())) throw Error('ตรวจสอบลิงก์บริการ HTTPS และรหัสเชื่อมอุปกรณ์');
+        !alertTokenPattern.test(token.trim())) throw Error('ตรวจสอบลิงก์บริการ HTTPS และรหัสเชื่อมอุปกรณ์');
     const value = {url: target.href.replace(/\/+$/, ''), token: token.trim()};
     const state = await alertRequest<CloudAlertState>(value, '/state');
     if (!state.pushKey || !Array.isArray(state.rules) || !Array.isArray(state.devices)) throw Error('ลิงก์นี้ไม่ใช่บริการ EBW Alerts');

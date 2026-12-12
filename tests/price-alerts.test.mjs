@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {blankAlerts, changeAlerts, checkAlerts} from '../src/lib/price-alerts.ts';
+import {alertTokenPattern, blankAlerts, changeAlerts, checkAlerts} from '../src/lib/price-alerts.ts';
 
 test('Eightcap Bid reaching a price fires a one-time alert only after a live crossing', () => {
   let state = checkAlerts(blankAlerts(), 2350, 100).state;
@@ -45,4 +45,12 @@ test('a zone alert detects an entry through either price boundary only during it
   const entered = checkAlerts(before.state,2355,102);
   assert.equal(entered.fired.length,1);
   assert.equal(checkAlerts(entered.state,2356,103).fired.length,0);
+});
+
+test('a short device code is accepted while unsafe or tiny codes are rejected', () => {
+  assert.equal(alertTokenPattern.test('271063'), true);
+  assert.equal(alertTokenPattern.test('1234567890123456789012345678901234567890123'), true);
+  assert.equal(alertTokenPattern.test('12345'), false);
+  assert.equal(alertTokenPattern.test('123 456'), false);
+  assert.equal(alertTokenPattern.test(''), false);
 });
