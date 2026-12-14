@@ -157,6 +157,10 @@ test('calendar values require explicit publication and revision timestamps', () 
   const summary = summarizeCalendar(events, asOf);
   assert.equal(summary.released.length, 2);
   assert.equal(summary.lines.some(line => line.includes('55.40') || line.includes('55.4')), true);
+  assert.match(summary.lines[0], /กำหนด/);
+  assert.match(summary.lines[0], /รู้กำหนด/);
+  assert.match(summary.lines[0], /เผยแพร่/);
+  assert.match(summary.lines[0], /รู้ค่า/);
   const revisedAfterCut = selectCalendarEvents({events: [{title: 'CPI', country: 'US', date: '2026-12-01T13:30:00Z',
     actual: 2.7, actualVintage: 'original', actualPublishedAt: '2026-12-01T13:30:00Z',
     revisedActual: 2.6, actualRevisionAt: '2026-12-03T13:30:00Z', previous: 2.8, previousKnownAt: '2026-12-01T13:30:00Z',

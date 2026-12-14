@@ -299,22 +299,26 @@ export function summarizeCalendar(events: readonly CalendarEvent[], asOf: number
   const pending = pool.filter(event => event.date > asOf)
     .sort((a, b) => (b.importance ?? 0) - (a.importance ?? 0) || a.date - b.date);
   const audit = (event: CalendarEvent) => (event.source ? ' · ' + event.source : '') +
-    ' · กำหนด ' + clockText.format((event.scheduledAt ?? event.date) * 1000);
+    ' · กำหนด ' + clockText.format((event.scheduledAt ?? event.date) * 1000) +
+    (event.scheduleKnownAt !== undefined ? ' · รู้กำหนด ' + clockText.format(event.scheduleKnownAt * 1000) : '');
+  const publishedAt = (event: CalendarEvent) => event.actualRevisionAt ?? event.actualPublishedAt;
   const lines = [...released.slice(0, 4).map(event =>
     event.title + ' ' + calendarNumber(event, actualValue(event)) +
+    (publishedAt(event) !== undefined ? ' · เผยแพร่ ' + clockText.format(publishedAt(event)! * 1000) : '') +
     (event.revisedActual !== undefined && event.actualRevisionAt !== undefined && event.actualRevisionAt <= asOf ? ' (actual แก้ไข)' : '') +
     (event.forecast !== undefined && event.forecastKnownAt !== undefined && event.forecastKnownAt <= asOf
-      ? ' (คาด ' + calendarNumber(event, event.forecast) + ')' : '') +
+      ? ' (คาด ' + calendarNumber(event, event.forecast) + ' · รู้ค่า ' + clockText.format(event.forecastKnownAt * 1000) + ')' : '') +
     (event.revisedPrevious !== undefined && event.revisionAt !== undefined && event.revisionAt <= asOf
-      ? ' (ก่อนแก้ ' + calendarNumber(event, event.revisedPrevious) + ')' :
+      ? ' (ก่อนแก้ ' + calendarNumber(event, event.revisedPrevious) + ' · แก้ ' + clockText.format(event.revisionAt * 1000) + ')' :
       event.previous !== undefined && event.previousKnownAt !== undefined && event.previousKnownAt <= asOf
-        ? ' (ก่อน ' + calendarNumber(event, event.previous) + ')' : '') + audit(event)),
+        ? ' (ก่อน ' + calendarNumber(event, event.previous) + ' · รู้ค่า ' + clockText.format(event.previousKnownAt * 1000) + ')' : '') + audit(event)),
   ...pending.slice(0, 3).map(event =>
     (event.forecast !== undefined && event.forecastKnownAt !== undefined && event.forecastKnownAt <= asOf
-      ? 'รอ ' + event.title + ' คาด ' + calendarNumber(event, event.forecast)
+      ? 'รอ ' + event.title + ' คาด ' + calendarNumber(event, event.forecast) +
+        ' · รู้ค่า ' + clockText.format(event.forecastKnownAt * 1000)
       : 'รอ ' + event.title) +
     (event.previous !== undefined && event.previousKnownAt !== undefined && event.previousKnownAt <= asOf
-      ? ' (ก่อน ' + calendarNumber(event, event.previous) + ')' : '') + audit(event))];
+      ? ' (ก่อน ' + calendarNumber(event, event.previous) + ' · รู้ค่า ' + clockText.format(event.previousKnownAt * 1000) + ')' : '') + audit(event))];
   return {released, pending, lines};
 }
 
@@ -429,15 +433,16 @@ export async function collectDeskExternal(chart: ChartAnalysis, options: DeskSou
     const {released, pending, lines} = summarizeCalendar(visible, asOf);
     const hasUntimedValues = visible.some(event => event.actual !== undefined || event.previous !== undefined || event.forecast !== undefined);
     const summary = lines.length ? lines.join(' · ') : visible.length
-      ? visible.length + ' กำหนดการที่มี timestamp รู้กำหนดแล้ว · ยังไม่มี actual/forecast ที่มีเวลาประกาศต้นฉบับ'
-      : 'ไม่มีเหตุการณ์ที่ยืนยันได้ว่ากำหนดการเป็นที่รู้แล้ว ณ asOf';
+      ? visible.length + ' กำหนดการที่มี timestamp รู้กำหนดแล้ว · ยังไม่มี actual/forecast ที่มีเวลาประกาศต้นฉบับ · ไม่ประเมินค่าที่ไม่มีเวลาเผยแพร่'
+      : 'ไม่มีกำหนดการทางการที่ยืนยันเวลาได้ ณ asOf · ไม่ประเมินข่าวนอกปฏิทิน และไม่ได้แปลว่าไม่มีข่าว';
     const links = visible.filter(event => event.sourceUrl)
       .slice(0, 8).map(event => ({label: (event.title + ' · ' + (event.source ?? 'Official source')).slice(0, 60), url: event.sourceUrl!}));
     if (visible.length) evidence.macro = {source: 'Official BLS / BEA calendar schedules', observedAt: asOf,
       summary: summary.slice(0, 600), quality: 'partial', ...(links.length ? {links} : {})};
     statuses.macro = sourceStatus('macro', visible.length ? 'partial' : 'missing',
       visible.length + ' กำหนดการทางการที่ timestamp รองรับ · actual/previous/forecast/revision ต้องมีเวลาประกาศและลิงก์รุ่นข้อมูลรายเหตุการณ์; ' +
-      (hasUntimedValues ? 'ตัดค่าที่ไม่ยืนยันเวลารุ่นข้อมูลออก' : 'แหล่งนี้ไม่มีค่าประกาศ/forecast รุ่นต้นฉบับ'),
+      (hasUntimedValues ? 'ตัดค่าที่ไม่ยืนยันเวลารุ่นข้อมูลออก; ' : 'แหล่งนี้ไม่มีค่าประกาศ/forecast รุ่นต้นฉบับ; ') +
+      'ไม่ประเมินข่าวที่ไม่มีกำหนดการ และการขาดรายการไม่แปลว่าไม่มีข่าว',
       'BLS / BEA official schedule', statusObservedAt);
     const macroStatus = statuses.macro!;
     const conciseDetail = (requestStatus + ' · ' + macroStatus.detail).slice(0, 320);

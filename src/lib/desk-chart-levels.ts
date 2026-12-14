@@ -1,6 +1,7 @@
-import {analysisPeriodWindow, closedCandleWindow, type ChartAnalysis, type DeskPlan} from './chart-analysis.ts';
+import {analysisPeriodWindow, closedCandleWindow, maxContextBars, type ChartAnalysis, type DeskPlan} from './chart-analysis.ts';
 import {summarizeDeskSessions} from './chart-analysis-desk.ts';
 import {deriveDeskStructure, type DeskStructureLevel} from './desk-chart-structure.ts';
+import type {CandleCalendar} from './engine.ts';
 
 const D1 = 86400;
 const M15 = 900;
@@ -26,15 +27,85 @@ export type DeskWatchLevel = {
   sourceRef: string;
 };
 
+type DeskPriceBar = {time: number; open: number; high: number; low: number; close: number};
+
+/** Build complete higher-timeframe bars from settled lower-timeframe bars. Gaps or partial buckets are dropped. */
+export function aggregateDeskBars(base: readonly DeskPriceBar[], baseSeconds: number, seconds: number,
+  asOf: number, calendar: CandleCalendar): DeskPriceBar[] {
+  const need = seconds / baseSeconds;
+  const buckets = new Map<number, {open: number; close: number; bars: DeskPriceBar[]; valid: boolean}>();
+  for (const bar of [...base].sort((a, b) => a.time - b.time)) {
+    if (bar.time >= asOf) continue;
+    let window: {open: number; close: number};
+    try { window = analysisPeriodWindow(bar.time, seconds, calendar); } catch { continue; }
+    if (bar.time < window.open || bar.time >= window.close || window.close > asOf) continue;
+    if ((bar.time - window.open) % baseSeconds !== 0) continue;
+    const bucket = buckets.get(window.open) ?? {open: window.open, close: window.close, bars: [], valid: true};
+    if (bar.time !== window.open + bucket.bars.length * baseSeconds) bucket.valid = false;
+    else bucket.bars.push(bar);
+    buckets.set(window.open, bucket);
+  }
+  return [...buckets.values()]
+    .filter(bucket => bucket.valid && bucket.bars.length === need &&
+      bucket.bars.at(-1)!.time + baseSeconds === bucket.close)
+    .sort((a, b) => a.open - b.open)
+    .map(bucket => ({time: bucket.open, open: bucket.bars[0].open,
+      high: Math.max(...bucket.bars.map(bar => bar.high)),
+      low: Math.min(...bucket.bars.map(bar => bar.low)),
+      close: bucket.bars.at(-1)!.close}));
+}
+
+/** Keep the raw frame authoritative; add reconstructed bars only before its oldest bar. */
+export function mergeOlderDeskBars<T extends DeskPriceBar>(raw: readonly T[], derived: readonly T[]): T[] {
+  if (!raw.length) return [...derived];
+  const first = raw[0].time;
+  const seen = new Set(raw.map(bar => bar.time));
+  return [...derived.filter(bar => bar.time < first && !seen.has(bar.time)), ...raw]
+    .sort((a, b) => a.time - b.time);
+}
+
 /** Pick one OHLC level per side of the latest settled structural close, before considering any plan. */
 export function chartDeskWatchLevels(chart: ChartAnalysis, asOf = chart.asOf): DeskWatchLevel[] {
   const through = Math.min(chart.asOf, asOf);
+  const calendar = chart.calendar ?? 'eightcap';
+  let m15Context: readonly DeskPriceBar[] | undefined;
+  let h1Context: readonly DeskPriceBar[] | undefined;
+  let extendedContext = false;
+  if (chart.timeframeSeconds !== M15) {
+    const rawM15 = frame(chart, M15) ?? [];
+    const rawH1 = frame(chart, H1) ?? [];
+    if (chart.timeframeSeconds === 300 && chart.structureBars?.length && rawM15.length) {
+      // M5 charts carry only the latest 16 M15 context bars, which roll forward
+      // as the clock moves. Rebuild older closed M15 (and H1) bars from settled
+      // M5 structure so historical levels stay tied to the same evidence.
+      const derivedM15 = aggregateDeskBars(chart.structureBars, 300, M15, chart.asOf, calendar)
+        .map(bar => ({...bar, closedAt: analysisPeriodWindow(bar.time, M15, calendar).close}));
+      const rawM15Closed = rawM15.map(bar => ({...bar,
+        closedAt: analysisPeriodWindow(bar.time, M15, calendar).close}));
+      const canonicalM15 = mergeOlderDeskBars(rawM15Closed, derivedM15);
+      const derivedH1 = aggregateDeskBars(canonicalM15, M15, H1, chart.asOf, calendar)
+        .map(bar => ({...bar, closedAt: analysisPeriodWindow(bar.time, H1, calendar).close}));
+      const rawH1Closed = rawH1.map(bar => ({...bar,
+        closedAt: analysisPeriodWindow(bar.time, H1, calendar).close}));
+      m15Context = canonicalM15;
+      h1Context = mergeOlderDeskBars(rawH1Closed, derivedH1);
+      extendedContext = true;
+    }
+  }
   const frames = ([M15, H1] as const).map(timeframeSeconds => {
     const structure = chart.timeframeSeconds === timeframeSeconds ? chart.structureBars : undefined;
-    const candles = structure ?? frame(chart, timeframeSeconds) ?? [];
+    const contextBars = timeframeSeconds === M15 ? m15Context : h1Context;
+    const candles = structure ?? contextBars ?? frame(chart, timeframeSeconds) ?? [];
     const cutoff = {timeframeSeconds, asOf: through, calendar: chart.calendar};
-    const closed = candles.map((bar, index) => ({bar, index}))
+    let closed = candles.map((bar, index) => ({bar, index}))
       .filter(({bar}) => closedCandleWindow(cutoff, bar));
+    if (extendedContext) {
+      // Match the window that existed when a setup closed: 16 context bars
+      // including the signal candle minus that signal candle, or 16 H1 bars.
+      // A partial window is not enough evidence for a confirmed watch level.
+      const keep = timeframeSeconds === M15 ? maxContextBars - 1 : maxContextBars;
+      closed = closed.length >= keep ? closed.slice(-keep).map(({bar}, index) => ({bar, index})) : [];
+    }
     return {timeframeSeconds, closed, prefix: structure ? 'sb' : 'b'};
   });
   const reference = frames[0].closed.at(-1)?.bar.close ?? frames[1].closed.at(-1)?.bar.close;

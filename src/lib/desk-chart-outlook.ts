@@ -1,8 +1,24 @@
 import {analysisPeriodWindow, closedCandleWindow, type ChartAnalysis, type ChartAnalysisResult} from './chart-analysis.ts';
+import {utcToBrokerTime} from './engine.ts';
 import {chartDeskWatchLevels} from './desk-chart-levels.ts';
 
 type Bias = ChartAnalysisResult['bias'];
 type Reading = {bias: Bias; reason: string; conflict?: true};
+
+// A Friday daily bar is the latest closed session on Saturday, Sunday and
+// Monday until a new daily bar closes. The weekend gap is not missing D1 data.
+function dailyFreshThroughWeekend(chart: ChartAnalysis, close: number) {
+  const day = 86400;
+  const calendar = chart.calendar ?? 'eightcap';
+  const broker = (value: number) => calendar === 'eightcap' ? utcToBrokerTime(value) : value;
+  const closedDay = Math.floor(broker(close - day) / day);
+  const currentDay = Math.floor(broker(chart.asOf) / day);
+  for (let index = closedDay + 1; index < currentDay; index++) {
+    const weekday = new Date(index * day * 1000).getUTCDay();
+    if (weekday !== 0 && weekday !== 6) return false;
+  }
+  return true;
+}
 
 function closedFrame(chart: ChartAnalysis, timeframeSeconds: number) {
   const bars = chart.timeframeSeconds === timeframeSeconds ? chart.bars
@@ -11,7 +27,9 @@ function closedFrame(chart: ChartAnalysis, timeframeSeconds: number) {
   const closed = bars.filter(bar => closedCandleWindow(cutoff, bar)).slice(-4);
   const closeTime = (time: number) => analysisPeriodWindow(time, timeframeSeconds, chart.calendar ?? 'eightcap').close;
   const latest = closed.at(-1);
-  const fresh = latest !== undefined && chart.asOf - closeTime(latest.time) < timeframeSeconds;
+  const latestClose = latest === undefined ? undefined : closeTime(latest.time);
+  const fresh = latestClose !== undefined && (chart.asOf - latestClose < timeframeSeconds ||
+    (timeframeSeconds === 86400 && dailyFreshThroughWeekend(chart, latestClose)));
   const recent = closed.length === 4 && chart.asOf - closeTime(closed[0].time) < 6 * timeframeSeconds;
   return {closed, latest, fresh, recent};
 }

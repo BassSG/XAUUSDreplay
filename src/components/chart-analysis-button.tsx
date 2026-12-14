@@ -17,12 +17,12 @@ import {
   type ChartAnalysisContextSource,
   type ChartAnalysisResult,
 } from '../lib/chart-analysis';
-import {isTradingDesk} from '../lib/chart-analysis-desk';
+import {deskEvidenceAt, isTradingDesk, type DeskEvidence} from '../lib/chart-analysis-desk';
 import {chartEvidence, type DeskChartEvidence} from '../lib/desk-chart-evidence';
-import {writeDeskAudit} from '../lib/desk-sources';
+import {collectDeskEvidence, collectDeskExternal, writeDeskAudit, type DeskCollection} from '../lib/desk-sources';
 import {registerAnalysisForecast, type DeskRecord} from '../lib/desk-register';
 import {chartDeskOutlook} from '../lib/desk-chart-outlook';
-import {deskEntryPlan} from '../lib/desk-entry-plan';
+import {deskEntryPlan, type DeskEntryResult} from '../lib/desk-entry-plan';
 import {ChartAnalysisRegister} from './chart-analysis-register';
 import {DeskAnalysisReport} from './chart-analysis-desk-panel';
 import './chart-analysis.css';
@@ -81,6 +81,7 @@ export default function ChartAnalysisButton({capture, loadContext, desk, deskQuo
   const dialog = useRef<HTMLDialogElement>(null);
   const running = useRef(false);
   const activeRequest = useRef<AbortController | null>(null);
+  const pinnedPlan = useRef<{chart?: ChartAnalysis; entry?: DeskEntryResult}>({});
   useEffect(() => () => activeRequest.current?.abort(), []);
   const [snapshot, setSnapshot] = useState<ChartAnalysis>();
   const [loading, setLoading] = useState(false);
@@ -90,6 +91,7 @@ export default function ChartAnalysisButton({capture, loadContext, desk, deskQuo
   const [visible, setVisible] = useState(false);
   const [clockTick, setClockTick] = useState(0);
   const [error, setError] = useState('');
+  const [collection, setCollection] = useState<DeskCollection>();
   const [readiness, setReadiness] = useState<DeskChartEvidence>();
   const [register, setRegister] = useState<DeskRecord>();
   const [registerError, setRegisterError] = useState('');
@@ -104,8 +106,16 @@ export default function ChartAnalysisButton({capture, loadContext, desk, deskQuo
     [desk, snapshot, answer]);
   const entry = useMemo(() => {
     if (!desk || !snapshot || !contextReady) return;
-    return deskEntryPlan(snapshot, snapshot.mode === 'live'
-      ? {now: marketNow?.() ?? snapshot.asOf, quote: deskQuote} : undefined);
+    // Keep the report on the same snapshot clock and quote. A later live quote
+    // must not be mixed with older closed bars; staleness still advances via now.
+    const quote = snapshot.bidAsk ?? (deskQuote && deskQuote.time <= snapshot.asOf ? deskQuote : undefined);
+    // Carry the frozen setup evidence into a newer capture on the same chart;
+    // a restarted analysis (new component scope) begins without it.
+    const prior = pinnedPlan.current.chart !== snapshot ? pinnedPlan.current.entry : undefined;
+    const result = deskEntryPlan(snapshot, snapshot.mode === 'live'
+      ? {now: marketNow?.() ?? snapshot.asOf, quote} : undefined, prior);
+    pinnedPlan.current = {chart: snapshot, entry: result};
+    return result;
   }, [desk, snapshot, contextReady, marketNow, deskQuote, clockTick]);
 
   useEffect(() => {
@@ -138,7 +148,14 @@ export default function ChartAnalysisButton({capture, loadContext, desk, deskQuo
     setLoading(true);
     setStage('กำลังโหลดกรอบเวลา');
     setError('');
+    setCollection(undefined);
     try {
+      // Supplementary layers are fetched in parallel so the OHLC plan can
+      // render before slow network sources or the AI commentary finish.
+      const externalPromise = desk && isTradingDesk(captured)
+        ? collectDeskExternal(captured, {signal: controller.signal})
+          .catch(() => ({evidence: {} as DeskEvidence, statuses: {}}))
+        : Promise.resolve({evidence: {} as DeskEvidence, statuses: {}});
       let chart = captured;
       const contextPeriods = chartAnalysisContextPeriods(captured);
       if (loadContext && contextPeriods.length) {
@@ -152,9 +169,20 @@ export default function ChartAnalysisButton({capture, loadContext, desk, deskQuo
         chart = withChartAnalysisContext(captured, sources);
       }
       if (controller.signal.aborted) return;
+      let finalChart = chart;
       setSnapshot(chart);
       setContextReady(true);
       setStage('กำลังวิเคราะห์');
+      const collectionPromise = desk && isTradingDesk(chart) ? externalPromise.then(external => {
+        if (controller.signal.aborted) return undefined;
+        const collected = collectDeskEvidence(chart, external);
+        const enriched: ChartAnalysis = {...chart,
+          deskEvidence: deskEvidenceAt(collected.evidence, chart.asOf), deskStatus: collected.statuses};
+        finalChart = enriched;
+        setCollection(collected);
+        setSnapshot(enriched);
+        return collected;
+      }).catch(() => undefined) : Promise.resolve(undefined);
       const response = await fetch(endpoint, {
         method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(chart),
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(CHART_ANALYSIS_TIMEOUTS.clientMs)]), redirect: 'error',
@@ -200,7 +228,13 @@ export default function ChartAnalysisButton({capture, loadContext, desk, deskQuo
         }
         const path = blocked ? [] : resolveAnalysisPath(chart, verified);
         const steps = analysisSteps(verified, marks, chart.pricePrecision ?? 2, path);
-        const plan = desk ? deskEntryPlan(chart) : undefined;
+        // Give the existing supplementary sources a short chance to settle so
+        // Register/export keeps the same source statuses shown in the report.
+        if (desk && isTradingDesk(chart)) await Promise.race([
+          collectionPromise,
+          new Promise<undefined>(resolve => setTimeout(() => resolve(undefined), 2500)),
+        ]);
+        const plan = desk ? deskEntryPlan(finalChart, undefined, pinnedPlan.current.entry) : undefined;
         onPublish({bias: outlook?.bias ?? verified.bias, asOf: chart.asOf, steps,
           marks: desk ? [] : marks, path: desk ? [] : path, watchLevels: plan?.levels ?? outlook?.watchLevels,
           lastBarTime: chart.bars.at(-1)?.time ?? chart.asOf,
@@ -208,8 +242,8 @@ export default function ChartAnalysisButton({capture, loadContext, desk, deskQuo
           executionWait: plan?.next ?? outlook?.when,
           openDetails: showReport});
         try {
-          const evidence = await chartEvidence(chart);
-          const record = await registerAnalysisForecast({chart, result: verified, marks, path, evidence});
+          const evidence = await chartEvidence(finalChart);
+          const record = await registerAnalysisForecast({chart: finalChart, result: verified, marks, path, evidence});
           if (!controller.signal.aborted) {
             setRegister(record);
             setRegisterError('');
@@ -245,6 +279,7 @@ export default function ChartAnalysisButton({capture, loadContext, desk, deskQuo
     setReport(undefined);
     setContextReady(false);
     setError('');
+    setCollection(undefined);
     setRegister(undefined);
     setRegisterError('');
     if (chart) void request(chart);
@@ -300,19 +335,22 @@ export default function ChartAnalysisButton({capture, loadContext, desk, deskQuo
         </div>
       </header>
       {desk && snapshot && outlook && entry && <DeskAnalysisReport chart={snapshot} answer={answer}
-        outlook={outlook} entry={entry}/>}
+        outlook={outlook} entry={entry} collection={collection}/>}
       {desk && !snapshot && !loading && <div className="desk-executive" data-desk-phase="unavailable">
         <div className="desk-executive-head"><h3>พักแผน · ข้อมูลไม่พร้อม</h3><strong className="desk-wait-chip">WAIT</strong></div>
         <p className="desk-next-action">รอกราฟได้รับแท่งปิดจาก Eightcap MT5 แล้วกดวิเคราะห์ใหม่</p>
       </div>}
       {registerError && <p className="negative" data-desk-register-error role="alert">{registerError}</p>}
-      {loading && <p role="status">{entry ? 'กำลังโหลดรายงานเสริม' : stage || 'กำลังวิเคราะห์'}…</p>}
+      {loading && <p role="status">{entry ? 'แผนจากแท่งปิดพร้อมแล้ว · กำลังเติมบทวิเคราะห์ AI' : stage || 'กำลังวิเคราะห์'}…</p>}
       {error && <p className={entry ? 'muted' : 'negative'} role={entry ? 'status' : 'alert'}>
         {entry && 'รายงานเสริม · '}{error}</p>}
       {snapshot && (desk ? <details className="desk-diagnostics chart-analysis-context">
         <summary>รายละเอียดข้อมูลกราฟและโมเดล</summary>
         {answer && <p className="chart-analysis-model">{answer.provider === 'free'
           ? 'DeepSeek V4.1 Flash Free' : 'DeepSeek V4.1 Flash · Go'}</p>}
+        {answer?.blocked && <p className="muted" data-desk-ai-blocked>
+          AI เสนอแผนไม่ผ่านการตรวจเส้น: {answer.blocked} · รายงานหลักใช้แท่ง OHLC
+        </p>}
         {chartContext}
       </details> : chartContext)}
       {answer && snapshot && !desk && (() => {

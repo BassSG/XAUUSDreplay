@@ -6,7 +6,7 @@ import {chartDeskSections, deskSections} from '../src/lib/chart-analysis-desk.ts
 import {chartDeskChecklist, chartDeskDecision, chartDeskFrameRows, chartDeskLevels, chartDeskWatchLevels,
   chartDeskReportPlanMetrics, chartDeskVisibleText} from '../src/lib/desk-chart-levels.ts';
 import {chartDeskOutlook} from '../src/lib/desk-chart-outlook.ts';
-import {deskEntryPlan} from '../src/lib/desk-entry-plan.ts';
+import {deskEntryPlan, deskStatus} from '../src/lib/desk-entry-plan.ts';
 
 const asOf = Date.parse('2026-12-03T10:00:00Z') / 1000;
 const bar = (time, open, high, low, close) => ({time, open, high, low, close});
@@ -287,18 +287,26 @@ test('M15 close across the previously known level still calls for a later M5 con
 });
 
 
-function entrySnapshot({side = 'long', m5Bars, laterM15 = [], mode = 'live', offset = 300} = {}) {
+const verifiedSources = [
+  {key: 'dxy', state: 'verified', detail: 'fixture verified DXY', source: 'fixture'},
+  {key: 'macro', state: 'verified', detail: 'fixture verified news calendar', source: 'fixture'},
+  {key: 'spdr', state: 'verified', detail: 'fixture verified SPDR', source: 'fixture'},
+];
+
+function entrySnapshot({side = 'long', m5Bars, laterM15 = [], mode = 'live', offset = 300,
+  deskStatus = verifiedSources, setupBar, bidAsk, deskSessionRanges} = {}) {
   const flip = (row) => side === 'long' ? row
     : {...row, low: 200 - row.high, high: 200 - row.low, open: 200 - row.open, close: 200 - row.close};
   const base = Array.from({length: 6}, (_, i) => bar(asOf - (7 - i) * 900, 100, 105, 95, 100));
-  const active = [...base, bar(asOf - 900, 100, 108, 99, 107), ...laterM15].map(flip);
+  const active = [...base, setupBar ?? bar(asOf - 900, 100, 108, 99, 107), ...laterM15].map(flip);
   const hour = Array.from({length: 4}, (_, i) => flip(bar(asOf - (5 - i) * 3600, 100, 125, 75, 100)));
   const path = [...m5, ...(m5Bars ?? [bar(asOf, 107, 108, 104, 106)])].map(flip);
   const time = asOf + offset;
   const bid = side === 'long' ? 105.5 : 94.5;
   return {...chart, mode, asOf: time, bars: active, structureBars: active,
     contextFrames: [{timeframeSeconds: 3600, bars: hour}, {timeframeSeconds: 300, bars: path}],
-    bidAsk: {bid, ask: bid + 0.2, time, status: 'live'},
+    bidAsk: bidAsk ?? {bid, ask: bid + 0.2, time, status: 'live'},
+    deskStatus, ...(deskSessionRanges ? {deskSessionRanges} : {}),
     costs: {basis: 'broker', observedAt: time, spread: 0.2, commissionPerLot: 0,
       slippage: 0, contractSize: 100, source: 'Test fixture'},
   };
@@ -344,9 +352,12 @@ test('a gap, return through the edge, used TP1 and expired quote block the confi
   assert.equal(deskEntryPlan(entrySnapshot({
     m5Bars: [bar(asOf, 106, 108, 104, 105)],
   })).phase, 'cancelled');
-  assert.equal(deskEntryPlan(entrySnapshot({
+  const targetInTrigger = deskEntryPlan(entrySnapshot({
     m5Bars: [bar(asOf, 106, 125, 104, 106)],
-  })).phase, 'cancelled');
+  }));
+  assert.equal(targetInTrigger.phase, 'completed');
+  assert.equal(targetInTrigger.outcome, 'ambiguous');
+  assert.equal(deskStatus(targetInTrigger.phase), 'NO-TRADE');
   assert.equal(deskEntryPlan(entrySnapshot({offset: 600,
     m5Bars: [bar(asOf + 300, 107, 108, 104, 106)],
   })).phase, 'unavailable');
@@ -369,4 +380,483 @@ test('BTC retains its general-analysis bias, four model steps and wider-only con
     [response.action, response.trigger, response.onConfirm, response.onFail]);
   assert.deepEqual(chartAnalysisContextPeriods(btc), ['1d', '4h', '1h']);
   assert.ok(chartAnalysisContextPeriods(chart).includes('5m'));
+});
+
+test('desk status maps a confirmed plan to PASS and a finished plan to NO-TRADE', () => {
+  assert.equal(deskStatus('confirmed'), 'PASS');
+  assert.equal(deskStatus('completed'), 'NO-TRADE');
+  assert.equal(deskStatus('cancelled'), 'REJECT');
+  assert.equal(deskStatus('rejected'), 'REJECT');
+  assert.equal(deskStatus('retest'), 'WAIT');
+  assert.equal(deskStatus('unavailable'), 'WAIT');
+});
+
+test('the setup wait names both chart boundaries before the detail report', () => {
+  const watching = deskEntryPlan(chart);
+  assert.equal(watching.phase, 'setup');
+  assert.match(watching.next, /ใต้ 99\.00/);
+  assert.match(watching.next, /เหนือ 108\.00/);
+});
+
+test('a target touched before the M5 retest cancels without a confirmed trigger', () => {
+  const before = deskEntryPlan(entrySnapshot({offset: 600, m5Bars: [
+    bar(asOf, 107, 126, 106, 109),
+    bar(asOf + 300, 107, 108, 104, 106),
+  ]}));
+  assert.equal(before.phase, 'cancelled');
+  assert.equal(before.trigger, undefined);
+  assert.match(before.reason, /ก่อน M5 ยืนยัน/);
+});
+
+test('a target after the M5 retest is a finished plan, not a cancellation', () => {
+  const after = deskEntryPlan(entrySnapshot({offset: 600, m5Bars: [
+    bar(asOf, 107, 108, 104, 106),
+    bar(asOf + 300, 107, 126, 106, 109),
+  ]}));
+  assert.equal(after.phase, 'completed');
+  assert.equal(after.outcome, 'target');
+  assert.equal(after.trigger.closedAt, asOf + 300);
+  assert.match(after.reason, /หลัง M5 ยืนยัน/);
+  assert.equal(deskStatus(after.phase), 'NO-TRADE');
+});
+
+test('a stop after the M5 retest is a finished plan with no fill claim', () => {
+  const after = deskEntryPlan(entrySnapshot({offset: 600, m5Bars: [
+    bar(asOf, 107, 108, 104, 106),
+    bar(asOf + 300, 107, 108, 103, 105.5),
+  ]}));
+  assert.equal(after.phase, 'completed');
+  assert.equal(after.outcome, 'stop');
+  assert.match(after.reason, /หลัง M5 ยืนยัน/);
+});
+
+test('Friday D1 closes remain fresh through the weekend while a missing Monday is stale', () => {
+  const monday = Date.parse('2026-12-14T14:35:00Z') / 1000;
+  const d1 = [
+    bar(Date.parse('2026-12-07T22:00:00Z') / 1000, 3600, 3650, 3580, 3640),
+    bar(Date.parse('2026-12-08T22:00:00Z') / 1000, 3640, 3660, 3590, 3650),
+    bar(Date.parse('2026-12-09T22:00:00Z') / 1000, 3650, 3670, 3600, 3660),
+    bar(Date.parse('2026-12-10T22:00:00Z') / 1000, 3660, 3680, 3610, 3670),
+  ];
+  const h4 = Array.from({length: 4}, (_, i) => bar(monday - (4 - i) * 14400, 3670, 3685, 3650, 3675));
+  const m15 = Array.from({length: 4}, (_, i) => bar(monday - (4 - i) * 900, 3670, 3680, 3660, 3675));
+  const snap = {...chart, asOf: monday, calendar: 'eightcap', bars: m15, structureBars: m15,
+    contextFrames: [{timeframeSeconds: 86400, bars: d1}, {timeframeSeconds: 14400, bars: h4}]};
+  const outlook = chartDeskOutlook(snap, {});
+  assert.match(outlook.strategic.reason, /D1/);
+  assert.doesNotMatch(outlook.strategic.reason, /D1 ขาด/);
+  const stale = chartDeskOutlook({...snap, asOf: monday + 86400}, {});
+  assert.match(stale.strategic.reason, /ขาดแท่งปิด/);
+});
+
+test('stale closed bars say the report is stale instead of saying no bar exists', () => {
+  const snapshot = entrySnapshot();
+  const now = snapshot.asOf + 600;
+  const stale = deskEntryPlan(snapshot, {now, quote: {...snapshot.bidAsk, time: now}});
+  assert.equal(stale.phase, 'unavailable');
+  assert.match(stale.reason, /M5/);
+  assert.doesNotMatch(stale.reason, /ยังไม่มี/);
+});
+
+test('a target touched on the M15 setup candle cancels both sides and clears trigger', () => {
+  for (const side of ['long', 'short']) {
+    const hit = deskEntryPlan(entrySnapshot({side, setupBar: bar(asOf - 900, 100, 126, 99, 107)}));
+    assert.equal(hit.phase, 'cancelled');
+    assert.equal(hit.trigger, undefined);
+    assert.match(hit.reason, /ตอน M15 ยืนยัน/);
+  }
+});
+
+test('after M5 confirmation the earliest closed bar decides between stop and target on both sides', () => {
+  for (const side of ['long', 'short']) {
+    const laterM15 = [bar(asOf, 107, 128, 106, 108)];
+    const stopFirst = deskEntryPlan(entrySnapshot({side, offset: 900, laterM15, m5Bars: [
+      bar(asOf, 107, 108, 104, 106),
+      bar(asOf + 300, 107, 108, 103, 106),
+      bar(asOf + 600, 107, 126, 106, 109),
+    ]}));
+    assert.equal(stopFirst.phase, 'completed');
+    assert.equal(stopFirst.outcome, 'stop');
+    assert.equal(stopFirst.outcomeAt, asOf + 600);
+    assert.match(stopFirst.reason, /SL/);
+    const targetFirst = deskEntryPlan(entrySnapshot({side, offset: 900, laterM15, m5Bars: [
+      bar(asOf, 107, 108, 104, 106),
+      bar(asOf + 300, 107, 126, 106, 109),
+      bar(asOf + 600, 107, 108, 103, 106),
+    ]}));
+    assert.equal(targetFirst.phase, 'completed');
+    assert.equal(targetFirst.outcome, 'target');
+    assert.equal(targetFirst.outcomeAt, asOf + 600);
+    assert.match(targetFirst.reason, /ไม่มีหลักฐาน fill/);
+    const sameBar = deskEntryPlan(entrySnapshot({side, offset: 600, m5Bars: [
+      bar(asOf, 107, 108, 104, 106),
+      bar(asOf + 300, 107, 126, 103, 106),
+    ]}));
+    assert.equal(sameBar.phase, 'completed');
+    assert.equal(sameBar.outcome, 'ambiguous');
+    assert.equal(sameBar.outcomeAt, asOf + 600);
+    assert.match(sameBar.reason, /ลำดับราคาไม่ชัด/);
+  }
+});
+
+test('pre-trigger validity and post-trigger structure invalidation keep event order on both sides', () => {
+  for (const side of ['long', 'short']) {
+    const earlyM5Target = deskEntryPlan(entrySnapshot({side, offset: 600, m5Bars: [
+      bar(asOf, 107, 126, 106, 109),
+      bar(asOf + 300, 107, 108, 104, 106),
+    ]}));
+    assert.equal(earlyM5Target.phase, 'cancelled');
+    assert.equal(earlyM5Target.trigger, undefined);
+    const m5BreakAfterTrigger = deskEntryPlan(entrySnapshot({side, offset: 600, m5Bars: [
+      bar(asOf, 107, 108, 104, 106),
+      bar(asOf + 300, 107, 108, 104.5, 104.8),
+    ]}));
+    assert.equal(m5BreakAfterTrigger.phase, 'completed');
+    assert.equal(m5BreakAfterTrigger.outcome, 'invalidated');
+    assert.equal(m5BreakAfterTrigger.outcomeAt, asOf + 600);
+    assert.ok(m5BreakAfterTrigger.trigger);
+    assert.match(m5BreakAfterTrigger.reason, /เสียโครงสร้าง/);
+    const m15BreakAfterTrigger = deskEntryPlan(entrySnapshot({side, offset: 900,
+      laterM15: [bar(asOf, 107, 108, 104, 104)], m5Bars: [
+        bar(asOf, 107, 108, 104, 106),
+        bar(asOf + 300, 107, 108, 106, 107),
+        bar(asOf + 600, 107, 108, 106, 107),
+      ]}));
+    assert.equal(m15BreakAfterTrigger.phase, 'completed');
+    assert.equal(m15BreakAfterTrigger.outcome, 'invalidated');
+    assert.equal(m15BreakAfterTrigger.outcomeAt, asOf + 900);
+    assert.ok(m15BreakAfterTrigger.trigger);
+    const targetBeforeM15Break = deskEntryPlan(entrySnapshot({side, offset: 900,
+      laterM15: [bar(asOf, 107, 128, 106, 104)], m5Bars: [
+        bar(asOf, 107, 108, 104, 106),
+        bar(asOf + 300, 107, 126, 106, 109),
+        bar(asOf + 600, 107, 108, 106, 107),
+      ]}));
+    assert.equal(targetBeforeM15Break.phase, 'completed');
+    assert.equal(targetBeforeM15Break.outcome, 'target');
+    assert.equal(targetBeforeM15Break.outcomeAt, asOf + 600);
+  }
+});
+
+test('a quote before the M5 close cannot become a post-trigger outcome', () => {
+  for (const side of ['long', 'short']) {
+    const bid = side === 'long' ? 126 : 74;
+    const beforeClose = deskEntryPlan(entrySnapshot({side, offset: 300, bidAsk: {
+      bid, ask: bid + 0.2, time: asOf + 275, status: 'live', source: 'fixture quote',
+    }}));
+    assert.notEqual(beforeClose.phase, 'completed');
+    assert.equal(beforeClose.outcome, undefined);
+    assert.equal(beforeClose.phase, 'price');
+    assert.equal(beforeClose.trigger.closedAt, asOf + 300);
+    const insideBeforeClose = deskEntryPlan(entrySnapshot({side, offset: 300, bidAsk: {
+      bid: side === 'long' ? 105.5 : 94.5, ask: side === 'long' ? 105.7 : 94.7,
+      time: asOf + 275, status: 'live', source: 'fixture quote',
+    }}));
+    assert.equal(insideBeforeClose.phase, 'price');
+    assert.match(insideBeforeClose.reason, /ก่อนแท่ง M5 ปิดยืนยัน/);
+    assert.equal(insideBeforeClose.outcome, undefined);
+    const afterClose = deskEntryPlan(entrySnapshot({side, offset: 400, bidAsk: {
+      bid, ask: bid + 0.2, time: asOf + 325, status: 'live', source: 'fixture quote',
+    }}));
+    assert.equal(afterClose.phase, 'completed');
+    assert.equal(afterClose.outcome, 'target');
+    assert.equal(afterClose.outcomeAt, asOf + 325);
+    assert.match(afterClose.reason, /ยังไม่มีแท่งปิดยืนยัน/);
+    assert.match(afterClose.reason, /ไม่มีหลักฐาน fill/);
+  }
+});
+
+test('unverified DXY or news keeps a passing price plan in WAIT context', () => {
+  const pending = deskEntryPlan(entrySnapshot({deskStatus: []}));
+  assert.equal(pending.phase, 'context');
+  assert.equal(deskStatus(pending.phase), 'WAIT');
+  assert.match(pending.reason, /DXY/);
+  assert.match(pending.reason, /ข่าว\/ปฏิทิน/);
+  const dxyMissing = deskEntryPlan(entrySnapshot({deskStatus: [
+    {key: 'dxy', state: 'missing', detail: 'no DXY feed'},
+    {key: 'macro', state: 'verified', detail: 'fixture verified news calendar'},
+  ]}));
+  assert.equal(dxyMissing.phase, 'context');
+  assert.match(dxyMissing.reason, /DXY/);
+  assert.doesNotMatch(dxyMissing.reason, /ข่าว\/ปฏิทิน/);
+  const newsPartial = deskEntryPlan(entrySnapshot({deskStatus: [
+    {key: 'dxy', state: 'verified', detail: 'fixture verified DXY'},
+    {key: 'macro', state: 'partial', detail: 'schedule only'},
+  ]}));
+  assert.equal(newsPartial.phase, 'context');
+  assert.match(newsPartial.reason, /ข่าว\/ปฏิทิน/);
+  const spdrPending = deskEntryPlan(entrySnapshot({deskStatus: [
+    {key: 'dxy', state: 'verified', detail: 'fixture verified DXY'},
+    {key: 'macro', state: 'verified', detail: 'fixture verified news calendar'},
+  ]}));
+  assert.equal(spdrPending.phase, 'confirmed');
+  assert.equal(spdrPending.context.spdr.state, 'pending');
+  assert.equal(spdrPending.context.yields.state, 'missing');
+  assert.match(spdrPending.context.yields.detail, /ไม่ประเมิน/);
+});
+
+test('the report links prior session barriers, M15 range and structural TP1 evidence', () => {
+  const sessions = [{session: 'asia', count: 24, firstTime: asOf - 12 * 900, lastTime: asOf - 4 * 900,
+    open: 100, close: 102, high: 110, low: 80, highTime: asOf - 8 * 900, lowTime: asOf - 10 * 900}];
+  const planned = deskEntryPlan(entrySnapshot({deskSessionRanges: sessions}));
+  assert.equal(planned.phase, 'confirmed');
+  assert.equal(planned.plan.target, 110);
+  assert.match(planned.plan.targetSource, /Asia session high/);
+  assert.equal(planned.plan.rewardDistance, 4);
+  assert.equal(planned.plan.riskDistance, 2);
+  assert.ok(planned.plan.m15RangeAvg > 0);
+  assert.ok(planned.volatility.m15RangeAvg > 0);
+});
+
+test('an early M5 TP1 touch cancels the setup at that bar on both sides and does not change when a later bar arrives', () => {
+  for (const side of ['long', 'short']) {
+    const tp = side === 'long' ? '125.00' : '75.00';
+    const atFirst = deskEntryPlan(entrySnapshot({side, offset: 300, m5Bars: [
+      bar(asOf, 107, 126, 106, 109),
+    ]}));
+    const afterLater = deskEntryPlan(entrySnapshot({side, offset: 600, m5Bars: [
+      bar(asOf, 107, 126, 106, 109),
+      bar(asOf + 300, 107, 108, 104, 106),
+    ]}));
+    for (const result of [atFirst, afterLater]) {
+      assert.equal(result.phase, 'cancelled');
+      assert.equal(result.outcome, undefined);
+      assert.equal(result.trigger, undefined);
+      assert.equal(result.plan, undefined);
+      assert.equal(result.setup.level.price, side === 'long' ? 105 : 95);
+      assert.equal(result.outcomeAt, asOf + 300);
+      assert.match(result.reason, new RegExp('TP1 ' + tp.replace('.', '\\.')));
+      assert.match(result.reason, /ก่อน M5 ยืนยัน/);
+      assert.equal(deskStatus(result.phase), 'REJECT');
+    }
+    assert.equal(atFirst.reason, afterLater.reason);
+    assert.equal(atFirst.outcomeAt, afterLater.outcomeAt);
+    assert.deepEqual(atFirst.setup, afterLater.setup);
+  }
+});
+
+test('an earlier pre-trigger TP1 touch is not rewritten by a later close back across the edge', () => {
+  for (const side of ['long', 'short']) {
+    const tp = side === 'long' ? '125.00' : '75.00';
+    const result = deskEntryPlan(entrySnapshot({side, offset: 900, laterM15: [bar(asOf, 107, 110, 100, 104)], m5Bars: [
+      bar(asOf, 107, 126, 106, 109),
+      bar(asOf + 300, 107, 108, 104, 106),
+      bar(asOf + 600, 107, 108, 101, 103),
+    ]}));
+    assert.equal(result.phase, 'cancelled');
+    assert.equal(result.outcome, undefined);
+    assert.equal(result.trigger, undefined);
+    assert.equal(result.plan, undefined);
+    assert.equal(result.outcomeAt, asOf + 300);
+    assert.match(result.reason, new RegExp('TP1 ' + tp.replace('.', '\\.')));
+  }
+});
+
+test('missing pre-confirmation barrier reports WAIT without trigger or RR on both sides', () => {
+  for (const side of ['long', 'short']) {
+    const snapshot = entrySnapshot({side});
+    snapshot.contextFrames = snapshot.contextFrames.filter(frame => frame.timeframeSeconds !== 3600);
+    snapshot.deskSessionRanges = [];
+    const result = deskEntryPlan(snapshot);
+    assert.equal(result.phase, 'structure');
+    assert.equal(deskStatus(result.phase), 'WAIT');
+    assert.match(result.reason, /แนวกั้น TP1/);
+    assert.match(result.reason, /ก่อนยืนยัน/);
+    assert.equal(result.trigger, undefined);
+    assert.equal(result.plan, undefined);
+    assert.equal(result.setup.level.price, side === 'long' ? 105 : 95);
+  }
+});
+
+// Market-data slice from the Live Eightcap fixture (14 Dec 2026, 15:15-21:30 ICT).
+// Tuples are [minutes from 15:15, open, high, low, close]; sessions are the fixture's.
+const liveBase = Date.parse('2026-12-14T08:00:00Z') / 1000;
+const liveM5Raw = [[0,3694.88,3695.42,3688.2,3691.33],[5,3691.4,3691.94,3688.72,3689.95],[10,3689.98,3693.1,3689.36,3691.77],[15,3691.77,3694.91,3689.37,3692.18],[20,3692.52,3693.09,3688.68,3690.88],[25,3690.89,3691.08,3688.12,3689.36],[30,3689.35,3690.45,3688.22,3688.68],[35,3688.76,3694.9,3688.2,3692.66],[40,3692.71,3696.14,3692.71,3693.68],[45,3693.73,3694.93,3692.44,3692.62],[50,3692.65,3693.16,3691.4,3692.19],[55,3692.2,3692.59,3689.65,3692.34],[60,3692.44,3695.67,3691.81,3693.11],[65,3693,3694.36,3691.85,3692.34],[70,3692.36,3694.21,3691.58,3694.03],[75,3693.93,3697.34,3692.29,3696.15],[80,3696.19,3697.34,3694.73,3696.44],[85,3696.44,3696.69,3692.71,3693.51],[90,3693.5,3695.24,3692.92,3694.64],[95,3694.61,3695.04,3689.52,3689.52],[100,3689.52,3690.69,3689.19,3690.11],[105,3690.33,3694.48,3689.91,3691.75],[110,3691.75,3691.9,3690.26,3690.53],[115,3690.52,3691.67,3689.31,3689.95],[120,3689.86,3690.29,3683.29,3683.86],[125,3683.79,3687.84,3682.69,3685.73],[130,3685.68,3686.99,3680.13,3680.85],[135,3681.17,3682.98,3677.17,3678.08],[140,3678.09,3679.22,3675.59,3679.18],[145,3679.15,3684.5,3678.59,3684.49],[150,3684.61,3687.98,3683.65,3684.86],[155,3684.86,3686.09,3682.81,3683.19],[160,3683.22,3683.41,3680.05,3680.84],[165,3680.72,3682.06,3679.37,3680.02],[170,3680.02,3685.5,3679.18,3684.3],[175,3684.31,3685.91,3683.77,3685.61],[180,3685.64,3688.26,3685.51,3686.04],[185,3686.02,3687.31,3683.54,3687.2],[190,3687.21,3688.07,3686.11,3686.39],[195,3686.47,3688.82,3685.31,3688.15],[200,3688.09,3692.38,3687.86,3690.05],[205,3690.02,3690.45,3686.51,3686.52],[210,3686.73,3689.72,3686.25,3688.28],[215,3688.27,3691.79,3688.27,3690.76],[220,3690.85,3692.13,3690.37,3690.55],[225,3690.56,3691.38,3686.25,3689.67],[230,3689.73,3692.57,3689.71,3692.56],[235,3692.5,3698.4,3691.68,3697.74],[240,3697.75,3700.43,3697.27,3699.71],[245,3699.76,3700.44,3697.81,3698.23],[250,3698.14,3704.49,3698.14,3703.4],[255,3703.4,3703.99,3700.83,3703.9],[260,3703.9,3708.02,3703.87,3707.17],[265,3707.24,3708.56,3703.47,3706.19],[270,3706.12,3712.77,3705.32,3712.77],[275,3712.93,3718.09,3712.93,3713.66],[280,3713.64,3714.97,3710.66,3710.66],[285,3710.72,3711.19,3701.87,3702.94],[290,3702.99,3707.75,3701.98,3702.08],[295,3701.96,3702.68,3694.36,3697.08],[300,3696.79,3700.6,3694.49,3700.43],[305,3700.43,3706.64,3698.34,3700.92],[310,3701.01,3705.63,3699.56,3705.36],[315,3705.15,3711.04,3704.67,3709.05],[320,3708.92,3711.01,3705.78,3709.15],[325,3709.16,3710.62,3704.88,3705.36],[330,3705.36,3706.79,3703.3,3706.79],[335,3706.87,3712.52,3706.2,3710.46],[340,3710.78,3711.06,3707.87,3708.19],[345,3708.01,3709.57,3703.37,3704.14],[350,3704.18,3705.16,3702.04,3704.43],[355,3704.43,3706.25,3704.11,3705.26],[360,3705.69,3705.81,3699.1,3701.22],[365,3701.17,3703.8,3699.31,3699.93],[370,3699.92,3699.92,3696.26,3696.49],[375,3696.6,3697.39,3691.05,3694.69]];
+const liveSessions = [{"count":96,"firstTime":1796860800,"lastTime":1796889300,"highTime":1796860800,"lowTime":1796867100,"open":3823.49,"high":3830.71,"low":3754.3,"close":3765.97,"session":"asia"},{"count":60,"firstTime":1796889600,"lastTime":1796907300,"highTime":1796905500,"lowTime":1796890200,"open":3766.02,"high":3791.04,"low":3756.12,"close":3776.63,"session":"london"},{"count":96,"firstTime":1796907600,"lastTime":1796936100,"highTime":1796909400,"lowTime":1796935800,"open":3776.52,"high":3831.45,"low":3692.16,"close":3692.98,"session":"newyork"},{"count":96,"firstTime":1796947200,"lastTime":1796975700,"highTime":1796975700,"lowTime":1796961900,"open":3666.13,"high":3702.67,"low":3641.5,"close":3700.12,"session":"asia"},{"count":60,"firstTime":1796976000,"lastTime":1796993700,"highTime":1796989800,"lowTime":1796976000,"open":3700.18,"high":3740.07,"low":3699.52,"close":3715.15,"session":"london"},{"count":96,"firstTime":1796994000,"lastTime":1797022500,"highTime":1796995800,"lowTime":1797002100,"open":3715.1,"high":3733.61,"low":3683.73,"close":3720.34,"session":"newyork"},{"count":96,"firstTime":1797206400,"lastTime":1797234900,"highTime":1797207600,"lowTime":1797224400,"open":3737.81,"high":3747.64,"low":3699.98,"close":3701.55,"session":"asia"},{"count":60,"firstTime":1797235200,"lastTime":1797252900,"highTime":1797252600,"lowTime":1797244500,"open":3701.47,"high":3718.09,"low":3675.59,"close":3710.66,"session":"london"},{"count":19,"firstTime":1797253200,"lastTime":1797258600,"highTime":1797256200,"lowTime":1797258600,"open":3710.72,"high":3712.52,"low":3691.05,"close":3694.69,"session":"newyork"}];
+const liveM5Bars = liveM5Raw.map(([minute, open, high, low, close]) =>
+  bar(liveBase + 15 * 60 + minute * 60, open, high, low, close));
+
+function liveFixtureAt(cutoffText) {
+  const cutoff = Date.parse(cutoffText) / 1000;
+  const m5 = liveM5Bars.filter(item => item.time + 300 <= cutoff);
+  const m15 = [];
+  for (let i = 0; i + 2 < m5.length; i += 3) {
+    const [a, b, c] = [m5[i], m5[i + 1], m5[i + 2]];
+    if (b.time !== a.time + 300 || c.time !== b.time + 300 || a.time % 900 !== 0) continue;
+    m15.push(bar(a.time, a.open, Math.max(a.high, b.high, c.high), Math.min(a.low, b.low, c.low), c.close));
+  }
+  return {...chart, mode: 'replay', asOf: cutoff, calendar: 'eightcap', timeframeSeconds: 300,
+    source: 'Eightcap MT5', symbol: 'XAUUSD', pricePrecision: 2, history: undefined,
+    bars: m5.slice(-24), structureBars: m5, contextFrames: [{timeframeSeconds: 900, bars: m15.slice(-16)}],
+    deskSessionRanges: liveSessions.filter(range => range.lastTime < cutoff), deskStatus: [], indicators: []};
+}
+
+test('Live fixture keeps the same pre-plan evidence and setup result when the M15 window rolls', () => {
+  const at2000 = liveFixtureAt('2026-12-14T20:00:00+07:00');
+  const at2135 = liveFixtureAt('2026-12-14T21:35:00+07:00');
+  const watchAt = Date.parse('2026-12-14T19:00:00+07:00') / 1000;
+  const levels2000 = chartDeskWatchLevels(at2000, watchAt);
+  const levels2135 = chartDeskWatchLevels(at2135, watchAt);
+  assert.deepEqual(levels2000, levels2135);
+  assert.deepEqual(levels2000.map(level => [level.side, level.price, level.sourceRef, level.closedAt]), [
+    ['upper', 3696.14, 'b3.high', Date.parse('2026-12-14T16:00:00+07:00') / 1000],
+    ['lower', 3675.59, 'b10.low', Date.parse('2026-12-14T17:45:00+07:00') / 1000],
+  ]);
+  const plan2000 = deskEntryPlan(at2000);
+  const plan2135 = deskEntryPlan(at2135);
+  for (const plan of [plan2000, plan2135]) {
+    assert.equal(plan.phase, 'cancelled');
+    assert.equal(plan.trigger, undefined);
+    assert.equal(plan.plan, undefined);
+    assert.equal(plan.outcome, undefined);
+    assert.equal(plan.setup.direction, 'long');
+    assert.equal(plan.setup.closedAt, Date.parse('2026-12-14T19:15:00+07:00') / 1000);
+    assert.equal(plan.setup.level.price, 3696.14);
+    assert.equal(plan.setup.level.sourceRef, 'b3.high');
+    assert.equal(plan.setup.level.closedAt, Date.parse('2026-12-14T16:00:00+07:00') / 1000);
+    assert.equal(plan.outcomeAt, Date.parse('2026-12-14T19:30:00+07:00') / 1000);
+    assert.match(plan.reason, /TP1 3702\.67/);
+    assert.match(plan.reason, /ก่อน M5 ยืนยัน/);
+    assert.equal(deskStatus(plan.phase), 'REJECT');
+  }
+  assert.deepEqual(plan2000.setup, plan2135.setup);
+  assert.equal(plan2000.reason, plan2135.reason);
+  assert.equal(plan2000.outcomeAt, plan2135.outcomeAt);
+});
+
+test('rolling time forward keeps a finished setup and labels a newly qualified setup as a different plan', () => {
+  const t = text => Date.parse(text) / 1000;
+  const at1920 = deskEntryPlan(liveFixtureAt('2026-12-14T19:20:00+07:00'));
+  assert.equal(at1920.phase, 'retest');
+  assert.equal(at1920.setup.level.price, 3696.14);
+  assert.equal(at1920.trigger, undefined);
+  const rolled1930 = deskEntryPlan(liveFixtureAt('2026-12-14T19:30:00+07:00'), undefined, at1920);
+  assert.equal(rolled1930.phase, 'cancelled');
+  assert.equal(rolled1930.outcomeAt, t('2026-12-14T19:30:00+07:00'));
+  assert.equal(rolled1930.trigger, undefined);
+  assert.equal(rolled1930.plan, undefined);
+  assert.match(rolled1930.reason, /TP1 3702\.67/);
+  assert.deepEqual(rolled1930.setup, at1920.setup);
+  const fresh2000 = deskEntryPlan(liveFixtureAt('2026-12-14T20:00:00+07:00'));
+  assert.equal(fresh2000.phase, 'cancelled');
+  assert.equal(fresh2000.outcomeAt, rolled1930.outcomeAt);
+  assert.deepEqual(fresh2000.setup, rolled1930.setup);
+  const rolled2135 = deskEntryPlan(liveFixtureAt('2026-12-14T21:35:00+07:00'), undefined, fresh2000);
+  assert.equal(rolled2135.phase, 'cancelled');
+  assert.equal(rolled2135.outcomeAt, fresh2000.outcomeAt);
+  assert.equal(rolled2135.reason, fresh2000.reason);
+  assert.deepEqual(rolled2135.setup, fresh2000.setup);
+  assert.equal(rolled2135.previousPlan, undefined);
+  const replaced = deskEntryPlan(liveFixtureAt('2026-12-14T20:00:00+07:00'), undefined, rolled1930);
+  assert.equal(replaced.phase, 'retest');
+  assert.equal(replaced.setup.closedAt, t('2026-12-14T19:45:00+07:00'));
+  assert.equal(replaced.setup.level.price, 3704.49);
+  assert.match(replaced.reason, /Setup ใหม่/);
+  assert.match(replaced.reason, /คนละแผนกับ Setup เดิม Long 3696\.14 ปิด 19:15/);
+  assert.deepEqual({closedAt: replaced.previousPlan.closedAt, direction: replaced.previousPlan.direction,
+    level: replaced.previousPlan.level, phase: replaced.previousPlan.phase, outcomeAt: replaced.previousPlan.outcomeAt},
+    {closedAt: rolled1930.setup.closedAt, direction: 'long', level: 3696.14, phase: 'cancelled',
+      outcomeAt: rolled1930.outcomeAt});
+  assert.notEqual(replaced.setup.closedAt, rolled1930.setup.closedAt);
+});
+
+test('Replay cutoff ignores bars appended after asOf for fresh and rolled plans', () => {
+  const base = liveFixtureAt('2026-12-14T21:35:00+07:00');
+  const baseResult = deskEntryPlan(base);
+  const future = structuredClone(base);
+  const lastM5 = future.structureBars.at(-1).time;
+  for (let i = 1; i <= 12; i++) future.structureBars.push(bar(lastM5 + i * 300, 3700, 3800, 3500, 3790));
+  const m15frame = future.contextFrames.find(frame => frame.timeframeSeconds === 900);
+  const lastM15 = m15frame.bars.at(-1).time;
+  for (let i = 1; i <= 4; i++) m15frame.bars.push(bar(lastM15 + i * 900, 3700, 3900, 3400, 3890));
+  assert.deepEqual(deskEntryPlan(future), baseResult);
+  const early = liveFixtureAt('2026-12-14T19:20:00+07:00');
+  const earlyResult = deskEntryPlan(early);
+  assert.equal(earlyResult.phase, 'retest');
+  const earlyFuture = structuredClone(early);
+  const lastEarly = earlyFuture.structureBars.at(-1).time;
+  earlyFuture.structureBars.push(bar(lastEarly + 300, 108, 130, 90, 100));
+  assert.deepEqual(deskEntryPlan(earlyFuture), earlyResult);
+  const rolled = deskEntryPlan(liveFixtureAt('2026-12-14T19:30:00+07:00'), undefined, earlyResult);
+  assert.deepEqual(deskEntryPlan(liveFixtureAt('2026-12-14T19:30:00+07:00'), undefined, deskEntryPlan(earlyFuture)), rolled);
+});
+
+test('missing pre-plan history or a missing M5 sequence yields WAIT instead of a fabricated edge', () => {
+  const missingM15 = liveFixtureAt('2026-12-14T21:35:00+07:00');
+  missingM15.structureBars = missingM15.structureBars.slice(-30);
+  missingM15.bars = missingM15.structureBars.slice(-24);
+  assert.deepEqual(chartDeskWatchLevels(missingM15, Date.parse('2026-12-14T19:00:00+07:00') / 1000), []);
+  const missing = deskEntryPlan(missingM15);
+  assert.equal(missing.phase, 'unavailable');
+  assert.equal(deskStatus(missing.phase), 'WAIT');
+  assert.equal(missing.setup, undefined);
+  assert.equal(missing.trigger, undefined);
+  assert.equal(missing.plan, undefined);
+  assert.match(missing.reason, /ประวัติ M15 ก่อนแท่ง Setup ไม่ครบ/);
+  const at1920 = deskEntryPlan(liveFixtureAt('2026-12-14T19:20:00+07:00'));
+  const gap = liveFixtureAt('2026-12-14T21:35:00+07:00');
+  gap.structureBars = gap.structureBars.slice(-20);
+  gap.bars = gap.structureBars.slice(-24);
+  const rolledGap = deskEntryPlan(gap, undefined, at1920);
+  assert.equal(rolledGap.phase, 'unavailable');
+  assert.equal(deskStatus(rolledGap.phase), 'WAIT');
+  assert.equal(rolledGap.trigger, undefined);
+  assert.equal(rolledGap.plan, undefined);
+  assert.deepEqual(rolledGap.setup, at1920.setup);
+  assert.match(rolledGap.reason, /แท่ง M5 หลัง Setup ขาดช่วง/);
+});
+
+function liveM15FixtureAt(cutoffText) {
+  const cutoff = Date.parse(cutoffText) / 1000;
+  const m15all = [];
+  for (let i = 0; i + 2 < liveM5Bars.length; i += 3) {
+    const [a, b, c] = [liveM5Bars[i], liveM5Bars[i + 1], liveM5Bars[i + 2]];
+    if (b.time !== a.time + 300 || c.time !== b.time + 300 || a.time % 900 !== 0) continue;
+    m15all.push(bar(a.time, a.open, Math.max(a.high, b.high, c.high), Math.min(a.low, b.low, c.low), c.close));
+  }
+  const m15 = m15all.filter(item => item.time + 900 <= cutoff);
+  const m5 = liveM5Bars.filter(item => item.time + 300 <= cutoff).slice(-16);
+  return {...chart, mode: 'replay', asOf: cutoff, calendar: 'eightcap', timeframeSeconds: 900,
+    source: 'Eightcap MT5', symbol: 'XAUUSD', pricePrecision: 2, history: undefined,
+    bars: m15.slice(-24), structureBars: m15, contextFrames: [{timeframeSeconds: 300, bars: m5}],
+    deskSessionRanges: liveSessions.filter(range => range.lastTime < cutoff), deskStatus: [], indicators: []};
+}
+
+test('M15 chart keeps its setup while M5 context covers it and labels a later setup as a different plan', () => {
+  const t = text => Date.parse(text) / 1000;
+  const at1920 = deskEntryPlan(liveM15FixtureAt('2026-12-14T19:20:00+07:00'));
+  assert.equal(at1920.phase, 'retest');
+  assert.equal(at1920.setup.level.price, 3696.14);
+  assert.equal(at1920.setup.closedAt, t('2026-12-14T19:15:00+07:00'));
+  const fresh2000 = deskEntryPlan(liveM15FixtureAt('2026-12-14T20:00:00+07:00'));
+  assert.equal(fresh2000.phase, 'cancelled');
+  assert.equal(fresh2000.outcomeAt, t('2026-12-14T19:30:00+07:00'));
+  assert.match(fresh2000.reason, /TP1 3702\.67/);
+  assert.equal(fresh2000.trigger, undefined);
+  assert.deepEqual(fresh2000.setup, at1920.setup);
+  const rolled2000 = deskEntryPlan(liveM15FixtureAt('2026-12-14T20:00:00+07:00'), undefined, at1920);
+  assert.equal(rolled2000.phase, 'cancelled');
+  assert.equal(rolled2000.outcomeAt, fresh2000.outcomeAt);
+  assert.equal(rolled2000.reason, fresh2000.reason);
+  assert.deepEqual(rolled2000.setup, at1920.setup);
+  assert.equal(rolled2000.trigger, undefined);
+  assert.equal(rolled2000.plan, undefined);
+  assert.equal(rolled2000.previousPlan, undefined);
+  const fresh2135 = deskEntryPlan(liveM15FixtureAt('2026-12-14T21:35:00+07:00'));
+  assert.equal(fresh2135.phase, 'cancelled');
+  assert.equal(fresh2135.setup.closedAt, t('2026-12-14T20:30:00+07:00'));
+  assert.equal(fresh2135.setup.level.price, 3697.34);
+  assert.notEqual(fresh2135.setup.closedAt, fresh2000.setup.closedAt);
+  assert.equal(fresh2135.trigger, undefined);
+  assert.equal(fresh2135.plan, undefined);
+  const rolled2135 = deskEntryPlan(liveM15FixtureAt('2026-12-14T21:35:00+07:00'), undefined, fresh2000);
+  assert.equal(rolled2135.phase, 'cancelled');
+  assert.equal(rolled2135.setup.closedAt, fresh2135.setup.closedAt);
+  assert.equal(rolled2135.setup.level.price, fresh2135.setup.level.price);
+  assert.match(rolled2135.reason, /^Setup ใหม่ \(คนละแผนกับ Setup เดิม Long 3696\.14 ปิด 19:15\)/);
+  assert.deepEqual({closedAt: rolled2135.previousPlan.closedAt, direction: rolled2135.previousPlan.direction,
+    level: rolled2135.previousPlan.level, phase: rolled2135.previousPlan.phase, outcomeAt: rolled2135.previousPlan.outcomeAt},
+    {closedAt: fresh2000.setup.closedAt, direction: 'long', level: 3696.14, phase: 'cancelled',
+      outcomeAt: fresh2000.outcomeAt});
+  assert.notEqual(rolled2135.setup.closedAt, fresh2000.setup.closedAt);
 });
