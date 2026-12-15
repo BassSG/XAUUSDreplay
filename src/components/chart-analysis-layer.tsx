@@ -2,6 +2,7 @@ import {useEffect, useState} from 'react';
 import {Eye, EyeOff} from 'lucide-react';
 import type {AnalysisPathPoint, AnalysisSteps, ChartAnalysisMark, ChartAnalysisResult} from '../lib/chart-analysis';
 import type {DeskWatchLevel} from '../lib/desk-chart-levels';
+import type {DeskChartLine, DeskChartOverlay} from '../lib/desk-watch-brief';
 import {analysisPathPointText, analysisPathPresentation, buildAnalysisGuidance, buildMiniDiagram, estimateTextWidth, fitGuidanceText, placeMiniDiagram, splitGuidanceText} from '../lib/chart-analysis-diagram';
 
 export type ChartAnalysisLayerContent = {
@@ -14,6 +15,8 @@ export type ChartAnalysisLayerContent = {
   pricePrecision: number;
   executionWait?: string;
   watchLevels?: DeskWatchLevel[];
+  // Trading Desk overlay: one result set shared with the panel (zones, plan, status, expiry).
+  desk?: DeskChartOverlay;
   openDetails: () => void;
 };
 
@@ -46,6 +49,17 @@ const clock = new Intl.DateTimeFormat('th-TH', {timeZone: 'Asia/Bangkok', hour: 
 const prices = new Intl.NumberFormat('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
 
 export function ChartAnalysisSummary({layer}: {layer: ChartAnalysisLayer}) {
+  if (layer.desk) {
+    const desk = layer.desk;
+    return <button type="button" className="chart-analysis-summary chart-analysis-summary-desk" data-desk-summary
+      data-status={desk.status} data-reference-time={desk.referenceAt} data-expired={desk.expired ? 'true' : undefined}
+      onClick={layer.openDetails} title={desk.title + ' · ' + desk.detail + ' · ' + desk.reference}
+      aria-label={'สรุปแผนจากแท่งปิด · ' + desk.title + ' · ' + desk.detail + ' · ' + desk.reference}>
+      <span className="chart-analysis-summary-wait">{desk.title}</span>
+      {desk.detail && <span className="chart-analysis-summary-pass">{desk.detail}</span>}
+      <span className="chart-analysis-summary-ref">{desk.reference}</span>
+    </button>;
+  }
   if (layer.hidden && !layer.watchLevels) return null;
   const {steps, executionWait} = layer;
   const waitText = executionWait ?? (steps.insufficient ? 'ข้อมูลไม่พอ: ' + steps.insufficient : steps.wait);
@@ -67,13 +81,17 @@ export function ChartAnalysisSummary({layer}: {layer: ChartAnalysisLayer}) {
 }
 
 export function ChartAnalysisBadge({layer, right}: {layer: ChartAnalysisLayer; right: number}) {
-  const toggleTitle = layer.watchLevels
-    ? layer.hidden ? 'แสดงแนวเฝ้ารอ' : 'ซ่อนแนวเฝ้ารอ'
-    : layer.hidden ? 'แสดงแผน AI' : 'ซ่อนแผน AI';
-  return <div className="chart-analysis-badge" data-bias={layer.bias} style={{right}}>
+  const hasLines = Boolean(layer.desk ? layer.desk.lines.length
+    : (layer.watchLevels?.length || layer.marks.length || layer.path.length));
+  const toggleTitle = layer.desk
+    ? layer.hidden ? 'แสดงโซนและแผนจากแท่งปิด' : 'ซ่อนโซนและแผนจากแท่งปิด'
+    : layer.watchLevels
+      ? layer.hidden ? 'แสดงแนวเฝ้ารอ' : 'ซ่อนแนวเฝ้ารอ'
+      : layer.hidden ? 'แสดงแผน AI' : 'ซ่อนแผน AI';
+  return <div className="chart-analysis-badge" data-bias={layer.bias} data-status={layer.desk?.status} style={{right}}>
     <button type="button" onClick={layer.openDetails} title="ดูรายละเอียดการวิเคราะห์"
       aria-label="ดูรายละเอียดการวิเคราะห์">AI · {biasLabels[layer.bias]} <time>{clock.format(layer.asOf * 1000)}</time></button>
-    {layer.watchLevels?.length || layer.marks.length || layer.path.length ? <button type="button"
+    {hasLines ? <button type="button"
       onClick={layer.toggle} aria-pressed={!layer.hidden} title={toggleTitle} aria-label={toggleTitle}>
       {layer.hidden ? <EyeOff size={14}/> : <Eye size={14}/>}
     </button> : null}
@@ -457,12 +475,72 @@ function ChartAnalysisPath({layer, width, height, rightInset, lastBarX, lastBarY
   </g>;
 }
 
+const deskLineStyle: Record<DeskChartLine['kind'], {stroke: string; dash?: string; width: number}> = {
+  watch: {stroke: '#e5c688', dash: '6 4', width: 1.4},
+  barrier: {stroke: '#7fd4c8', dash: '2 4', width: 1.2},
+  frame: {stroke: '#d6b36a', dash: '3 4', width: 1.2},
+  target: {stroke: '#7fd4c8', dash: '5 4', width: 1.4},
+  stop: {stroke: '#ff9aa2', dash: '5 4', width: 1.4},
+  'entry-zone': {stroke: '#86b9ff', dash: '4 3', width: 1.1},
+  reference: {stroke: '#94a3b8', dash: '1 4', width: 1},
+};
+
+function deskLineColor(line: DeskChartLine) {
+  if (line.kind === 'watch') return line.tone === 'long' ? '#86d8c4' : line.tone === 'short' ? '#ffa8af' : '#e5c688';
+  return deskLineStyle[line.kind].stroke;
+}
+
+function ChartDeskMarks({desk, width, height, rightInset, yAt}: {
+  desk: DeskChartOverlay; width: number; height: number; rightInset: number; yAt: (price: number) => number | null;
+}) {
+  const right = Math.max(40, width - rightInset - 6);
+  const placed: {line: DeskChartLine; top: number; bottom: number; zone: boolean}[] = [];
+  for (const line of desk.lines) {
+    const yHigh = yAt(line.high), yLow = yAt(line.low);
+    if (yHigh === null || yLow === null) continue;
+    const top = Math.min(yHigh, yLow), bottom = Math.max(yHigh, yLow);
+    if (bottom < 0 || top > height) continue;
+    placed.push({line, top, bottom, zone: line.high > line.low});
+  }
+  placed.sort((a, b) => a.top - b.top);
+  let lastLabelY = -Infinity;
+  const labels = placed.map(({line, top, bottom, zone}) => {
+    const desired = top - (zone ? 3 : 4);
+    const labelY = Math.max(10, desired, lastLabelY + 11);
+    lastLabelY = labelY;
+    return {line, labelY: Math.min(height - 2, labelY)};
+  });
+  return <g className="chart-desk-overlay" aria-label="โซนและแผนจากแท่งปิด (ปุ่มวิเศษ)" pointerEvents="none"
+    data-desk-overlay-status={desk.status} data-desk-overlay-time={desk.referenceAt} data-desk-overlay-expired={desk.expired ? 'true' : undefined}>
+    {placed.map(({line, top, bottom, zone}, index) => {
+      const style = deskLineStyle[line.kind];
+      const color = deskLineColor(line);
+      if (zone) {
+        const y = Math.max(0, top), end = Math.min(height, bottom);
+        return <rect key={'desk-line-' + index} data-chart-desk-line={line.kind} data-low={line.low} data-high={line.high}
+          data-tone={line.tone} x={8} y={y} width={Math.max(8, right - 8)} height={Math.max(1, end - y)}
+          fill={color} fillOpacity={0.14} stroke={color} strokeOpacity={0.8} strokeWidth={style.width} strokeDasharray={style.dash}/>;
+      }
+      return <line key={'desk-line-' + index} data-chart-desk-line={line.kind} data-low={line.low} data-high={line.high}
+        data-tone={line.tone} x1={8} x2={right} y1={top} y2={top} stroke={color}
+        strokeOpacity={line.kind === 'reference' ? 0.62 : 0.9} strokeWidth={style.width} strokeDasharray={style.dash}/>;
+    })}
+    {labels.map(({line, labelY}, index) => {
+      const reference = line.kind === 'reference';
+      return <text key={'desk-label-' + index} data-chart-desk-label={line.kind} data-low={line.low} data-high={line.high}
+        x={10} y={labelY} fill={deskLineColor(line)} fontSize={reference ? 9.5 : 10.5} fontWeight={reference ? 500 : 650}
+        paintOrder="stroke" stroke="#10151d" strokeWidth={3}>{line.label}</text>;
+    })}
+  </g>;
+}
+
 export function ChartAnalysisMarks({layer, width, height, rightInset, lastBarX, lastBarY, xAt, yAt}: {
   layer: ChartAnalysisLayer; width: number; height: number; rightInset: number; lastBarX?: number | null;
   lastBarY?: number | null;
   xAt: (time: number) => number | null; yAt: (price: number) => number | null;
 }) {
   if (layer.hidden || width < 110 || height < 90) return null;
+  if (layer.desk) return <ChartDeskMarks desk={layer.desk} width={width} height={height} rightInset={rightInset} yAt={yAt}/>;
   if (layer.watchLevels) return <g aria-label="แนวเฝ้ารอจากแท่งปิด" pointerEvents="none">
     {layer.watchLevels.map(level => {
       const y = yAt(level.price);

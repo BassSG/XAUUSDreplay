@@ -426,8 +426,10 @@ export function deskEntryPlan(chart: ChartAnalysis, live: LiveReference = {now: 
 
   const evaluate = (setupArg: Setup & {range: DeskWatchLevel[]; evidence: SetupEvidence}) => {
     const later = m15Basis.filter(bar => bar.closedAt > setupArg.closedAt);
+    // Keep `levels` as the fresh next-bar watch levels from closed bars. The
+    // active setup keeps its frozen edge/range inside `setup` for its history.
     return evaluateSetup(chart, setupArg, m5, later, calendar, now,
-      {...evidence, setup: setupArg, levels: setupArg.range}, waitForSetup, nextSetup, refresh);
+      {...evidence, setup: setupArg}, waitForSetup, nextSetup, refresh);
   };
 
   // Continue a previously confirmed setup with its frozen evidence. A rolling
@@ -447,7 +449,8 @@ export function deskEntryPlan(chart: ChartAnalysis, live: LiveReference = {now: 
             ...(previous!.outcomeAt !== undefined ? {outcomeAt: previous!.outcomeAt} : {})},
           reason: 'Setup ใหม่ (คนละแผนกับ Setup เดิม ' + oldLabel + ') · ' + nextResult.reason};
       }
-      return {...previous!, lastM15: lastM15 ?? previous!.lastM15, lastM5: lastM5 ?? previous!.lastM5,
+      const freshLevels = chartDeskWatchLevels(chart, lastM15 ?? chart.asOf);
+      return {...previous!, levels: freshLevels, lastM15: lastM15 ?? previous!.lastM15, lastM5: lastM5 ?? previous!.lastM5,
         quote, context, ...(volatility ? {volatility} : {})};
     }
     return evaluate(priorSetup);

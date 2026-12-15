@@ -23,6 +23,7 @@ import {collectDeskEvidence, collectDeskExternal, writeDeskAudit, type DeskColle
 import {registerAnalysisForecast, type DeskRecord} from '../lib/desk-register';
 import {chartDeskOutlook} from '../lib/desk-chart-outlook';
 import {deskEntryPlan, type DeskEntryResult} from '../lib/desk-entry-plan';
+import {deskWatchBrief} from '../lib/desk-watch-brief';
 import {ChartAnalysisRegister} from './chart-analysis-register';
 import {DeskAnalysisReport} from './chart-analysis-desk-panel';
 import './chart-analysis.css';
@@ -97,10 +98,12 @@ export default function ChartAnalysisButton({capture, loadContext, desk, deskQuo
   const [registerError, setRegisterError] = useState('');
 
   useEffect(() => {
-    if (!desk || !visible || snapshot?.mode !== 'live') return;
+    // Keep the live reference clock moving even when the dialog is closed so
+    // the chart overlay and the panel expire the same result together.
+    if (!desk || snapshot?.mode !== 'live') return;
     const interval = setInterval(() => setClockTick(tick => tick + 1), 1000);
     return () => clearInterval(interval);
-  }, [desk, visible, snapshot?.mode]);
+  }, [desk, snapshot?.mode]);
 
   const outlook = useMemo(() => desk && snapshot ? chartDeskOutlook(snapshot, answer ?? {}) : undefined,
     [desk, snapshot, answer]);
@@ -117,6 +120,33 @@ export default function ChartAnalysisButton({capture, loadContext, desk, deskQuo
     pinnedPlan.current = {chart: snapshot, entry: result};
     return result;
   }, [desk, snapshot, contextReady, marketNow, deskQuote, clockTick]);
+  const brief = useMemo(() => desk && snapshot && entry ? deskWatchBrief(snapshot, entry) : undefined,
+    [desk, snapshot, entry]);
+  const layerRef = useRef<ChartAnalysisLayerContent | null>(null);
+  const publishRef = useRef(onPublish);
+  publishRef.current = onPublish;
+  const layerKey = useMemo(() => {
+    if (!desk || !snapshot || !outlook || !brief) {
+      layerRef.current = null;
+      return '';
+    }
+    const layer: ChartAnalysisLayerContent = {
+      bias: outlook.bias, asOf: snapshot.asOf, marks: [], path: [],
+      steps: {legacy: false, direction: brief.activePlan?.direction ?? 'none', now: brief.headline,
+        wait: brief.nextStep, pass: '', fail: brief.activePlan?.invalidation ?? '', pathText: ''},
+      lastBarTime: snapshot.bars.at(-1)?.time ?? snapshot.asOf,
+      pricePrecision: snapshot.pricePrecision ?? 2,
+      executionWait: brief.headline,
+      desk: brief.chart,
+      openDetails: () => showReport(),
+    };
+    layerRef.current = layer;
+    // Only republish when what the chart draws changes (not on every live quote tick).
+    return JSON.stringify({bias: layer.bias, asOf: layer.asOf, desk: brief.chart});
+  }, [desk, snapshot, outlook, brief]);
+  useEffect(() => {
+    if (layerRef.current) publishRef.current(layerRef.current);
+  }, [layerKey]);
 
   useEffect(() => {
     let current = true;
@@ -212,7 +242,6 @@ export default function ChartAnalysisButton({capture, loadContext, desk, deskQuo
           blocked,
           notes: review.notes.length ? review.notes : parsed.data.notes,
           rules: blocked ? [] : parsed.data.rules};
-        const outlook = desk ? chartDeskOutlook(chart, verified) : undefined;
         setReport(verified);
         const marks = blocked ? [] : resolveChartAnalysisMarks(chart, verified.markerRefs);
         if (isTradingDesk(chart)) {
@@ -227,20 +256,18 @@ export default function ChartAnalysisButton({capture, loadContext, desk, deskQuo
             target: auditPlan?.target, confirmation: confirmation?.low});
         }
         const path = blocked ? [] : resolveAnalysisPath(chart, verified);
-        const steps = analysisSteps(verified, marks, chart.pricePrecision ?? 2, path);
+        if (!desk) {
+          const steps = analysisSteps(verified, marks, chart.pricePrecision ?? 2, path);
+          onPublish({bias: verified.bias, asOf: chart.asOf, steps, marks, path,
+            lastBarTime: chart.bars.at(-1)?.time ?? chart.asOf,
+            pricePrecision: chart.pricePrecision ?? 2, openDetails: showReport});
+        }
         // Give the existing supplementary sources a short chance to settle so
         // Register/export keeps the same source statuses shown in the report.
         if (desk && isTradingDesk(chart)) await Promise.race([
           collectionPromise,
           new Promise<undefined>(resolve => setTimeout(() => resolve(undefined), 2500)),
         ]);
-        const plan = desk ? deskEntryPlan(finalChart, undefined, pinnedPlan.current.entry) : undefined;
-        onPublish({bias: outlook?.bias ?? verified.bias, asOf: chart.asOf, steps,
-          marks: desk ? [] : marks, path: desk ? [] : path, watchLevels: plan?.levels ?? outlook?.watchLevels,
-          lastBarTime: chart.bars.at(-1)?.time ?? chart.asOf,
-          pricePrecision: chart.pricePrecision ?? 2,
-          executionWait: plan?.next ?? outlook?.when,
-          openDetails: showReport});
         try {
           const evidence = await chartEvidence(finalChart);
           const record = await registerAnalysisForecast({chart: finalChart, result: verified, marks, path, evidence});
@@ -334,8 +361,8 @@ export default function ChartAnalysisButton({capture, loadContext, desk, deskQuo
           <form method="dialog"><button type="submit" className="icon-button" aria-label="ปิด"><X size={20}/></button></form>
         </div>
       </header>
-      {desk && snapshot && outlook && entry && <DeskAnalysisReport chart={snapshot} answer={answer}
-        outlook={outlook} entry={entry} collection={collection}/>}
+      {desk && snapshot && outlook && entry && brief && <DeskAnalysisReport chart={snapshot} answer={answer}
+        outlook={outlook} entry={entry} brief={brief} collection={collection}/>}
       {desk && !snapshot && !loading && <div className="desk-executive" data-desk-phase="unavailable">
         <div className="desk-executive-head"><h3>พักแผน · ข้อมูลไม่พร้อม</h3><strong className="desk-wait-chip">WAIT</strong></div>
         <p className="desk-next-action">รอกราฟได้รับแท่งปิดจาก Eightcap MT5 แล้วกดวิเคราะห์ใหม่</p>
