@@ -8,6 +8,7 @@ import type {CandleCalendar} from './engine.ts';
 
 const M15 = 900;
 const M5 = 300;
+const M1 = 60;
 const H1 = 3600;
 const maxQuoteAge = 120; // Eightcap quote freshness policy, in seconds.
 // A context frame carries at most 16 closed M15 bars. At the moment a setup
@@ -15,6 +16,7 @@ const maxQuoteAge = 120; // Eightcap quote freshness policy, in seconds.
 const m15PlanLookback = maxContextBars - 1;
 const h1PlanLookback = maxContextBars;
 type Direction = 'long' | 'short';
+export type DeskPlanKind = 'breakout-retest' | 'reversal';
 export type DeskPhase = 'unavailable' | 'setup' | 'retest' | 'cancelled' | 'structure' | 'costs' |
   'rejected' | 'price' | 'context' | 'confirmed' | 'completed';
 export type DeskOutcome = 'target' | 'stop' | 'ambiguous' | 'invalidated';
@@ -31,10 +33,52 @@ type SetupEvidence = {
   target?: SetupTarget;
   m15RangeAvg?: number;
 };
-type Setup = {direction: Direction; level: DeskWatchLevel; closedAt: number;
+type Setup = {direction: Direction; level: DeskWatchLevel; closedAt: number; kind: DeskPlanKind;
   range?: DeskWatchLevel[]; evidence?: SetupEvidence};
 type Entry = {entryLow: number; entryHigh: number; stop: number; target: number; grossR: number; netR?: number;
   riskDistance: number; rewardDistance: number; targetSource: string; m15RangeAvg: number};
+type FrozenTerminal = {phase: DeskPhase; reason: string; next: string; setup?: Setup; trigger?: {closedAt: number};
+  plan?: Entry; outcome?: DeskOutcome; outcomeAt?: number};
+export type DeskM1SuppressionKind = 'target-before-retest' | 'ambiguous-same-bar';
+export type DeskSuppressedPlan = {
+  kind: DeskPlanKind;
+  direction: Direction;
+  edge: number;
+  setupClosedAt: number;
+  target: number;
+  barTime: number;
+  barClosedAt: number;
+  barHigh: number;
+  barLow: number;
+  suppression: DeskM1SuppressionKind;
+  reason: string;
+};
+export type DeskM1Check = {
+  status: 'clear' | 'missing' | 'gap' | 'suppressed';
+  detail: string;
+  bars: number;
+  from?: number;
+  to?: number;
+  missingAt?: number;
+};
+export type DeskPlanChoice = {
+  kind: DeskPlanKind;
+  direction: Direction;
+  edge: number;
+  setupClosedAt: number;
+  phase: DeskPhase;
+  status: 'eligible' | 'parked' | 'terminal' | 'unavailable';
+  target?: number;
+  targetSource?: string;
+  netR?: number;
+  barrierRoomMultiple?: number;
+  stopKnownBeforeM5: boolean;
+  selected: boolean;
+  outcome?: DeskOutcome;
+  outcomeAt?: number;
+  excludedReason?: string;
+  rankReason: string;
+};
 export type DeskEntryResult = {
   phase: DeskPhase;
   reason: string;
@@ -53,8 +97,16 @@ export type DeskEntryResult = {
   /** Present only when a newer M15 setup replaces an earlier, already finished plan. */
   previousPlan?: {closedAt: number; direction: Direction; level: number; phase?: DeskPhase;
     outcome?: DeskOutcome; outcomeAt?: number};
+  /** M1 is a suppressor only: it can park a pre-confirmation plan, never create one. */
+  m1?: DeskM1Check;
+  suppressed?: DeskSuppressedPlan;
+  parkedPlans?: DeskSuppressedPlan[];
+  candidates?: DeskPlanChoice[];
+  /** Frozen terminal history carried in this Live scope so ended setups cannot revive. */
+  terminalPlans?: FrozenTerminal[];
 };
 type LiveReference = {now: number; quote?: BidAsk};
+type FullSetup = Setup & {range: DeskWatchLevel[]; evidence: SetupEvidence};
 
 const setupClock = new Intl.DateTimeFormat('en-GB', {
   timeZone: 'Asia/Bangkok', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
@@ -62,6 +114,8 @@ const setupClock = new Intl.DateTimeFormat('en-GB', {
 const setupLabel = (setup: Pick<Setup, 'direction' | 'level' | 'closedAt'>, precision: number) =>
   (setup.direction === 'long' ? 'Long' : 'Short') + ' ' + setup.level.price.toFixed(precision) +
   ' ปิด ' + setupClock.format(setup.closedAt * 1000);
+const planKindLabel = (kind: DeskPlanKind) => kind === 'reversal' ? 'กลับตัวที่ขอบ' : 'ทะลุแล้วย่อ';
+export const deskPlanSelectionRule = 'เรียงตามความพร้อม confirmed > context > price > costs > retest > structure · มีแนวกั้น TP1 ที่ตรวจได้ก่อน · เปรียบเทียบ Net RR เมื่อมีราคาเข้า/SL/TP1 จริงทั้งคู่ · พื้นที่ถึงแนวกั้นจริงมากกว่า (เทียบช่วง M15 เฉลี่ย) · จุดผิดทางที่ระบุราคาได้ก่อน M5 · Setup ใหม่กว่า · ชนิดแผน/ทิศทางตามลำดับคงที่ · ไม่ใช้ความใกล้ราคาหรือจำนวนข้อมูลที่ขาด';
 
 /** A terminal plan keeps its evidence in the report, but the chip must not read WAIT. */
 export function deskStatus(phase: DeskPhase): 'PASS' | 'WAIT' | 'REJECT' | 'NO-TRADE' {
@@ -146,20 +200,90 @@ function findTarget(direction: Direction, reference: number, m15Bars: readonly P
     .sort((a, b) => long ? a.price - b.price : b.price - a.price)[0];
 }
 
+/**
+ * M1 is read only after the setup and before M5 confirmation. Every closed
+ * minute from the setup close to the cutoff must be present; a gap never gets
+ * silently bridged, and a future or still-forming bar is already excluded by
+ * settledFrame. Touching TP1 only parks the pre-confirmation plan; it is never
+ * a fill, profit, entry or trigger.
+ */
+function checkM1Suppression(chart: ChartAnalysis, setup: FullSetup, target: SetupTarget, edge: number,
+  precision: number, calendar: CandleCalendar): {check: DeskM1Check; suppressed?: DeskSuppressedPlan} {
+  const long = setup.direction === 'long';
+  const text = (value: number) => value.toFixed(precision);
+  const cutoff = chart.asOf;
+  const raw = settledFrame(chart, M1).filter(bar => bar.time >= setup.closedAt).sort((a, b) => a.time - b.time);
+  const byTime = new Map<number, SettledBar>();
+  for (const bar of raw) if (!byTime.has(bar.time)) byTime.set(bar.time, bar);
+  const lastExpectedOpen = Math.floor(cutoff / M1) * M1 - M1;
+  if (!raw.length) {
+    return {check: {status: 'missing', bars: 0,
+      detail: 'ไม่พบแท่ง M1 ปิดหลัง Setup จากฟีดเดียวกัน ณ เวลาอ้างอิง · ประเมินด้วย M15/M5 ตามกฎเดิม'}};
+  }
+  if (lastExpectedOpen < setup.closedAt) {
+    return {check: {status: 'missing', bars: 0,
+      detail: 'ยังไม่มีแท่ง M1 ปิดหลัง Setup ณ เวลาอ้างอิง · ประเมินด้วย M15/M5 ตามกฎเดิม'}};
+  }
+  let checked = 0;
+  const first = setup.closedAt;
+  for (let expected = setup.closedAt; expected <= lastExpectedOpen; expected += M1) {
+    const bar = byTime.get(expected);
+    if (!bar) {
+      const expectedClose = analysisPeriodWindow(expected, M1, calendar).close;
+      return {check: {status: 'gap', bars: checked, ...(checked > 0 ? {from: first, to: expected - M1} : {}),
+        missingAt: expected,
+        detail: 'แท่ง M1 ปิดขาดช่วงที่ต้องใช้ (' + setupClock.format(expected * 1000) + '–' +
+          setupClock.format(expectedClose * 1000) + ' ICT) · ประเมินด้วย M15/M5 ตามกฎเดิม'}};
+    }
+    checked++;
+    const targetHit = long ? Number(bar.high.toFixed(precision)) >= target.price
+      : Number(bar.low.toFixed(precision)) <= target.price;
+    const touchedEdge = Number(bar.low.toFixed(precision)) <= edge && Number(bar.high.toFixed(precision)) >= edge;
+    if (targetHit) {
+      const barClosedAt = bar.closedAt;
+      const ambiguous = touchedEdge;
+      const kind: DeskM1SuppressionKind = ambiguous ? 'ambiguous-same-bar' : 'target-before-retest';
+      const reason = ambiguous
+        ? 'พักแผน ' + (long ? 'Long' : 'Short') + ' ' + text(edge) + ' · M1 ปิด ' + setupClock.format(barClosedAt * 1000) +
+          ' แตะทั้ง TP1 ' + text(target.price) + ' และขอบ ' + text(edge) + ' ในแท่งเดียว · ลำดับไม่ชัด · ยังไม่มี trigger/fill'
+        : 'พักแผน ' + (long ? 'Long' : 'Short') + ' ' + text(edge) + ' · M1 ปิด ' + setupClock.format(barClosedAt * 1000) +
+          ' แตะ TP1 ' + text(target.price) + ' ก่อนกลับทดสอบขอบ ' + text(edge) + ' · ยังไม่มี trigger/fill';
+      const suppressed: DeskSuppressedPlan = {
+        kind: setup.kind, direction: setup.direction, edge, setupClosedAt: setup.closedAt,
+        target: target.price, barTime: bar.time, barClosedAt, barHigh: bar.high, barLow: bar.low,
+        suppression: kind, reason,
+      };
+      return {check: {status: 'suppressed', bars: checked,
+        ...(checked > 0 ? {from: first, to: expected} : {}), detail: reason}, suppressed};
+    }
+    if (touchedEdge) {
+      return {check: {status: 'clear', bars: checked,
+        ...(checked > 0 ? {from: first, to: expected} : {}),
+        detail: 'M1 ปิด ' + setupClock.format(bar.closedAt * 1000) + ' ICT แตะขอบ ' + text(edge) +
+          ' ก่อนแตะ TP1 ' + text(target.price) + ' · ใช้การยืนยันด้วย M5 ตามกฎเดิม'}};
+    }
+  }
+  return {check: {status: 'clear', bars: checked, from: first, to: lastExpectedOpen + M1,
+    detail: 'M1 ปิดหลัง Setup ครบช่วงถึง ' + setupClock.format(cutoff * 1000) + ' ICT · ยังไม่แตะ TP1 ' +
+      text(target.price) + ' หรือขอบ ' + text(edge) + ' · ใช้การยืนยันด้วย M5 ตามกฎเดิม'}};
+}
+
 /** Evaluate a frozen setup against settled bars. Only bars closed after setup and before the current cutoff are used. */
-function evaluateSetup(chart: ChartAnalysis, setup: Setup & {range: DeskWatchLevel[]; evidence: SetupEvidence},
+function evaluateSetup(chart: ChartAnalysis, setup: FullSetup,
   m5: readonly SettledBar[], m15Later: readonly SettledBar[], calendar: CandleCalendar, now: number,
   baseEvidence: Omit<DeskEntryResult, 'phase' | 'reason' | 'next'>,
   waitForSetup: string, nextSetup: string, refresh: string): DeskEntryResult {
   const long = setup.direction === 'long';
+  const kind = setup.kind ?? 'breakout-retest';
   const {level, closedAt, evidence: setupEvidence} = setup;
-  const fixed = (value: number) => Number(value.toFixed(chart.pricePrecision ?? 2));
-  const text = (value: number) => value.toFixed(chart.pricePrecision ?? 2);
+  const precision = chart.pricePrecision ?? 2;
+  const fixed = (value: number) => Number(value.toFixed(precision));
+  const text = (value: number) => value.toFixed(precision);
   const crossed = (direction: Direction, price: number, edge: number) =>
     direction === 'long' ? fixed(price) > fixed(edge) : fixed(price) < fixed(edge);
   let activeEvidence = baseEvidence;
   const result = (phase: DeskPhase, reason: string, next: string,
-    extra: {outcome?: DeskOutcome; outcomeAt?: number} = {}): DeskEntryResult =>
+    extra: {outcome?: DeskOutcome; outcomeAt?: number; m1?: DeskM1Check; suppressed?: DeskSuppressedPlan} = {}): DeskEntryResult =>
     ({...activeEvidence, phase, reason, next, ...extra});
   const edge = fixed(level.price);
   const shownEdge = text(edge);
@@ -172,7 +296,8 @@ function evaluateSetup(chart: ChartAnalysis, setup: Setup & {range: DeskWatchLev
     return result('structure', 'แท่ง Setup ยังไม่มีแนวกั้น TP1 ที่ตรวจได้จากหลักฐานก่อนยืนยัน จึงยังไม่ยืนยันแผน', waitForSetup);
   const touched = (bar: PriceBar) => fixed(bar.low) <= edge && fixed(bar.high) >= edge;
   const trigger = afterSetup.find(touched);
-  const stopPrice = trigger ? fixed(long ? trigger.low : trigger.high) : undefined;
+  const reversalStop = kind === 'reversal' ? fixed(long ? setupEvidence.signalBar.low : setupEvidence.signalBar.high) : undefined;
+  const stopPrice = trigger ? (kind === 'reversal' ? reversalStop : fixed(long ? trigger.low : trigger.high)) : reversalStop;
   const targetHit = (bar: PriceBar) => long ? fixed(bar.high) >= target.price : fixed(bar.low) <= target.price;
   const stopHit = (bar: PriceBar) => stopPrice !== undefined &&
     (long ? fixed(bar.low) <= stopPrice : fixed(bar.high) >= stopPrice);
@@ -184,22 +309,33 @@ function evaluateSetup(chart: ChartAnalysis, setup: Setup & {range: DeskWatchLev
       nextSetup, {outcomeAt: closedAt});
 
   // Collect every first-touch/validity event before M5 confirmation in time
-  // order, so a later M5 candle cannot retroactively rewrite an earlier target touch.
+  // order, so a later M5 candle cannot retroactively rewrite an earlier target
+  // touch. Reversal plans also have a fixed structural invalidation wick from
+  // the M15 setup candle.
   const preEvents: {at: number; priority: number; reason: string}[] = [];
   for (const bar of afterSetup) {
     if (trigger && bar.closedAt >= trigger.closedAt) continue;
+    const hitTarget = targetHit(bar);
+    const hitStop = kind === 'reversal' && stopHit(bar);
     if (!crossed(setup.direction, bar.close, edge)) {
       preEvents.push({at: bar.closedAt, priority: 0, reason: 'M5 ปิดกลับที่หรือผ่านขอบ ' + shownEdge});
-    } else if (targetHit(bar)) {
+    } else if (hitTarget && hitStop) {
+      preEvents.push({at: bar.closedAt, priority: 2,
+        reason: 'M5 แตะทั้ง TP1 ' + text(target.price) + ' และจุดผิดทาง ' + text(stopPrice!) +
+          ' ในแท่งเดียวก่อนยืนยัน · ลำดับราคาไม่ชัด จึงไม่ได้เข้าแผน'});
+    } else if (hitTarget) {
       preEvents.push({at: bar.closedAt, priority: 2,
         reason: 'ราคาไปถึง TP1 ' + text(target.price) + ' ก่อน M5 ยืนยัน จึงไม่ได้เข้าแผน'});
-    } else if (stopHit(bar)) {
+    } else if (hitStop) {
       preEvents.push({at: bar.closedAt, priority: 3,
-        reason: 'ราคาแตะ SL ' + text(stopPrice!) + ' ก่อน M5 ยืนยัน จึงไม่ได้เข้าแผน'});
+        reason: 'ราคาแตะจุดผิดทาง ' + text(stopPrice!) + ' ก่อน M5 ยืนยัน จึงไม่ได้เข้าแผน'});
     }
   }
   if (trigger && !crossed(setup.direction, trigger.close, edge))
     preEvents.push({at: trigger.closedAt, priority: 0, reason: 'M5 ปิดกลับที่หรือผ่านขอบ ' + shownEdge});
+  if (trigger && kind === 'reversal' && stopHit(trigger))
+    preEvents.push({at: trigger.closedAt, priority: 1,
+      reason: 'แท่ง M5 แตะจุดผิดทาง ' + text(reversalStop!) + ' ก่อนปิดยืนยัน · โครงสร้างกลับตัวเสียก่อน จึงไม่ได้เข้าแผน'});
   for (const bar of m15Later) {
     if (trigger && bar.closedAt > trigger.closedAt) continue;
     if (!crossed(setup.direction, bar.close, edge))
@@ -209,8 +345,19 @@ function evaluateSetup(chart: ChartAnalysis, setup: Setup & {range: DeskWatchLev
   if (preEvents.length)
     return result('cancelled', preEvents[0].reason, nextSetup, {outcomeAt: preEvents[0].at});
 
-  if (!trigger) return result('retest', 'M15 ปิดพ้น ' + shownEdge + ' แล้ว ยังไม่มี M5 กลับทดสอบและปิดยืนยัน',
-    'รอ M5 แตะ ' + shownEdge + ' และปิด' + (long ? 'เหนือ' : 'ใต้') + 'ขอบเดิม ห้ามไล่ราคา');
+  if (!trigger) {
+    const m1 = checkM1Suppression(chart, setup, target, edge, precision, calendar);
+    if (m1.suppressed)
+      return result('retest', m1.suppressed.reason,
+        'พักแผนจากแผนหลัก · รอ M5 ปิดยืนยันการยกเลิก หรือ Setup ใหม่', {m1: m1.check, suppressed: m1.suppressed});
+    const reason = kind === 'reversal'
+      ? 'M15 ปิดกลับที่ขอบ ' + shownEdge + ' (จุดผิดทาง ' + text(reversalStop!) + ') แล้ว ยังไม่มี M5 กลับทดสอบและปิดยืนยัน'
+      : 'M15 ปิดพ้น ' + shownEdge + ' แล้ว ยังไม่มี M5 กลับทดสอบและปิดยืนยัน';
+    return result('retest', reason,
+      'รอ M5 แตะ ' + shownEdge + ' และปิด' + (long ? 'เหนือ' : 'ใต้') + 'ขอบเดิม' +
+        (kind === 'reversal' ? ' โดยไม่หลุด ' + text(reversalStop!) : '') + ' ห้ามไล่ราคา',
+      {m1: m1.check});
+  }
 
   const settlement = fixed(trigger.close);
   const entryLow = Math.min(edge, settlement);
@@ -303,6 +450,95 @@ function evaluateSetup(chart: ChartAnalysis, setup: Setup & {range: DeskWatchLev
     'ทวนสถานะความเสี่ยงบัญชีก่อนตัดสินใจด้วยตนเอง');
 }
 
+type RankInfo = {
+  tier: number;
+  hasTarget: boolean;
+  netR?: number;
+  room?: number;
+  stopKnownBeforeM5: boolean;
+  setupClosedAt: number;
+  kind: DeskPlanKind;
+  direction: Direction;
+  edge: number;
+};
+const phaseTier: Partial<Record<DeskPhase, number>> = {
+  confirmed: 5, context: 4, price: 3, costs: 2, retest: 1, structure: 0,
+};
+const activePhases = new Set<DeskPhase>(['retest', 'structure', 'costs', 'price', 'context', 'confirmed']);
+const kindOrder: Record<DeskPlanKind, number> = {'breakout-retest': 0, reversal: 1};
+const setupKey = (setup: Setup, fixed: (value: number) => number) =>
+  setup.kind + ':' + setup.direction + ':' + fixed(setup.level.price) + ':' + setup.closedAt;
+const isTerminalPhase = (phase: DeskPhase) =>
+  phase === 'cancelled' || phase === 'completed' || phase === 'rejected';
+const frozenTerminalOf = (result: DeskEntryResult): FrozenTerminal => ({
+  phase: result.phase, reason: result.reason, next: result.next,
+  ...(result.setup ? {setup: result.setup} : {}),
+  ...(result.trigger ? {trigger: result.trigger} : {}),
+  ...(result.plan ? {plan: result.plan} : {}),
+  ...(result.outcome ? {outcome: result.outcome} : {}),
+  ...(result.outcomeAt !== undefined ? {outcomeAt: result.outcomeAt} : {}),
+});
+
+function rankOf(setup: FullSetup, result: DeskEntryResult, fixed: (value: number) => number): RankInfo {
+  const target = setup.evidence?.target;
+  const edge = fixed(setup.level.price);
+  const average = result.volatility?.m15RangeAvg ?? setup.evidence?.m15RangeAvg;
+  const room = target && average && average > 0 ? Math.abs(fixed(target.price) - edge) / average : undefined;
+  return {
+    tier: result.suppressed ? -1 : phaseTier[result.phase] ?? -1,
+    hasTarget: Boolean(target),
+    ...(result.plan?.netR !== undefined ? {netR: result.plan.netR} : {}),
+    ...(room !== undefined ? {room} : {}),
+    stopKnownBeforeM5: setup.kind === 'reversal' || result.trigger !== undefined,
+    setupClosedAt: setup.closedAt,
+    kind: setup.kind,
+    direction: setup.direction,
+    edge,
+  };
+}
+
+function compareRank(a: RankInfo, b: RankInfo) {
+  if (a.tier !== b.tier) return b.tier - a.tier;
+  if (a.hasTarget !== b.hasTarget) return a.hasTarget ? -1 : 1;
+  if (a.netR !== undefined && b.netR !== undefined && a.netR !== b.netR) return b.netR - a.netR;
+  if (a.room !== undefined && b.room !== undefined && a.room !== b.room) return b.room - a.room;
+  if (a.stopKnownBeforeM5 !== b.stopKnownBeforeM5) return a.stopKnownBeforeM5 ? -1 : 1;
+  if (a.setupClosedAt !== b.setupClosedAt) return b.setupClosedAt - a.setupClosedAt;
+  if (a.kind !== b.kind) return kindOrder[a.kind] - kindOrder[b.kind];
+  if (a.direction !== b.direction) return a.direction === 'long' ? -1 : 1;
+  return a.edge - b.edge;
+}
+
+function rankComparison(candidate: RankInfo, winner: RankInfo, selected: boolean) {
+  const kindText = planKindLabel(candidate.kind);
+  if (selected) {
+    return 'อันดับ 1 · ' + kindText + ' ' + (candidate.direction === 'long' ? 'Long' : 'Short') +
+      ' · ระดับความพร้อม ' + candidate.tier +
+      (candidate.netR !== undefined ? ' · Net RR ' + candidate.netR.toFixed(2) : '') +
+      (candidate.room !== undefined ? ' · พื้นที่ถึงแนวกั้น ' + candidate.room.toFixed(2) + '× ช่วง M15 เฉลี่ย' : '') +
+      (candidate.stopKnownBeforeM5 ? ' · มีจุดผิดทางราคาก่อน M5' : '') +
+      ' · กติกา: ' + deskPlanSelectionRule;
+  }
+  if (candidate.tier !== winner.tier)
+    return 'ตกอันดับที่ระดับความพร้อม (' + candidate.tier + ' < ' + winner.tier + ') · ' + kindText;
+  if (candidate.hasTarget !== winner.hasTarget)
+    return 'ตกอันดับที่แนวกั้น TP1 ที่ตรวจได้ (' + (candidate.hasTarget ? 'มี' : 'ขาดหลักฐาน') + ')';
+  if (candidate.netR !== undefined && winner.netR !== undefined && candidate.netR !== winner.netR)
+    return 'ตกอันดับที่ Net RR (' + candidate.netR.toFixed(2) + ' < ' + winner.netR.toFixed(2) + ') · ' + kindText;
+  if (candidate.room !== undefined && winner.room !== undefined && candidate.room !== winner.room)
+    return 'ตกอันดับที่พื้นที่ถึงแนวกั้น (' + candidate.room.toFixed(2) + '× < ' + winner.room.toFixed(2) + '×) · ' + kindText;
+  if (candidate.stopKnownBeforeM5 !== winner.stopKnownBeforeM5)
+    return 'ตกอันดับที่ความชัดของจุดผิดทางก่อน M5 · ' + kindText;
+  if (candidate.setupClosedAt !== winner.setupClosedAt)
+    return 'ตกอันดับที่ Setup เก่ากว่า (' + setupClock.format(candidate.setupClosedAt * 1000) + ' < ' +
+      setupClock.format(winner.setupClosedAt * 1000) + ' ICT) · ' + kindText;
+  if (candidate.kind !== winner.kind)
+    return 'ตกอันดับที่ลำดับชนิดแผนคงที่ · ' + kindText;
+  if (candidate.direction !== winner.direction)
+    return 'ตกอันดับที่ลำดับทิศทางคงที่ · ' + kindText + ' ' + candidate.direction;
+  return 'ตกอันดับที่ระดับคงที่ · ' + kindText + ' ' + candidate.edge.toFixed(2);
+}
+
 /** Evaluate the sequence from settled Eightcap bars. No inferred fills or model-generated price levels. */
 export function deskEntryPlan(chart: ChartAnalysis, live: LiveReference = {now: chart.asOf, quote: chart.bidAsk},
   previous?: DeskEntryResult): DeskEntryResult {
@@ -317,11 +553,11 @@ export function deskEntryPlan(chart: ChartAnalysis, live: LiveReference = {now: 
   const average = averageRange(recentM15);
   const volatility = average !== undefined ? {m15Bars: recentM15.length, m15RangeAvg: average} : undefined;
   const quote = chart.mode === 'live' ? live.quote : undefined;
-  let evidence: Omit<DeskEntryResult, 'phase' | 'reason' | 'next'> = {
+  const evidence: Omit<DeskEntryResult, 'phase' | 'reason' | 'next'> = {
     levels, lastM15, lastM5, quote, context, ...(volatility ? {volatility} : {}),
   };
   const result = (phase: DeskPhase, reason: string, next: string,
-    extra: {outcome?: DeskOutcome; outcomeAt?: number} = {}): DeskEntryResult =>
+    extra: {outcome?: DeskOutcome; outcomeAt?: number; m1?: DeskM1Check; suppressed?: DeskSuppressedPlan} = {}): DeskEntryResult =>
     ({...evidence, phase, reason, next, ...extra});
   const refresh = 'เมื่อฟีดพร้อม กดวิเคราะห์ใหม่เพื่อทวนแท่งปิดและราคา';
   const now = chart.mode === 'live' ? Math.max(chart.asOf, live.now) : chart.asOf;
@@ -347,8 +583,9 @@ export function deskEntryPlan(chart: ChartAnalysis, live: LiveReference = {now: 
     if (liveQuote.time < chart.asOf - maxQuoteAge) return result('unavailable', 'ราคา Eightcap มาก่อนช่วงแผน', refresh);
   }
 
-  const fixed = (value: number) => Number(value.toFixed(chart.pricePrecision ?? 2));
-  const text = (value: number) => value.toFixed(chart.pricePrecision ?? 2);
+  const precision = chart.pricePrecision ?? 2;
+  const fixed = (value: number) => Number(value.toFixed(precision));
+  const text = (value: number) => value.toFixed(precision);
   const crossed = (direction: Direction, price: number, edge: number) =>
     direction === 'long' ? fixed(price) > fixed(edge) : fixed(price) < fixed(edge);
   const contextMode = chart.timeframeSeconds !== M15;
@@ -393,38 +630,49 @@ export function deskEntryPlan(chart: ChartAnalysis, live: LiveReference = {now: 
     : 'รอ M15 ปิดพ้นแนวที่ตรวจได้ แล้วรอ M5 กลับมาทดสอบขอบเดิม';
   const nextSetup = 'รอ M15 ปิดให้เกิด Setup ใหม่';
 
-  function findSetup(afterClosedAt?: number) {
-    let found: (Setup & {range: DeskWatchLevel[]; evidence: SetupEvidence}) | undefined;
+  function findSetups() {
+    const found: FullSetup[] = [];
     let incomplete = 0;
     for (const bar of m15Raw.filter(item => item.closedAt >= oldestM5)) {
-      if (afterClosedAt !== undefined && bar.closedAt <= afterClosedAt) continue;
-      if (found) {
-        const active = found;
-        const brokeBack = !crossed(active.direction, bar.close, active.level.price) ||
-          m5.some(candle => candle.time >= active.closedAt && candle.closedAt <= bar.closedAt &&
-            !crossed(active.direction, candle.close, active.level.price));
-        if (!brokeBack) continue;
-      }
       const ready = candidateEvidenceAt(bar);
       if (!ready) { incomplete++; continue; }
       const {m15Pre, h1Pre, range} = ready;
-      const level = range.find(item =>
-        crossed(item.side === 'upper' ? 'long' : 'short', bar.close, item.price));
-      if (!level) continue;
-      const direction: Direction = level.side === 'upper' ? 'long' : 'short';
       const sessions = sessionsBefore(chart, canonicalM15, bar.time, calendar, contextMode);
-      const target = findTarget(direction, fixed(bar.close), m15Pre, h1Pre, sessions, fixed, crossed);
       const setupAverage = averageRange(m15Basis
         .filter(item => analysisPeriodWindow(item.time, M15, calendar).close <= bar.closedAt).slice(-8));
-      found = {direction, level, closedAt: bar.closedAt, range,
-        evidence: {signalBar: {time: bar.time, open: bar.open, high: bar.high, low: bar.low, close: bar.close},
-          m15: m15Pre, h1: h1Pre, ...(target ? {target} : {}),
-          ...(setupAverage !== undefined ? {m15RangeAvg: setupAverage} : {})}};
+      const make = (direction: Direction, level: DeskWatchLevel, kind: DeskPlanKind): FullSetup => {
+        const target = findTarget(direction, fixed(bar.close), m15Pre, h1Pre, sessions, fixed, crossed);
+        return {direction, level, closedAt: bar.closedAt, kind, range,
+          evidence: {signalBar: {time: bar.time, open: bar.open, high: bar.high, low: bar.low, close: bar.close},
+            m15: m15Pre, h1: h1Pre, ...(target ? {target} : {}),
+            ...(setupAverage !== undefined ? {m15RangeAvg: setupAverage} : {})}};
+      };
+      const upper = range.find(item => item.side === 'upper');
+      const lower = range.find(item => item.side === 'lower');
+      const upperPrice = upper ? fixed(upper.price) : undefined;
+      const lowerPrice = lower ? fixed(lower.price) : undefined;
+      const close = fixed(bar.close);
+      const open = fixed(bar.open);
+      // Breakout-retest: existing rule, M15 closes beyond a verified watch level.
+      if (upper && upperPrice !== undefined && close > upperPrice)
+        found.push(make('long', upper, 'breakout-retest'));
+      if (lower && lowerPrice !== undefined && close < lowerPrice)
+        found.push(make('short', lower, 'breakout-retest'));
+      // Reversal at an edge: the M15 candle wick penetrates the verified level
+      // (so the structural stop sits outside the edge) and closes back on the
+      // original side, in the rejection direction. A bar that closes beyond
+      // the opposite edge is a breakout, not a reversal.
+      if (lower && lowerPrice !== undefined && fixed(bar.low) < lowerPrice && close > lowerPrice &&
+          (!upper || upperPrice === undefined || close <= upperPrice) && close > open)
+        found.push(make('long', lower, 'reversal'));
+      if (upper && upperPrice !== undefined && fixed(bar.high) > upperPrice && close < upperPrice &&
+          (!lower || lowerPrice === undefined || close >= lowerPrice) && close < open)
+        found.push(make('short', upper, 'reversal'));
     }
     return {found, incomplete};
   }
 
-  const evaluate = (setupArg: Setup & {range: DeskWatchLevel[]; evidence: SetupEvidence}) => {
+  const evaluate = (setupArg: FullSetup) => {
     const later = m15Basis.filter(bar => bar.closedAt > setupArg.closedAt);
     // Keep `levels` as the fresh next-bar watch levels from closed bars. The
     // active setup keeps its frozen edge/range inside `setup` for its history.
@@ -432,37 +680,184 @@ export function deskEntryPlan(chart: ChartAnalysis, live: LiveReference = {now: 
       {...evidence, setup: setupArg}, waitForSetup, nextSetup, refresh);
   };
 
-  // Continue a previously confirmed setup with its frozen evidence. A rolling
-  // window may remove the bars that formed it; this path never re-derives its
-  // level, source, or time from the shorter history.
-  const priorSetup = previous?.setup?.evidence && previous.setup.range ? previous.setup as Setup & {range: DeskWatchLevel[]; evidence: SetupEvidence} : undefined;
-  if (priorSetup && lastM15 >= (previous!.lastM15 ?? 0) && lastM5 >= (previous!.lastM5 ?? 0)) {
-    const terminal = previous!.phase === 'cancelled' || previous!.phase === 'completed' || previous!.phase === 'rejected';
-    if (terminal) {
-      const newer = findSetup(previous!.lastM15 ?? priorSetup.closedAt);
-      if (newer.found) {
-        const nextResult = evaluate(newer.found);
-        const oldLabel = setupLabel(priorSetup, chart.pricePrecision ?? 2);
-        return {...nextResult,
-          previousPlan: {closedAt: priorSetup.closedAt, direction: priorSetup.direction, level: fixed(priorSetup.level.price),
-            phase: previous!.phase, ...(previous!.outcome ? {outcome: previous!.outcome} : {}),
-            ...(previous!.outcomeAt !== undefined ? {outcomeAt: previous!.outcomeAt} : {})},
-          reason: 'Setup ใหม่ (คนละแผนกับ Setup เดิม ' + oldLabel + ') · ' + nextResult.reason};
-      }
-      const freshLevels = chartDeskWatchLevels(chart, lastM15 ?? chart.asOf);
-      return {...previous!, levels: freshLevels, lastM15: lastM15 ?? previous!.lastM15, lastM5: lastM5 ?? previous!.lastM5,
-        quote, context, ...(volatility ? {volatility} : {})};
-    }
-    return evaluate(priorSetup);
-  }
+  // Keep the prior setup's frozen evidence (level, range, target, signal bar)
+  // and evaluate it as one more candidate against the current snapshot. A
+  // rolling window may remove the bars that formed it, so it is never
+  // re-derived from the shorter history; it also must not bypass current
+  // candidates or ranking.
+  const priorSetup = previous?.setup?.evidence && previous.setup.range
+    ? {...previous.setup, kind: previous.setup.kind ?? 'breakout-retest'} as FullSetup : undefined;
+  const priorTerminal = Boolean(previous && isTerminalPhase(previous.phase));
+  // Only carry prior evidence forward when the snapshot covers its setup and
+  // is at least as recent as every piece of evidence that produced it. This
+  // keeps bars, quotes or outcomes from a later cutoff from leaking into a
+  // rewound snapshot.
+  const previousKnownAt = previous ? Math.max(previous.lastM15 ?? 0, previous.lastM5 ?? 0,
+    previous.quote?.time ?? 0, previous.outcomeAt ?? 0) : 0;
+  const priorUsable = Boolean(priorSetup && previous && lastM15 !== undefined && lastM5 !== undefined &&
+    previous.lastM15 !== undefined && previous.lastM5 !== undefined && previousKnownAt <= chart.asOf &&
+    lastM15 >= previous.lastM15 && lastM5 >= previous.lastM5 && priorSetup.closedAt <= chart.asOf);
+  const priorKey = priorUsable ? setupKey(priorSetup!, fixed) : undefined;
 
-  const {found: setup, incomplete} = findSetup();
-  if (!setup) {
+  // Terminal results already known in this Live scope stay frozen history even
+  // when a newer usable plan becomes primary and the older setup bar is still
+  // in the search window. A returning quote or a fresh evaluation of that bar
+  // must never turn it into an enterable plan again.
+  const inheritedTerminals: FrozenTerminal[] = [];
+  if (priorUsable && previous) {
+    const inheritedKeys = new Set<string>();
+    for (const plan of previous.terminalPlans ?? []) {
+      if (!plan.setup) continue;
+      const key = setupKey(plan.setup as FullSetup, fixed);
+      if (inheritedKeys.has(key)) continue;
+      inheritedKeys.add(key);
+      inheritedTerminals.push(plan);
+    }
+    if (priorTerminal && priorSetup) {
+      const key = setupKey(priorSetup, fixed);
+      if (!inheritedKeys.has(key)) {
+        inheritedKeys.add(key);
+        inheritedTerminals.unshift(frozenTerminalOf(previous));
+      }
+    }
+  }
+  const terminalByKey = new Map<string, FrozenTerminal>();
+  for (const plan of inheritedTerminals) if (plan.setup)
+    terminalByKey.set(setupKey(plan.setup as FullSetup, fixed), plan);
+  const terminalResult = (plan: FrozenTerminal): DeskEntryResult => ({
+    ...evidence, phase: plan.phase, reason: plan.reason, next: plan.next,
+    ...(plan.setup ? {setup: plan.setup} : {}),
+    ...(plan.trigger ? {trigger: plan.trigger} : {}),
+    ...(plan.plan ? {plan: plan.plan} : {}),
+    ...(plan.outcome ? {outcome: plan.outcome} : {}),
+    ...(plan.outcomeAt !== undefined ? {outcomeAt: plan.outcomeAt} : {}),
+  });
+
+  const {found: setups, incomplete} = findSetups();
+  const evaluated: {setup: FullSetup; result: DeskEntryResult}[] = [];
+  const seen = new Set<string>();
+  let priorResult: DeskEntryResult | undefined;
+  if (priorUsable && priorSetup && previous) {
+    priorResult = priorTerminal
+      ? terminalResult({...frozenTerminalOf(previous), setup: priorSetup})
+      : evaluate(priorSetup);
+    evaluated.push({setup: priorSetup, result: priorResult});
+    seen.add(priorKey!);
+  }
+  for (const setup of setups) {
+    const key = setupKey(setup, fixed);
+    if (seen.has(key) || key === priorKey) continue;
+    seen.add(key);
+    const frozen = terminalByKey.get(key);
+    if (frozen?.setup) evaluated.push({setup: frozen.setup as FullSetup, result: terminalResult(frozen)});
+    else evaluated.push({setup, result: evaluate(setup)});
+  }
+  for (const plan of inheritedTerminals) {
+    if (!plan.setup) continue;
+    const key = setupKey(plan.setup as FullSetup, fixed);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    evaluated.push({setup: plan.setup as FullSetup, result: terminalResult(plan)});
+  }
+  if (!evaluated.length) {
     if (incomplete > 0)
       return result('unavailable', 'ประวัติ M15 ก่อนแท่ง Setup ไม่ครบ (ต้องมีอย่างน้อย ' + m15PlanLookback +
         ' แท่งปิดก่อน Setup) จึงไม่ยืนยัน Setup เดิม และไม่สร้างระดับใหม่จากหน้าต่างที่เลื่อน',
         'รอ M15 ปิดใหม่ที่มีประวัติก่อน Setup ครบ หรือเริ่ม Replay ที่มีประวัติย้อนหลังพอ');
     return result('setup', 'ยังไม่มี M15 ปิดพ้นแนวที่ตรวจได้', waitForSetup);
   }
-  return evaluate(setup);
+
+  const withRanks = evaluated.map(item => ({...item, rank: rankOf(item.setup, item.result, fixed)}));
+  const active = withRanks.filter(item => !item.result.suppressed && activePhases.has(item.result.phase));
+  const parked = withRanks.filter(item => Boolean(item.result.suppressed));
+  const byRank = [...withRanks].sort((a, b) => compareRank(a.rank, b.rank));
+  const selected = active.length ? active.slice().sort((a, b) => compareRank(a.rank, b.rank))[0]
+    : parked.length ? parked.slice().sort((a, b) => compareRank(a.rank, b.rank))[0]
+    : [...withRanks].sort((a, b) => b.setup.closedAt - a.setup.closedAt ||
+      compareRank(a.rank, b.rank))[0];
+  const winnerRank = selected.rank;
+  const selectedKey = setupKey(selected.setup, fixed);
+
+  let selectedResult = selected.result;
+  if (priorResult && selected.setup) {
+    const selectedUsable = !selectedResult.suppressed && activePhases.has(selectedResult.phase);
+    const priorEnded = !priorResult.suppressed && isTerminalPhase(priorResult.phase);
+    let old: {setup: Setup; phase: DeskPhase; outcome?: DeskOutcome; outcomeAt?: number} | undefined;
+    if (selectedUsable && priorSetup && priorKey && priorKey !== selectedKey && priorEnded) {
+      old = {setup: priorSetup, phase: priorResult.phase,
+        ...(priorResult.outcome ? {outcome: priorResult.outcome} : {}),
+        ...(priorResult.outcomeAt !== undefined ? {outcomeAt: priorResult.outcomeAt} : {})};
+    } else if (selectedUsable) {
+      const ended = inheritedTerminals.filter(plan => plan.setup &&
+        setupKey(plan.setup as FullSetup, fixed) !== selectedKey && isTerminalPhase(plan.phase))
+        .sort((a, b) => ((b.outcomeAt ?? b.setup!.closedAt) - (a.outcomeAt ?? a.setup!.closedAt)) ||
+          (b.setup!.closedAt - a.setup!.closedAt));
+      const plan = ended[0];
+      if (plan?.setup) old = {setup: plan.setup, phase: plan.phase,
+        ...(plan.outcome ? {outcome: plan.outcome} : {}),
+        ...(plan.outcomeAt !== undefined ? {outcomeAt: plan.outcomeAt} : {})};
+    }
+    if (old) {
+      const oldLabel = setupLabel(old.setup, precision);
+      selectedResult = {...selectedResult,
+        previousPlan: {closedAt: old.setup.closedAt, direction: old.setup.direction, level: fixed(old.setup.level.price),
+          phase: old.phase,
+          ...(old.outcome ? {outcome: old.outcome} : {}),
+          ...(old.outcomeAt !== undefined ? {outcomeAt: old.outcomeAt} : {})},
+        reason: 'Setup ใหม่ (คนละแผนกับ Setup เดิม ' + oldLabel + ') · ' + selectedResult.reason};
+    }
+  }
+
+  const parkedPlans = parked.slice().sort((a, b) => compareRank(a.rank, b.rank))
+    .map(item => item.result.suppressed!);
+  const selectedActive = Boolean(!selected.result.suppressed && activePhases.has(selected.result.phase));
+  const candidates: DeskPlanChoice[] = byRank.map(item => {
+    const isSelected = setupKey(item.setup, fixed) === selectedKey;
+    const eligible = Boolean(!item.result.suppressed && activePhases.has(item.result.phase));
+    const status: DeskPlanChoice['status'] = item.result.suppressed ? 'parked'
+      : eligible ? 'eligible'
+      : item.result.phase === 'unavailable' ? 'unavailable' : 'terminal';
+    const excludedReason = status === 'eligible' ? undefined
+      : status === 'parked' ? item.result.suppressed!.reason
+      : status === 'unavailable' ? item.result.reason
+      : 'แผนจบแล้ว: ' + item.result.reason;
+    const rankReason = isSelected && !selectedActive
+      ? (selected.result.suppressed
+        ? 'พักแผนจากหลักฐาน M1 · ไม่ใช่แผนหลัก · ' + planKindLabel(item.setup.kind) + ' ' + item.setup.direction
+        : 'แสดงเป็นแผนล่าสุดที่จบแล้ว · ' + planKindLabel(item.setup.kind) + ' ' + item.setup.direction +
+          ' · กติกา: ' + deskPlanSelectionRule)
+      : rankComparison(item.rank, winnerRank, isSelected);
+    return {
+      kind: item.setup.kind, direction: item.setup.direction, edge: fixed(item.setup.level.price),
+      setupClosedAt: item.setup.closedAt, phase: item.result.phase, status,
+      ...(item.setup.evidence?.target ? {target: fixed(item.setup.evidence.target.price),
+        targetSource: item.setup.evidence.target.source + ' · ' + item.setup.evidence.target.kind} : {}),
+      ...(item.rank.netR !== undefined ? {netR: item.rank.netR} : {}),
+      ...(item.rank.room !== undefined ? {barrierRoomMultiple: item.rank.room} : {}),
+      stopKnownBeforeM5: item.rank.stopKnownBeforeM5, selected: isSelected,
+      ...(item.result.outcome ? {outcome: item.result.outcome} : {}),
+      ...(item.result.outcomeAt !== undefined ? {outcomeAt: item.result.outcomeAt} : {}),
+      ...(excludedReason ? {excludedReason} : {}),
+      rankReason,
+    };
+  });
+
+  const terminalPlans: FrozenTerminal[] = [];
+  const terminalKeys = new Set<string>();
+  for (const item of evaluated) {
+    if (item.result.suppressed || !isTerminalPhase(item.result.phase)) continue;
+    const key = setupKey(item.setup, fixed);
+    if (terminalKeys.has(key)) continue;
+    terminalKeys.add(key);
+    terminalPlans.push(frozenTerminalOf(item.result));
+  }
+  terminalPlans.sort((a, b) => ((a.setup?.closedAt ?? 0) - (b.setup?.closedAt ?? 0)) ||
+    (setupKey(a.setup as FullSetup, fixed).localeCompare(setupKey(b.setup as FullSetup, fixed))));
+  selectedResult = {
+    ...selectedResult,
+    ...(parkedPlans.length ? {parkedPlans} : {}),
+    candidates,
+    ...(terminalPlans.length ? {terminalPlans} : {}),
+  };
+  return selectedResult;
 }

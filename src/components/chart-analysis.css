@@ -384,3 +384,21 @@
 .chart-analysis-dialog-desk :is(.desk-full-report, .chart-analysis-context, .desk-register-panel) > summary {
   padding-block: .65rem;
 }
+.desk-observation {display: grid; gap: .3rem; margin: .45rem 0 .15rem; color: #e2e8f0; font-size: .9rem; line-height: 1.45;}
+.desk-observation p {margin: 0;}
+.desk-observation strong {color: #f3d082;}
+.desk-plan-meta {display: grid; gap: .28rem; margin: .4rem 0 .15rem; padding: .45rem .55rem; border: 1px dashed #3b4a5e; border-radius: .4rem; background: rgba(15, 26, 39, .55); color: #dbe5f1; font-size: .88rem; line-height: 1.45;}
+.desk-plan-meta div {display: grid; grid-template-columns: minmax(7.5rem, 11rem) minmax(0, 1fr); gap: .2rem .6rem;}
+.desk-plan-meta dt {color: #9fb0c4; font-weight: 600;}
+.desk-plan-meta dd {margin: 0; overflow-wrap: anywhere;}
+.desk-parked {margin: .35rem 0 .55rem; padding: .45rem .6rem; border: 1px solid #6b4e2a; border-inline-start: 3px solid #e5a95c; border-radius: .45rem; background: rgba(229, 169, 92, .08); color: #f1dfc2; font-size: .88rem; line-height: 1.45;}
+.desk-parked p {margin: .15rem 0;}
+.desk-parked-item {margin: .35rem 0; padding-top: .3rem; border-top: 1px dashed #5b4a34;}
+.desk-parked-item small {display: block; color: #aebdd0; line-height: 1.4;}
+@media (max-width: 600px) {
+  .desk-plan-meta div {grid-template-columns: 1fr; gap: .05rem;}
+}
+.desk-m1-limitation {margin: .3rem 0 .5rem; padding: .4rem .55rem; border-inline-start: 3px solid #94a3b8; border-radius: .35rem; background: rgba(148, 163, 184, .1); color: #cbd5e1; font-size: .86rem; line-height: 1.45;}
+.desk-m1-limitation strong {color: #e2e8f0;}
+.desk-plan-audit li {margin: .28rem 0;}
+.desk-plan-audit .desk-plan-source {overflow-wrap: anywhere;}

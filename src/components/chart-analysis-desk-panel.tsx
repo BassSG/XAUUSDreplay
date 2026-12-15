@@ -1,7 +1,7 @@
 import {analysisPeriodWindow, type ChartAnalysis, type ChartAnalysisResult} from '../lib/chart-analysis';
 import {deskSections, deskSourceLabels, type DeskSourceKey, type DeskSourceState, type DeskSourceStatus} from '../lib/chart-analysis-desk';
 import {chartDeskFrameRows, chartDeskLevels, chartDeskVisibleText} from '../lib/desk-chart-levels';
-import type {DeskEntryResult, DeskGate} from '../lib/desk-entry-plan';
+import {deskPlanSelectionRule, type DeskEntryResult, type DeskGate} from '../lib/desk-entry-plan';
 import type {DeskActivePlan, DeskOldPlan, DeskWatchBrief, DeskWatchZone} from '../lib/desk-watch-brief';
 import type {chartDeskOutlook} from '../lib/desk-chart-outlook';
 import type {DeskCollection} from '../lib/desk-sources';
@@ -70,15 +70,19 @@ function OldPlanBlock({plan}: {plan: DeskOldPlan}) {
 function ActivePlanBlock({plan, showMatrix = true}: {plan: DeskActivePlan; showMatrix?: boolean}) {
   const long = plan.direction === 'long';
   const heading = plan.stage === 'confirmed' ? 'แผนที่ยืนยันครบ · พร้อมพิจารณา'
-    : plan.stage === 'retest' ? 'แผนที่กำลังรอจังหวะ · ยังไม่เข้า'
+    : plan.stage === 'retest' ? 'แผนหลักที่กำลังรอจังหวะ · ยังไม่เข้า'
     : plan.stage === 'evidence' ? 'Setup ที่รอหลักฐานเพิ่ม · ยังไม่เข้า'
     : 'แผนที่รอเงื่อนไข · ยังไม่ผ่าน';
-  return <section className="desk-active-plan" data-desk-active-plan data-stage={plan.stage} data-direction={plan.direction}>
-    <h4>{heading}</h4>
+  return <section className="desk-active-plan" data-desk-active-plan data-stage={plan.stage}
+    data-direction={plan.direction} data-plan-kind={plan.kind}>
+    <h4>{heading} · {plan.kindLabel}</h4>
     <p className="desk-sequence">
-      {long ? 'Long' : 'Short'} · M15 ปิดยืนยัน {stampShort(plan.setupClosedAt)} · ขอบ {plan.edgeText} ({plan.edgeSourceRef})
+      {long ? 'Long' : 'Short'} · {plan.kindLabel} · M15 ปิดยืนยัน {stampShort(plan.setupClosedAt)} · ขอบ {plan.edgeText} ({plan.edgeSourceRef})
       {' → ' + (plan.triggerClosedAt ? 'M5 ทดสอบและปิดยืนยัน ' + stampShort(plan.triggerClosedAt) : 'รอ M5 ทดสอบและปิดยืนยัน')}
     </p>
+    <p className="desk-plan-condition" data-plan-field="m5-event"><strong>เหตุการณ์ M5 ที่ต้องเห็น:</strong> {plan.m5Event}</p>
+    <p className="desk-plan-invalidation" data-plan-field="invalidation"><strong>จุดยกเลิก:</strong> {plan.invalidation}</p>
+    <p className="desk-plan-invalidation" data-plan-field="review"><strong>ทบทวน/หมดอายุ:</strong> {plan.reviewAtText}</p>
     {showMatrix && (plan.candidate ? <PlanMatrix candidate={plan.candidate}/> : <dl className="desk-decision-matrix" data-desk-plan-matrix>
       <div><dt>ขอบ Setup</dt><dd data-plan-field="edge">{plan.edgeText}</dd></div>
       <div><dt>แนวกั้นแรก / TP1 ที่ตรวจไว้</dt><dd data-plan-field="tp1">{plan.barrier ? plan.barrier.priceText : 'ยังไม่มี'}
@@ -223,9 +227,26 @@ export function DeskAnalysisReport({chart, answer, outlook, entry, brief, collec
     <div className="desk-executive" data-desk-phase={phase} data-desk-status={brief.status} data-desk-focus-kind={focus.kind}>
       <div className="desk-executive-head"><h3>{brief.headline}</h3><strong className="desk-wait-chip" data-state={status}>{status}</strong></div>
       <p className="desk-short-reason" data-desk-reason>{brief.shortReason}</p>
-      <section className="desk-focus" data-desk-focus data-focus-kind={focus.kind} aria-label="สิ่งที่ต้องเฝ้าหรือเหตุผลที่ยังไม่มีจุดเข้า">
+      <section className="desk-focus" data-desk-focus data-focus-kind={focus.kind}
+        data-observation-side={focus.observation?.side}
+        data-frame-low={brief.frame ? brief.frame.bar.low : undefined}
+        data-frame-high={brief.frame ? brief.frame.bar.high : undefined}
+        aria-label="สิ่งที่ต้องเฝ้าหรือเหตุผลที่ยังไม่มีจุดเข้า">
         <h4 data-desk-next>{focus.title}</h4>
-        {focus.note && <p className="desk-focus-note">{focus.note}</p>}
+        {focus.note && !focus.observation && <p className="desk-focus-note">{focus.note}</p>}
+        {focus.observation && <div className="desk-observation" data-desk-observation
+          data-zone-low={focus.observation.side === 'upper' ? focus.observation.edgeText : focus.observation.barrierText}
+          data-zone-high={focus.observation.side === 'upper' ? focus.observation.barrierText : focus.observation.edgeText}>
+          <p data-observation-zone><strong>โซนสังเกต:</strong> {focus.observation.zoneText} · {focus.observation.noSideText}</p>
+          <p data-observation-next><strong>แท่งที่ต้องดู:</strong> {focus.observation.nextEvent}</p>
+          <p data-observation-invalidation><strong>จุดยกเลิก:</strong> {focus.observation.invalidation}</p>
+          <p data-observation-review><strong>เวลาทบทวน:</strong> {focus.observation.reviewText}</p>
+        </div>}
+        {!focus.observation && focus.m5Event && <dl className="desk-plan-meta" data-desk-plan-meta>
+          <div><dt>เหตุการณ์ M5 ที่ต้องเห็น</dt><dd data-desk-m5-event>{focus.m5Event}</dd></div>
+          {focus.invalidation && <div><dt>จุดยกเลิก</dt><dd data-desk-invalidation>{focus.invalidation}</dd></div>}
+          {focus.reviewText && <div><dt>ทบทวน/หมดอายุ</dt><dd data-desk-review>{focus.reviewText}</dd></div>}
+        </dl>}
         {focus.levels.length > 0 && <ul className="desk-focus-levels">
           {focus.levels.map(level => <li key={level.side + level.label + level.priceText}
             data-focus-side={level.side} data-focus-price={level.priceText} data-focus-tone={level.tone}>
@@ -253,6 +274,24 @@ export function DeskAnalysisReport({chart, answer, outlook, entry, brief, collec
           <PlanMatrix candidate={focus.plan}/>
         </div>}
       </section>
+      {brief.m1 && (brief.m1.status === 'missing' || brief.m1.status === 'gap') &&
+        <p className="desk-m1-limitation" data-desk-m1-limitation data-m1-status={brief.m1.status}>
+          <strong>ประเมินด้วย M15/M5 ตามกฎเดิม · ข้อจำกัด M1:</strong> {brief.m1.detail}
+        </p>}
+      {brief.parkedPlans.length > 0 && <section className="desk-parked" data-desk-parked aria-label="แผนที่ถูกพักจากหลักฐาน M1">
+        <p data-desk-parked-summary><strong>พักแผนจากแผนหลัก ({brief.parkedPlans.length}):</strong>{' '}
+          {brief.parkedPlans.map(plan => plan.kind === 'reversal' ? 'กลับตัวที่ขอบ' : 'ทะลุแล้วย่อ').join(' · ')}
+          {' '}· M1 ระงับก่อน M5 ยืนยัน · ไม่มี trigger หรือ fill · รอ M5 ปิดยืนยันการยกเลิก</p>
+        <details className="desk-diagnostics" data-desk-parked-details>
+          <summary>หลักฐาน M1 ของแผนที่พัก · ไม่ใช่แผนหลัก</summary>
+          {brief.parkedPlans.map((plan, index) => <div key={index} className="desk-parked-item" data-parked-kind={plan.kind}
+            data-parked-direction={plan.direction} data-parked-edge={plan.edge} data-parked-m1-close={plan.barClosedAt}>
+            <p>{plan.reason}</p>
+            <small>M1 แท่ง {stamp(plan.barTime)} ICT · High {plan.barHigh.toFixed(precision)} / Low {plan.barLow.toFixed(precision)}
+              {' '}· ขอบ {plan.edge.toFixed(precision)} · TP1 {plan.target.toFixed(precision)} · ไม่ใช่กำไรหรือ fill</small>
+          </div>)}
+        </details>
+      </section>}
       <p className="desk-reference" data-desk-reference>
         {chart.source ?? 'ไม่ทราบแหล่งข้อมูล'} · {chart.mode === 'replay' ? 'Replay ย้อนหลัง · เวลาจำลอง' : 'Live'}
         {' · แท่งปิดล่าสุด M15 ' + stamp(brief.reference.lastM15) + ' / M5 ' + stamp(brief.reference.lastM5)}
@@ -274,6 +313,21 @@ export function DeskAnalysisReport({chart, answer, outlook, entry, brief, collec
       {brief.activePlan && <details className="desk-diagnostics desk-active-plan-details" data-desk-active-plan-details>
         <summary>รายละเอียดแผนที่กำลังติดตาม · {brief.activePlan.stage === 'confirmed' ? 'ยืนยันครบแล้ว' : 'ยังไม่เข้า'}</summary>
         <ActivePlanBlock plan={brief.activePlan} showMatrix={false}/>
+      </details>}
+      {entry.candidates && entry.candidates.length > 0 && <details className="desk-diagnostics desk-plan-audit" data-desk-plan-audit>
+        <summary>แผนที่ค้นพบ · เหตุผลคัดออก/จัดอันดับ ({entry.candidates.length})</summary>
+        <ul className="chart-analysis-desk-list">
+          {entry.candidates.map((candidate, index) => <li key={index} data-candidate-status={candidate.status}
+            data-candidate-selected={candidate.selected ? 'true' : 'false'} data-candidate-kind={candidate.kind}
+            data-candidate-direction={candidate.direction} data-candidate-edge={candidate.edge}>
+            <strong>{candidate.kind === 'reversal' ? 'กลับตัวที่ขอบ' : 'ทะลุแล้วย่อ'} {candidate.direction === 'long' ? 'Long' : 'Short'}
+              {' '}{candidate.edge.toFixed(precision)}</strong>
+            {' · '}{candidate.phase}{' · '}{candidate.status === 'eligible' ? 'ใช้ได้' : candidate.status === 'parked' ? 'พักแผน'
+              : candidate.status === 'unavailable' ? 'ประเมินไม่ได้' : 'จบแล้ว'}{candidate.selected ? ' · แผนหลัก' : ''}
+            <small className="desk-plan-source">{candidate.rankReason}{candidate.excludedReason ? ' · ' + candidate.excludedReason : ''}</small>
+          </li>)}
+        </ul>
+        <p className="muted">กติกาคงที่: {deskPlanSelectionRule}</p>
       </details>}
       {brief.watchZones.length > 0 && <details className="desk-diagnostics desk-watch-details" data-desk-watch-details>
         <summary>รายละเอียดโซนเฝ้า · ที่มา เงื่อนไข และจุดยกเลิก ({brief.watchZones.length})</summary>
@@ -389,6 +443,9 @@ export function DeskAnalysisReport({chart, answer, outlook, entry, brief, collec
                   : ' → ขาดแนวกั้นแรก')).join(' · ')
                 : brief.noZoneReason ?? 'ยังไม่มีโซนเฝ้าหลัก'}</li>
               <li>สถานะเวลา · {brief.reference.expiryLabel}</li>
+              <li data-desk-m1-detail>M1 (ตัวระงับก่อน M5 เท่านั้น) · {brief.m1
+                ? (brief.m1.status === 'suppressed' ? 'พักแผน: ' : brief.m1.status === 'clear' ? 'ตรวจแล้ว: ' : 'ขาด/ไม่ใช้: ') + brief.m1.detail
+                : 'ไม่ได้ตรวจ M1 ในจังหวะนี้'}</li>
               <li>DXY · {gateLabel(context.dxy)} · {context.dxy.detail}</li>
               <li>SPDR/ETF · {gateLabel(context.spdr)} · {context.spdr.detail}</li>
               <li>ข่าว/ปฏิทิน · {gateLabel(context.news)} · {context.news.detail}</li>

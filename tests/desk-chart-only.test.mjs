@@ -532,9 +532,16 @@ test('pre-trigger validity and post-trigger structure invalidation keep event or
         bar(asOf + 300, 107, 126, 106, 109),
         bar(asOf + 600, 107, 108, 106, 107),
       ]}));
-    assert.equal(targetBeforeM15Break.phase, 'completed');
-    assert.equal(targetBeforeM15Break.outcome, 'target');
-    assert.equal(targetBeforeM15Break.outcomeAt, asOf + 600);
+    const oldBreakout = targetBeforeM15Break.candidates.find(candidate =>
+      candidate.kind === 'breakout-retest' && candidate.direction === side);
+    assert.equal(oldBreakout.status, 'terminal');
+    assert.equal(oldBreakout.phase, 'completed');
+    assert.equal(oldBreakout.outcome, 'target');
+    assert.equal(oldBreakout.outcomeAt, asOf + 600, 'the finished breakout keeps its earlier target event in the audit');
+    assert.equal(targetBeforeM15Break.phase, 'retest');
+    assert.equal(targetBeforeM15Break.setup.kind, 'reversal');
+    assert.equal(targetBeforeM15Break.trigger, undefined);
+    assert.match(targetBeforeM15Break.reason, /M15 ปิดกลับที่ขอบ/);
   }
 });
 
@@ -643,12 +650,20 @@ test('an earlier pre-trigger TP1 touch is not rewritten by a later close back ac
       bar(asOf + 300, 107, 108, 104, 106),
       bar(asOf + 600, 107, 108, 101, 103),
     ]}));
-    assert.equal(result.phase, 'cancelled');
+    const oldBreakout = result.candidates.find(candidate =>
+      candidate.kind === 'breakout-retest' && candidate.direction === side);
+    assert.equal(oldBreakout.status, 'terminal');
+    assert.equal(oldBreakout.phase, 'cancelled');
+    assert.equal(oldBreakout.outcome, undefined);
+    assert.equal(oldBreakout.outcomeAt, asOf + 300);
+    assert.match(oldBreakout.excludedReason, new RegExp('TP1 ' + tp.replace('.', '\\.')));
+    assert.match(oldBreakout.excludedReason, /ก่อน M5 ยืนยัน/);
+    assert.equal(result.phase, 'retest', 'a newer valid reversal setup can become primary; the old breakout stays terminal history');
+    assert.equal(result.setup.kind, 'reversal');
     assert.equal(result.outcome, undefined);
     assert.equal(result.trigger, undefined);
     assert.equal(result.plan, undefined);
-    assert.equal(result.outcomeAt, asOf + 300);
-    assert.match(result.reason, new RegExp('TP1 ' + tp.replace('.', '\\.')));
+    assert.match(result.reason, /M15 ปิดกลับที่ขอบ/);
   }
 });
 
@@ -691,7 +706,7 @@ function liveFixtureAt(cutoffText) {
     deskSessionRanges: liveSessions.filter(range => range.lastTime < cutoff), deskStatus: [], indicators: []};
 }
 
-test('Live fixture keeps the same pre-plan evidence and setup result when the M15 window rolls', () => {
+test('Live fixture preserves the cancelled old plan in the candidate audit when newer usable setups replace it as primary', () => {
   const at2000 = liveFixtureAt('2026-12-14T20:00:00+07:00');
   const at2135 = liveFixtureAt('2026-12-14T21:35:00+07:00');
   const watchAt = Date.parse('2026-12-14T19:00:00+07:00') / 1000;
@@ -704,60 +719,107 @@ test('Live fixture keeps the same pre-plan evidence and setup result when the M1
   ]);
   const plan2000 = deskEntryPlan(at2000);
   const plan2135 = deskEntryPlan(at2135);
+  const oldCandidate = plan => plan.candidates.find(candidate => candidate.kind === 'breakout-retest' &&
+    candidate.direction === 'long' && candidate.edge === 3696.14);
+  const auditFields = candidate => ({
+    kind: candidate.kind, direction: candidate.direction, edge: candidate.edge,
+    setupClosedAt: candidate.setupClosedAt, phase: candidate.phase, status: candidate.status,
+    outcome: candidate.outcome, outcomeAt: candidate.outcomeAt, target: candidate.target,
+    excludedReason: candidate.excludedReason,
+  });
   for (const plan of [plan2000, plan2135]) {
-    assert.equal(plan.phase, 'cancelled');
-    assert.equal(plan.trigger, undefined);
-    assert.equal(plan.plan, undefined);
-    assert.equal(plan.outcome, undefined);
-    assert.equal(plan.setup.direction, 'long');
-    assert.equal(plan.setup.closedAt, Date.parse('2026-12-14T19:15:00+07:00') / 1000);
-    assert.equal(plan.setup.level.price, 3696.14);
-    assert.equal(plan.setup.level.sourceRef, 'b3.high');
-    assert.equal(plan.setup.level.closedAt, Date.parse('2026-12-14T16:00:00+07:00') / 1000);
-    assert.equal(plan.outcomeAt, Date.parse('2026-12-14T19:30:00+07:00') / 1000);
-    assert.match(plan.reason, /TP1 3702\.67/);
-    assert.match(plan.reason, /ก่อน M5 ยืนยัน/);
-    assert.equal(deskStatus(plan.phase), 'REJECT');
+    const old = oldCandidate(plan);
+    assert.ok(old, 'the old setup remains auditable in both windows');
+    assert.equal(old.status, 'terminal');
+    assert.equal(old.phase, 'cancelled');
+    assert.equal(old.outcome, undefined);
+    assert.equal(old.setupClosedAt, Date.parse('2026-12-14T19:15:00+07:00') / 1000);
+    assert.equal(old.outcomeAt, Date.parse('2026-12-14T19:30:00+07:00') / 1000);
+    assert.equal(old.target, 3702.67);
+    assert.match(old.excludedReason, /TP1 3702\.67/);
+    assert.match(old.excludedReason, /ก่อน M5 ยืนยัน/);
+    assert.equal(plan.candidates.filter(candidate => candidate.selected).length, 1);
   }
-  assert.deepEqual(plan2000.setup, plan2135.setup);
-  assert.equal(plan2000.reason, plan2135.reason);
-  assert.equal(plan2000.outcomeAt, plan2135.outcomeAt);
+  assert.deepEqual(auditFields(oldCandidate(plan2000)), auditFields(oldCandidate(plan2135)));
+
+  assert.equal(plan2000.phase, 'retest', '20:00 selects the still-usable breakout-retest setup with the best structural room');
+  assert.equal(plan2000.setup.kind, 'breakout-retest');
+  assert.equal(plan2000.setup.level.price, 3698.4);
+  assert.equal(plan2000.trigger, undefined);
+  assert.equal(plan2000.plan, undefined);
+  assert.equal(deskStatus(plan2000.phase), 'WAIT');
+  assert.ok(plan2135.candidates.every(candidate => candidate.status === 'terminal'),
+    'at 21:35 the fresh window has no eligible setup; the latest finished plan is shown as history');
+  assert.equal(plan2135.phase, 'cancelled');
+  assert.equal(plan2135.trigger, undefined);
+  assert.equal(plan2135.plan, undefined);
+  assert.equal(deskStatus(plan2135.phase), 'REJECT');
 });
 
-test('rolling time forward keeps a finished setup and labels a newly qualified setup as a different plan', () => {
+test('rolling time forward re-ranks prior history with a newer setup and keeps frozen evidence when the window rolls', () => {
   const t = text => Date.parse(text) / 1000;
   const at1920 = deskEntryPlan(liveFixtureAt('2026-12-14T19:20:00+07:00'));
   assert.equal(at1920.phase, 'retest');
   assert.equal(at1920.setup.level.price, 3696.14);
   assert.equal(at1920.trigger, undefined);
   const rolled1930 = deskEntryPlan(liveFixtureAt('2026-12-14T19:30:00+07:00'), undefined, at1920);
-  assert.equal(rolled1930.phase, 'cancelled');
-  assert.equal(rolled1930.outcomeAt, t('2026-12-14T19:30:00+07:00'));
+  assert.equal(rolled1930.phase, 'retest', 'a usable current setup wins by ranking after the prior plan cancels');
+  assert.equal(rolled1930.setup.level.price, 3698.4);
+  assert.equal(rolled1930.setup.closedAt, t('2026-12-14T19:30:00+07:00'));
   assert.equal(rolled1930.trigger, undefined);
   assert.equal(rolled1930.plan, undefined);
-  assert.match(rolled1930.reason, /TP1 3702\.67/);
-  assert.deepEqual(rolled1930.setup, at1920.setup);
+  assert.deepEqual({closedAt: rolled1930.previousPlan.closedAt, direction: rolled1930.previousPlan.direction,
+    level: rolled1930.previousPlan.level, phase: rolled1930.previousPlan.phase, outcomeAt: rolled1930.previousPlan.outcomeAt},
+    {closedAt: at1920.setup.closedAt, direction: 'long', level: 3696.14, phase: 'cancelled',
+      outcomeAt: t('2026-12-14T19:30:00+07:00')});
+  assert.match(rolled1930.reason, /Setup ใหม่/);
+  assert.match(rolled1930.reason, /คนละแผนกับ Setup เดิม Long 3696\.14 ปิด 19:15/);
+  const prior1930 = rolled1930.candidates.find(candidate => candidate.edge === 3696.14 && candidate.direction === 'long');
+  assert.equal(prior1930.status, 'terminal');
+  assert.equal(prior1930.phase, 'cancelled');
+  assert.equal(prior1930.outcomeAt, t('2026-12-14T19:30:00+07:00'));
+  assert.match(prior1930.excludedReason, /TP1 3702\.67/);
+  assert.equal(rolled1930.candidates.filter(candidate => candidate.selected).length, 1);
+  assert.equal(rolled1930.candidates.find(candidate => candidate.selected).edge, 3698.4);
   const fresh2000 = deskEntryPlan(liveFixtureAt('2026-12-14T20:00:00+07:00'));
-  assert.equal(fresh2000.phase, 'cancelled');
-  assert.equal(fresh2000.outcomeAt, rolled1930.outcomeAt);
-  assert.deepEqual(fresh2000.setup, rolled1930.setup);
+  assert.equal(fresh2000.phase, 'retest', 'new usable setups become primary after the old plan finished');
+  assert.equal(fresh2000.setup.level.price, 3698.4);
+  const oldAfterRoll = fresh2000.candidates.find(candidate => candidate.edge === 3696.14 && candidate.direction === 'long');
+  assert.equal(oldAfterRoll.phase, 'cancelled');
+  assert.equal(oldAfterRoll.status, 'terminal');
+  assert.equal(oldAfterRoll.outcomeAt, t('2026-12-14T19:30:00+07:00'), 'the old cancellation timestamp is stable without previous state');
+  assert.match(oldAfterRoll.excludedReason, /TP1 3702\.67/);
+  const fresh2135 = deskEntryPlan(liveFixtureAt('2026-12-14T21:35:00+07:00'));
   const rolled2135 = deskEntryPlan(liveFixtureAt('2026-12-14T21:35:00+07:00'), undefined, fresh2000);
-  assert.equal(rolled2135.phase, 'cancelled');
-  assert.equal(rolled2135.outcomeAt, fresh2000.outcomeAt);
-  assert.equal(rolled2135.reason, fresh2000.reason);
-  assert.deepEqual(rolled2135.setup, fresh2000.setup);
-  assert.equal(rolled2135.previousPlan, undefined);
-  const replaced = deskEntryPlan(liveFixtureAt('2026-12-14T20:00:00+07:00'), undefined, rolled1930);
+  assert.equal(rolled2135.phase, fresh2135.phase);
+  assert.deepEqual(rolled2135.setup, fresh2135.setup, 'the current ranking selects the same finished history as a fresh load');
+  assert.equal(rolled2135.outcomeAt, fresh2135.outcomeAt);
+  const prior2135 = rolled2135.candidates.find(candidate => candidate.edge === 3698.4 && candidate.direction === 'long');
+  assert.equal(prior2135.phase, 'cancelled', 'the pinned active setup keeps its frozen evidence and closes at the later M5 close back');
+  assert.equal(prior2135.status, 'terminal');
+  assert.equal(prior2135.outcomeAt, t('2026-12-14T20:15:00+07:00'));
+  assert.equal(prior2135.selected, false);
+  // Prior result that was already terminal + a newer usable setup labels the replacement.
+  // Keep the 19:30 close time but flatten the new setup bar so only the old plan is terminal.
+  const terminalSnapshot = liveFixtureAt('2026-12-14T19:30:00+07:00');
+  const terminalM15 = terminalSnapshot.contextFrames.find(frame => frame.timeframeSeconds === 900);
+  terminalM15.bars[terminalM15.bars.length - 1] = {...terminalM15.bars.at(-1),
+    open: 3697.75, high: 3697.75, low: 3694, close: 3695};
+  const terminalPrior = deskEntryPlan(terminalSnapshot, undefined, at1920);
+  assert.equal(terminalPrior.phase, 'cancelled');
+  assert.equal(terminalPrior.setup.level.price, 3696.14);
+  assert.equal(terminalPrior.outcomeAt, t('2026-12-14T19:30:00+07:00'));
+  const replaced = deskEntryPlan(liveFixtureAt('2026-12-14T20:00:00+07:00'), undefined, terminalPrior);
   assert.equal(replaced.phase, 'retest');
-  assert.equal(replaced.setup.closedAt, t('2026-12-14T19:45:00+07:00'));
-  assert.equal(replaced.setup.level.price, 3704.49);
+  assert.equal(replaced.setup.closedAt, t('2026-12-14T19:30:00+07:00'));
+  assert.equal(replaced.setup.level.price, 3698.4);
   assert.match(replaced.reason, /Setup ใหม่/);
   assert.match(replaced.reason, /คนละแผนกับ Setup เดิม Long 3696\.14 ปิด 19:15/);
   assert.deepEqual({closedAt: replaced.previousPlan.closedAt, direction: replaced.previousPlan.direction,
     level: replaced.previousPlan.level, phase: replaced.previousPlan.phase, outcomeAt: replaced.previousPlan.outcomeAt},
-    {closedAt: rolled1930.setup.closedAt, direction: 'long', level: 3696.14, phase: 'cancelled',
-      outcomeAt: rolled1930.outcomeAt});
-  assert.notEqual(replaced.setup.closedAt, rolled1930.setup.closedAt);
+    {closedAt: terminalPrior.setup.closedAt, direction: 'long', level: 3696.14, phase: 'cancelled',
+      outcomeAt: terminalPrior.outcomeAt});
+  assert.notEqual(replaced.setup.closedAt, terminalPrior.setup.closedAt);
 });
 
 test('Replay cutoff ignores bars appended after asOf for fresh and rolled plans', () => {
@@ -822,26 +884,40 @@ function liveM15FixtureAt(cutoffText) {
     deskSessionRanges: liveSessions.filter(range => range.lastTime < cutoff), deskStatus: [], indicators: []};
 }
 
-test('M15 chart keeps its setup while M5 context covers it and labels a later setup as a different plan', () => {
+test('M15 chart keeps its setup while M5 context covers it and re-ranks prior history with a fresh setup', () => {
   const t = text => Date.parse(text) / 1000;
   const at1920 = deskEntryPlan(liveM15FixtureAt('2026-12-14T19:20:00+07:00'));
   assert.equal(at1920.phase, 'retest');
   assert.equal(at1920.setup.level.price, 3696.14);
   assert.equal(at1920.setup.closedAt, t('2026-12-14T19:15:00+07:00'));
   const fresh2000 = deskEntryPlan(liveM15FixtureAt('2026-12-14T20:00:00+07:00'));
-  assert.equal(fresh2000.phase, 'cancelled');
-  assert.equal(fresh2000.outcomeAt, t('2026-12-14T19:30:00+07:00'));
-  assert.match(fresh2000.reason, /TP1 3702\.67/);
+  assert.equal(fresh2000.phase, 'retest');
+  assert.equal(fresh2000.setup.kind, 'breakout-retest');
+  assert.equal(fresh2000.setup.level.price, 3698.4);
+  assert.equal(fresh2000.setup.closedAt, t('2026-12-14T19:30:00+07:00'));
+  const oldAt2000 = fresh2000.candidates.find(candidate => candidate.direction === 'long' && candidate.edge === 3696.14);
+  assert.equal(oldAt2000.status, 'terminal');
+  assert.equal(oldAt2000.phase, 'cancelled');
+  assert.equal(oldAt2000.outcomeAt, t('2026-12-14T19:30:00+07:00'));
+  assert.match(oldAt2000.excludedReason, /TP1 3702\.67/);
   assert.equal(fresh2000.trigger, undefined);
-  assert.deepEqual(fresh2000.setup, at1920.setup);
+  assert.equal(fresh2000.plan, undefined);
   const rolled2000 = deskEntryPlan(liveM15FixtureAt('2026-12-14T20:00:00+07:00'), undefined, at1920);
-  assert.equal(rolled2000.phase, 'cancelled');
-  assert.equal(rolled2000.outcomeAt, fresh2000.outcomeAt);
-  assert.equal(rolled2000.reason, fresh2000.reason);
-  assert.deepEqual(rolled2000.setup, at1920.setup);
+  assert.equal(rolled2000.phase, 'retest', 'the current usable setup is selected while the prior becomes terminal history');
+  assert.equal(rolled2000.setup.closedAt, t('2026-12-14T19:30:00+07:00'));
+  assert.equal(rolled2000.setup.level.price, 3698.4);
+  assert.match(rolled2000.reason, /Setup ใหม่/);
+  assert.equal(rolled2000.previousPlan.level, 3696.14);
+  assert.equal(rolled2000.previousPlan.phase, 'cancelled');
+  assert.equal(rolled2000.previousPlan.outcomeAt, oldAt2000.outcomeAt);
+  const priorAt2000 = rolled2000.candidates.find(candidate => candidate.direction === 'long' && candidate.edge === 3696.14);
+  assert.equal(priorAt2000.status, 'terminal');
+  assert.equal(priorAt2000.phase, 'cancelled');
+  assert.equal(priorAt2000.outcomeAt, oldAt2000.outcomeAt);
+  assert.equal(rolled2000.candidates.filter(candidate => candidate.selected).length, 1);
+  assert.equal(rolled2000.candidates.find(candidate => candidate.selected).edge, 3698.4);
   assert.equal(rolled2000.trigger, undefined);
   assert.equal(rolled2000.plan, undefined);
-  assert.equal(rolled2000.previousPlan, undefined);
   const fresh2135 = deskEntryPlan(liveM15FixtureAt('2026-12-14T21:35:00+07:00'));
   assert.equal(fresh2135.phase, 'cancelled');
   assert.equal(fresh2135.setup.closedAt, t('2026-12-14T20:30:00+07:00'));
@@ -849,14 +925,20 @@ test('M15 chart keeps its setup while M5 context covers it and labels a later se
   assert.notEqual(fresh2135.setup.closedAt, fresh2000.setup.closedAt);
   assert.equal(fresh2135.trigger, undefined);
   assert.equal(fresh2135.plan, undefined);
+  assert.equal(fresh2135.candidates.some(candidate => candidate.edge === 3698.4), false,
+    'the rolled window cannot rediscover the older setup by itself');
   const rolled2135 = deskEntryPlan(liveM15FixtureAt('2026-12-14T21:35:00+07:00'), undefined, fresh2000);
-  assert.equal(rolled2135.phase, 'cancelled');
-  assert.equal(rolled2135.setup.closedAt, fresh2135.setup.closedAt);
-  assert.equal(rolled2135.setup.level.price, fresh2135.setup.level.price);
-  assert.match(rolled2135.reason, /^Setup ใหม่ \(คนละแผนกับ Setup เดิม Long 3696\.14 ปิด 19:15\)/);
-  assert.deepEqual({closedAt: rolled2135.previousPlan.closedAt, direction: rolled2135.previousPlan.direction,
-    level: rolled2135.previousPlan.level, phase: rolled2135.previousPlan.phase, outcomeAt: rolled2135.previousPlan.outcomeAt},
-    {closedAt: fresh2000.setup.closedAt, direction: 'long', level: 3696.14, phase: 'cancelled',
-      outcomeAt: fresh2000.outcomeAt});
-  assert.notEqual(rolled2135.setup.closedAt, fresh2000.setup.closedAt);
+  assert.equal(rolled2135.phase, fresh2135.phase);
+  assert.deepEqual(rolled2135.setup, fresh2135.setup);
+  assert.equal(rolled2135.outcomeAt, fresh2135.outcomeAt);
+  assert.equal(rolled2135.trigger, undefined);
+  assert.equal(rolled2135.plan, undefined);
+  assert.equal(rolled2135.previousPlan, undefined);
+  const priorAt2135 = rolled2135.candidates.find(candidate => candidate.direction === 'long' &&
+    candidate.edge === 3698.4 && candidate.setupClosedAt === fresh2000.setup.closedAt);
+  assert.ok(priorAt2135, 'the frozen prior setup stays in the candidate audit after its window bar rolled out');
+  assert.equal(priorAt2135.status, 'unavailable');
+  assert.equal(priorAt2135.phase, 'unavailable');
+  assert.equal(priorAt2135.selected, false);
+  assert.match(priorAt2135.excludedReason, /แท่ง M5 หลัง Setup ขาดช่วง/);
 });

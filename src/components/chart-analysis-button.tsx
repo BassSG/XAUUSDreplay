@@ -43,7 +43,7 @@ const priceText = (value: number, precision: number) => new Intl.NumberFormat('e
 const priceStatus = {live: 'live', stale: 'ล่าช้า', closed: 'ตลาดปิด'} as const;
 const timeframeLabel = (seconds: number) => seconds >= 86400 ? seconds / 86400 + 'D'
   : seconds >= 3600 ? seconds / 3600 + 'H' : seconds / 60 + 'm';
-const contextNames: Record<AnalysisPeriod, string> = {'5m': 'M5', '15m': 'M15', '1h': 'H1', '4h': 'H4', '1d': 'D1', '1w': 'W1'};
+const contextNames: Record<AnalysisPeriod, string> = {'1m': 'M1', '5m': 'M5', '15m': 'M15', '1h': 'H1', '4h': 'H4', '1d': 'D1', '1w': 'W1'};
 
 function marketReference(snapshot: ChartAnalysis) {
   const precision = snapshot.pricePrecision ?? 2;
@@ -82,7 +82,7 @@ export default function ChartAnalysisButton({capture, loadContext, desk, deskQuo
   const dialog = useRef<HTMLDialogElement>(null);
   const running = useRef(false);
   const activeRequest = useRef<AbortController | null>(null);
-  const pinnedPlan = useRef<{chart?: ChartAnalysis; entry?: DeskEntryResult}>({});
+  const pinnedPlan = useRef<{entry?: DeskEntryResult}>({});
   useEffect(() => () => activeRequest.current?.abort(), []);
   const [snapshot, setSnapshot] = useState<ChartAnalysis>();
   const [loading, setLoading] = useState(false);
@@ -112,12 +112,16 @@ export default function ChartAnalysisButton({capture, loadContext, desk, deskQuo
     // Keep the report on the same snapshot clock and quote. A later live quote
     // must not be mixed with older closed bars; staleness still advances via now.
     const quote = snapshot.bidAsk ?? (deskQuote && deskQuote.time <= snapshot.asOf ? deskQuote : undefined);
-    // Carry the frozen setup evidence into a newer capture on the same chart;
-    // a restarted analysis (new component scope) begins without it.
-    const prior = pinnedPlan.current.chart !== snapshot ? pinnedPlan.current.entry : undefined;
+    // Carry frozen setup evidence and known terminal history into every
+    // re-evaluation in this component scope, including the live clock tick on
+    // the same snapshot. A restarted analysis (new component scope) has no prior.
+    const prior = pinnedPlan.current.entry;
     const result = deskEntryPlan(snapshot, snapshot.mode === 'live'
       ? {now: marketNow?.() ?? snapshot.asOf, quote} : undefined, prior);
-    pinnedPlan.current = {chart: snapshot, entry: result};
+    // A transient expiry/staleness tick has no setup evidence; keep the last
+    // plan-bearing result as prior so the next usable snapshot still knows the
+    // old setup ended and cannot revive it.
+    if (result.setup || !prior) pinnedPlan.current = {entry: result};
     return result;
   }, [desk, snapshot, contextReady, marketNow, deskQuote, clockTick]);
   const brief = useMemo(() => desk && snapshot && entry ? deskWatchBrief(snapshot, entry) : undefined,

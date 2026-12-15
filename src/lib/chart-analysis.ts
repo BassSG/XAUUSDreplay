@@ -29,11 +29,14 @@ const indicatorSchema = z.object({
   rows: z.array(z.array(z.string().max(120)).max(6)).max(16).optional(),
 });
 const contextPeriods = ['1d', '4h', '1h', '15m'] as const;
-const deskPeriods = ['1w', ...contextPeriods, '5m'] as const;
+const deskPeriods = ['1w', ...contextPeriods, '5m', '1m'] as const;
 export const analysisPeriods = {...periods, '1w': 604800} as const;
 export type AnalysisPeriod = typeof deskPeriods[number];
 const minContextBars = 4;
 export const maxContextBars = 16;
+// M1 is a suppressor only: it must cover every closed minute from the M15 setup
+// to the cutoff, while the M5 context window can reach 16 bars (80 minutes).
+export const maxM1ContextBars = 96;
 
 export function chartAnalysisContextPeriods(chart: {timeframeSeconds: number; symbol?: string}): AnalysisPeriod[] {
   if (isTradingDesk(chart)) return deskPeriods.filter(period => analysisPeriods[period] !== chart.timeframeSeconds);
@@ -102,9 +105,12 @@ export const chartAnalysisSchema = z.object({
   deskSessionRanges: deskSessionRangesSchema.optional(),
   contextFrames: z.array(z.object({
     timeframeSeconds: z.number().int(),
-    bars: z.array(barSchema).min(minContextBars).max(maxContextBars),
+    bars: z.array(barSchema).min(minContextBars).max(maxM1ContextBars),
     history: analysisHistorySchema.optional(),
-  })).max(deskPeriods.length).optional(),
+  })).max(deskPeriods.length).refine(frames => frames.every(frame =>
+    frame.bars.length <= (frame.timeframeSeconds === analysisPeriods['1m'] ? maxM1ContextBars : maxContextBars)), {
+      message: 'context frame has more bars than allowed for its timeframe',
+    }).optional(),
 }).refine(chart => chart.bars.every((bar, i) =>
   bar.time < chart.asOf && (i === 0 || chart.bars[i - 1].time < bar.time)))
   // A bar is evidence only when its complete candle window closed before the
@@ -189,8 +195,9 @@ export function withChartAnalysisContext(chart: ChartAnalysis, sources: readonly
       return window?.open === bar.time && window.close <= chart.asOf;
     });
     if (bars && bars.length >= minContextBars && bars.length >= (existing?.history?.barCount ?? 0)) {
+      const limit = timeframeSeconds === analysisPeriods['1m'] ? maxM1ContextBars : maxContextBars;
       const candidate = {timeframeSeconds, history: isTradingDesk(chart) ? summarizeAnalysisHistory(bars) : undefined,
-        bars: bars.slice(-maxContextBars).map(({time, open, high, low, close}) => ({time, open, high, low, close}))};
+        bars: bars.slice(-limit).map(({time, open, high, low, close}) => ({time, open, high, low, close}))};
       if (chartAnalysisSchema.safeParse({...chart, contextFrames: [candidate]}).success) return [candidate];
     }
     return existing ? [existing] : [];

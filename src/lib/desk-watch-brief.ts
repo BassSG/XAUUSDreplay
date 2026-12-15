@@ -2,7 +2,8 @@ import {analysisPeriodWindow, closedCandleWindow, type BidAsk, type ChartAnalysi
 import {summarizeDeskSessions} from './chart-analysis-desk.ts';
 import {aggregateDeskBars, mergeOlderDeskBars, type DeskWatchLevel} from './desk-chart-levels.ts';
 import {deriveDeskStructure} from './desk-chart-structure.ts';
-import {deskStatus, type DeskEntryResult, type DeskOutcome, type DeskPhase} from './desk-entry-plan.ts';
+import {deskStatus, type DeskEntryResult, type DeskM1Check, type DeskOutcome, type DeskPhase,
+  type DeskPlanKind, type DeskSuppressedPlan} from './desk-entry-plan.ts';
 import type {CandleCalendar} from './engine.ts';
 
 const M15 = 900;
@@ -31,6 +32,7 @@ const kindLabelOf = (kind: string) => kind === 'swing-high' ? 'swing high' : kin
   : kind === 'range-high' ? 'range high' : 'range low';
 const sessionLabel = (session: SessionRange['session']) => session === 'newyork' ? 'NY' : session === 'london' ? 'London' : 'Asia';
 const dirLabel = (direction: Direction) => direction === 'long' ? 'Long' : 'Short';
+const planKindLabel = (kind: DeskPlanKind) => kind === 'reversal' ? 'กลับตัวที่ขอบ' : 'ทะลุแล้วย่อ';
 const targetLabel = (target: {source: string; kind: string}) =>
   target.source.endsWith(target.kind) ? target.source : target.source + ' · ' + target.kind;
 
@@ -146,7 +148,10 @@ export type DeskPlanCandidate = {
 
 export type DeskActivePlan = {
   stage: 'retest' | 'evidence' | 'price' | 'costs' | 'context' | 'confirmed';
+  kind: DeskPlanKind;
+  kindLabel: string;
   direction: Direction;
+  edgeSide: 'upper' | 'lower';
   edge: number;
   edgeText: string;
   edgeSourceRef: string;
@@ -156,7 +161,12 @@ export type DeskActivePlan = {
   triggerClosedAt?: number;
   barrier?: {price: number; priceText: string; label: string; distanceText: string; volatilityText?: string};
   condition: string;
+  m5Event: string;
   invalidation: string;
+  invalidationLevel?: number;
+  invalidationLevelText?: string;
+  reviewAt?: number;
+  reviewAtText: string;
   waitingFor: string[];
   candidate?: DeskPlanCandidate;
 };
@@ -180,6 +190,19 @@ export type DeskFocusLevel = {
   detail?: string;
 };
 
+/** Nearest observation area only. It never names a trade side without a verified plan. */
+export type DeskFocusObservation = {
+  side: 'upper' | 'lower';
+  role: 'nearest-observation';
+  edgeText: string;
+  barrierText: string;
+  zoneText: string;
+  nextEvent: string;
+  invalidation: string;
+  reviewText: string;
+  noSideText: string;
+};
+
 /** Top-of-panel decision block: what is being waited for, or why there is no entry to wait for. */
 export type DeskFocus = {
   kind: 'unavailable' | 'confirmed' | 'active' | 'zones' | 'frame' | 'frame-context' | 'missing-barrier' | 'none';
@@ -187,6 +210,10 @@ export type DeskFocus = {
   note?: string;
   levels: DeskFocusLevel[];
   plan?: DeskPlanCandidate;
+  m5Event?: string;
+  invalidation?: string;
+  reviewText?: string;
+  observation?: DeskFocusObservation;
 };
 
 export type DeskChartLine = {
@@ -236,6 +263,9 @@ export type DeskWatchBrief = {
   };
   oldPlan?: DeskOldPlan;
   activePlan?: DeskActivePlan;
+  suppressed?: DeskSuppressedPlan;
+  parkedPlans: DeskSuppressedPlan[];
+  m1?: DeskM1Check;
   watchZones: DeskWatchZone[];
   noZoneReason?: string;
   references: DeskReference[];
@@ -413,8 +443,10 @@ function oldPlanFromEntry(chart: ChartAnalysis, entry: DeskEntryResult): DeskOld
   };
 }
 
-function waitingGates(entry: DeskEntryResult): string[] {
-  if (entry.phase === 'retest') return ['M5 กลับมาทดสอบขอบเดิมและปิดยืนยัน'];
+function waitingGates(entry: DeskEntryResult, kind: DeskPlanKind = 'breakout-retest', stopText?: string): string[] {
+  if (entry.phase === 'retest') return [kind === 'reversal'
+    ? 'M5 กลับมาทดสอบขอบเดิมและปิดยืนยัน โดยไม่หลุดจุดผิดทาง ' + (stopText ?? 'ของแท่งปฏิเสธ')
+    : 'M5 กลับมาทดสอบขอบเดิมและปิดยืนยัน'];
   if (entry.phase === 'structure') return ['หลักฐาน SL/TP1 จากโครงสร้างเดิมยังไม่พอ'];
   if (entry.phase === 'price') return [entry.reason];
   if (entry.phase === 'costs') return ['ต้นทุน Eightcap (spread/ค่าคอมมิชชัน/slippage) ที่ยืนยันได้'];
@@ -491,13 +523,17 @@ export function deskWatchBrief(chart: ChartAnalysis, entry: DeskEntryResult): De
 
   let activePlan: DeskActivePlan | undefined;
   const setup = entry.setup;
-  if (!terminal && !unavailable && setup) {
+  if (!terminal && !unavailable && !entry.suppressed && setup) {
     const direction = setup.direction;
+    const kind: DeskPlanKind = setup.kind ?? 'breakout-retest';
     const long = direction === 'long';
     const edge = fixed(setup.level.price);
     const edgeText = text(edge);
     const target = setup.evidence?.target;
     const plan = entry.plan;
+    const reversalStop = kind === 'reversal' && setup.evidence?.signalBar
+      ? fixed(long ? setup.evidence.signalBar.low : setup.evidence.signalBar.high) : undefined;
+    const stopText = reversalStop !== undefined ? text(reversalStop) : undefined;
     let stage: DeskActivePlan['stage'] = 'retest';
     if (entry.phase === 'structure') stage = 'evidence';
     else if (entry.phase === 'price') stage = 'price';
@@ -510,15 +546,30 @@ export function deskWatchBrief(chart: ChartAnalysis, entry: DeskEntryResult): De
       distanceText: text(fixed(Math.abs(fixed(target.price) - edge))),
       ...(avg && avg > 0 ? {volatilityText: (Math.abs(fixed(target.price) - edge) / avg).toFixed(2) + ' × ช่วง M15 เฉลี่ย'} : {}),
     } : undefined;
-    const waitingFor = waitingGates(entry);
+    const waitingFor = waitingGates(entry, kind, stopText);
     let condition = entry.next;
     if (stage === 'retest')
-      condition = 'M15 ปิด' + (long ? 'เหนือ' : 'ใต้') + ' ' + edgeText + ' แล้ว · รอ M5 กลับมาแตะ ' + edgeText +
-        ' และปิด' + (long ? 'เหนือ' : 'ใต้') + 'ขอบเดิม · ห้ามไล่ราคา';
+      condition = kind === 'reversal'
+        ? 'M15 ปิดกลับที่ขอบ ' + edgeText + ' (จุดผิดทาง ' + stopText + ') แล้ว · รอ M5 กลับมาแตะ ' + edgeText +
+          ' และปิด' + (long ? 'เหนือ' : 'ใต้') + 'ขอบเดิม โดยไม่หลุด ' + stopText + ' · ห้ามไล่ราคา'
+        : 'M15 ปิด' + (long ? 'เหนือ' : 'ใต้') + ' ' + edgeText + ' แล้ว · รอ M5 กลับมาแตะ ' + edgeText +
+          ' และปิด' + (long ? 'เหนือ' : 'ใต้') + 'ขอบเดิม · ห้ามไล่ราคา';
     else if (stage === 'costs') condition = 'รอต้นทุน Eightcap (spread/ค่าคอมมิชชัน/slippage) ที่ยืนยันได้ แล้วคำนวณ Net RR ≥ 1.10';
     else if (stage === 'context') condition = 'เงื่อนไขราคาและ Net RR ผ่านแล้ว · รอ ' + waitingFor.join(' และ ') + ' ที่ยืนยันเวลาได้';
     else if (stage === 'confirmed') condition = 'ครบเงื่อนไขราคา ต้นทุน และข้อมูลเสริม · ทวนความเสี่ยงบัญชีก่อนตัดสินใจเอง';
-    const invalidation = 'ยกเลิกเมื่อ M15 หรือ M5 ปิดกลับถึง/ผ่านขอบ ' + edgeText +
+    const m5Event = stage === 'retest'
+      ? (kind === 'reversal'
+        ? 'M5 แตะ ' + edgeText + ' แล้วปิด' + (long ? 'เหนือ' : 'ใต้') + ' ' + edgeText + ' โดยไม่หลุด ' + stopText
+        : 'M5 แตะ ' + edgeText + ' แล้วปิด' + (long ? 'เหนือ' : 'ใต้') + ' ' + edgeText)
+      : stage === 'evidence'
+        ? 'ยังระบุเงื่อนไข M5 ไม่ได้จนมีแนวกั้น TP1 ที่ตรวจได้'
+        : entry.trigger
+          ? 'M5 ปิดยืนยัน ' + shortClockText.format(entry.trigger.closedAt * 1000) + ' ICT · ' + entry.next
+          : 'M5 ปิดยืนยันตามเงื่อนไขที่ตรวจได้';
+    const invalidationLevel = plan ? plan.stop : reversalStop ?? edge;
+    const invalidationLevelText = text(invalidationLevel);
+    const invalidation = (kind === 'reversal' && !plan ? 'จุดผิดทางหลังแท่งปฏิเสธ ' + stopText + ' หรือ ' : '') +
+      'ยกเลิกเมื่อ M15 หรือ M5 ปิดกลับถึง/ผ่านขอบ ' + edgeText +
       (target ? ' หรือราคาไปถึง TP1 ' + text(target.price) + ' ก่อน M5 ยืนยัน' : '') +
       ' · การแตะเป้าหรือ SL ไม่ใช่หลักฐาน fill';
     const candidate: DeskPlanCandidate | undefined = plan ? {
@@ -535,11 +586,15 @@ export function deskWatchBrief(chart: ChartAnalysis, entry: DeskEntryResult): De
         ? text(plan.m15RangeAvg) + ' (' + (plan.riskDistance / plan.m15RangeAvg).toFixed(1) + '–' + (plan.rewardDistance / plan.m15RangeAvg).toFixed(1) + ' ช่วง)'
         : 'ยังวัดไม่ได้',
     } : undefined;
+    const activeReviewAt = expiresAt ?? (entry.lastM5 !== undefined ? entry.lastM5 + M5 : undefined);
+    const activeReviewText = live ? expiryLabel
+      : 'เวลาจำลอง · ทบทวนเมื่อ M5 ปิดถัดไป ' + shortClockText.format(activeReviewAt! * 1000) + ' ICT';
     activePlan = {
-      stage, direction, edge, edgeText, edgeSourceRef: setup.level.sourceRef,
+      stage, kind, kindLabel: planKindLabel(kind), direction, edgeSide: setup.level.side, edge, edgeText, edgeSourceRef: setup.level.sourceRef,
       edgeTimeframeSeconds: setup.level.timeframeSeconds, edgeClosedAt: setup.level.closedAt,
       setupClosedAt: setup.closedAt, ...(entry.trigger ? {triggerClosedAt: entry.trigger.closedAt} : {}),
-      ...(barrier ? {barrier} : {}), condition, invalidation, waitingFor,
+      ...(barrier ? {barrier} : {}), condition, m5Event, invalidation, invalidationLevel, invalidationLevelText,
+      ...(activeReviewAt !== undefined ? {reviewAt: activeReviewAt} : {}), reviewAtText: activeReviewText, waitingFor,
       ...(candidate ? {candidate} : {}),
     };
   }
@@ -597,7 +652,7 @@ export function deskWatchBrief(chart: ChartAnalysis, entry: DeskEntryResult): De
       : activePlan.stage === 'confirmed' ? 'confirmed' : 'pending';
     const distanceFromClose = lastClose !== undefined ? fixed(activePlan.edge - lastClose) : 0;
     watchZones = [{
-      side: long ? 'upper' : 'lower', direction: activePlan.direction, stage, origin: 'active',
+      side: activePlan.edgeSide, direction: activePlan.direction, stage, origin: 'active',
       price: activePlan.edge, priceText: activePlan.edgeText,
       timeframeSeconds: activePlan.edgeTimeframeSeconds, sourceRef: activePlan.edgeSourceRef,
       closedAt: activePlan.edgeClosedAt, kindLabel: info.kindLabel, ...(info.bar ? {bar: info.bar} : {}),
@@ -606,9 +661,13 @@ export function deskWatchBrief(chart: ChartAnalysis, entry: DeskEntryResult): De
       ...(barrier ? {barrier} : {}),
       ...(barrier && avg && avg > 0 ? {volatilityMultiple: barrier.distance / avg} : {}),
       condition: activePlan.condition,
-      why: 'Setup ' + dirLabel(activePlan.direction) + ' จาก M15 ปิด' + (long ? 'เหนือ' : 'ใต้') + ' ' + activePlan.edgeText +
-        ' เมื่อ ' + shortClockText.format(activePlan.setupClosedAt * 1000) + ' ICT · แนวเดิม ' + activePlan.edgeSourceRef +
-        ' ปิด ' + dateTimeText.format(activePlan.edgeClosedAt * 1000) + ' ICT' +
+      why: (activePlan.kind === 'reversal'
+        ? 'Setup ' + dirLabel(activePlan.direction) + ' กลับตัวที่ขอบ ' + activePlan.edgeText + ' (จุดผิดทาง ' +
+          (activePlan.invalidationLevelText ?? activePlan.edgeText) + ') · M15 ปิดปฏิเสธ ' +
+          shortClockText.format(activePlan.setupClosedAt * 1000) + ' ICT'
+        : 'Setup ' + dirLabel(activePlan.direction) + ' ทะลุแล้วย่อจาก M15 ปิด' + (long ? 'เหนือ' : 'ใต้') + ' ' + activePlan.edgeText +
+          ' เมื่อ ' + shortClockText.format(activePlan.setupClosedAt * 1000) + ' ICT') +
+        ' · แนวเดิม ' + activePlan.edgeSourceRef + ' ปิด ' + dateTimeText.format(activePlan.edgeClosedAt * 1000) + ' ICT' +
         (activePlan.stage === 'retest' ? ' · ราคาปิด M15 แล้ว แต่ยังไม่มี M5 กลับมาทดสอบและปิดยืนยัน' : ''),
       invalidation: activePlan.invalidation,
       ...(barrier ? {} : {missing: 'ยังไม่มีแนวกั้น TP1 ที่ตรวจได้จากหลักฐานก่อนยืนยัน'}),
@@ -664,6 +723,10 @@ export function deskWatchBrief(chart: ChartAnalysis, entry: DeskEntryResult): De
   if (activePlan) {
     for (const gate of activePlan.waitingFor) if (!missing.includes(gate)) missing.push(gate);
   }
+  if (entry.m1 && (entry.m1.status === 'missing' || entry.m1.status === 'gap')) {
+    const limitation = 'ข้อจำกัด M1: ' + entry.m1.detail;
+    if (!missing.includes(limitation)) missing.push(limitation);
+  }
 
   const sessionReferences: DeskWatchBrief['sessionReferences'] = [];
   for (const range of unavailable ? [] : sessions.slice(-3)) {
@@ -695,7 +758,7 @@ export function deskWatchBrief(chart: ChartAnalysis, entry: DeskEntryResult): De
     };
   } else if (activePlan && setup) {
     const nested = watchZones[0];
-    const side: DeskFocusLevel['side'] = activePlan.direction === 'long' ? 'upper' : 'lower';
+    const side: DeskFocusLevel['side'] = activePlan.edgeSide;
     const tone: DeskFocusLevel['tone'] = activePlan.direction === 'long' ? 'long' : 'short';
     if (activePlan.stage === 'confirmed' && activePlan.candidate) {
       focus = {
@@ -704,14 +767,21 @@ export function deskWatchBrief(chart: ChartAnalysis, entry: DeskEntryResult): De
         note: 'M15/M5 และ Net RR ผ่านเงื่อนไข ราคายังอยู่ในโซน · ทวนความเสี่ยงบัญชีก่อนตัดสินใจเอง · ห้ามไล่ราคา',
         levels: [],
         plan: activePlan.candidate,
+        m5Event: activePlan.m5Event,
+        invalidation: activePlan.invalidation,
+        reviewText: activePlan.reviewAtText,
       };
     } else if (!activePlan.barrier) {
       focus = {
         kind: 'missing-barrier',
         title: 'ยังไม่มีแผน · ขาดแนวกั้น TP1',
-        note: 'ขอบ Setup ' + activePlan.edgeText + ' เป็นเพียงบริบท เพราะยังไม่มีแนวกั้น TP1 ที่ตรวจได้จากแท่งปิด/เซสชันก่อนยืนยัน · ยังไม่คำนวณ Entry/SL/RR และไม่มีจุดให้รอเข้า',
+        note: 'ขอบ Setup ' + activePlan.edgeText + ' เป็นเพียงบริบท เพราะยังไม่มีแนวกั้น TP1 ที่ตรวจได้จากแท่งปิด/เซสชันก่อนยืนยัน · ยังไม่คำนวณ Entry/SL/RR และไม่มีจุดให้รอเข้า · ' +
+          activePlan.kindLabel + ' ' + dirLabel(activePlan.direction),
         levels: [{side, label: 'ขอบ Setup · บริบท', priceText: activePlan.edgeText, tone,
           missing: 'ยังไม่มีแนวกั้น TP1 ที่ตรวจได้'}],
+        m5Event: activePlan.m5Event,
+        invalidation: activePlan.invalidation,
+        reviewText: activePlan.reviewAtText,
       };
     } else {
       const barrier: DeskFocusBarrier = {
@@ -721,61 +791,82 @@ export function deskWatchBrief(chart: ChartAnalysis, entry: DeskEntryResult): De
         ...(activePlan.barrier.volatilityText ? {volatilityText: activePlan.barrier.volatilityText} : {}),
         sourceRef: activePlan.edgeSourceRef,
       };
+      const sideText = activePlan.direction === 'long' ? 'เหนือ' : 'ใต้';
       focus = {
         kind: 'active',
         title: activePlan.stage === 'retest'
-          ? 'รอ M5 กลับทดสอบ ' + activePlan.edgeText + ' และปิด' + (activePlan.direction === 'long' ? 'เหนือ' : 'ใต้') + 'ขอบเดิม'
-          : activePlan.condition,
+          ? 'แผนหลัก · ' + activePlan.kindLabel + ' · รอ M5 กลับทดสอบ ' + activePlan.edgeText + ' และปิด' + sideText + 'ขอบเดิม'
+          : 'แผนหลัก · ' + activePlan.kindLabel + ' · ' + activePlan.condition,
         note: 'Setup ' + dirLabel(activePlan.direction) + ' · M15 ปิด ' + shortClockText.format(activePlan.setupClosedAt * 1000) +
           ' ICT · ขอบ ' + activePlan.edgeText + ' (' + activePlan.edgeSourceRef + ')' +
           (activePlan.stage === 'retest' ? ' · ยังไม่มีแผนให้เข้า' : ' · ยังไม่ผ่านเงื่อนไข'),
         levels: [{side, label: activePlan.stage === 'retest' ? 'ขอบ Setup · รอ M5 ยืนยัน' : 'ขอบ Setup',
           priceText: activePlan.edgeText, tone, barrier,
-          detail: (nested?.bar ? 'OHLC ปิด ' + text(nested.bar.close) + ' · ' : '') + nested?.kindLabel}],
+          detail: (nested?.bar ? 'OHLC ปิด ' + text(nested.bar.close) + ' · ' : '') +
+            activePlan.kindLabel + ' · ' + nested?.kindLabel}],
         ...(activePlan.candidate ? {plan: activePlan.candidate} : {}),
+        m5Event: activePlan.m5Event,
+        invalidation: activePlan.invalidation,
+        reviewText: activePlan.reviewAtText,
       };
     }
-  } else if (watchZones.length) {
-    focus = {
-      kind: 'zones',
-      title: terminal ? 'แนวเฝ้าถัดไป · รอ M15 ปิดพ้นแนว' : 'รอ M15 ปิดพ้นแนว',
-      note: 'ยังไม่มีแผนให้เข้า · รอ M15 ปิดพ้นแนว แล้วรอ M5 กลับมาทดสอบและปิดยืนยัน · ห้ามไล่ราคา',
-      levels: watchZones.map(zone => ({
-        side: zone.side, label: zone.side === 'upper' ? 'ฝั่งบน · Long' : 'ฝั่งล่าง · Short',
-        priceText: zone.priceText, tone: zone.side === 'upper' ? 'long' : 'short',
-        barrier: focusBarrierOf(zone.barrier, 'แนวกั้นแรก'),
-        detail: zone.kindLabel + ' ปิด ' + dateTimeText.format(zone.closedAt * 1000) + ' ICT (' + zone.sourceRef + ')',
-      })),
-    };
   } else if (frame && (frame.above || frame.below)) {
-    const barText = 'กรอบอ้างอิงจากแท่งปิด M15 ' + shortClockText.format(frame.bar.closedAt * 1000) + ' ICT (High/Low)';
-    const frameLevel = (side: DeskFocusLevel['side']): DeskFocusLevel => {
+    // No usable plan: choose ONE neutral observation area, nearest to the last
+    // M15 close among sides that have a verified first barrier. This is never
+    // a Buy/Sell side choice. Unknown/missing barriers never become the focus.
+    const closeRef = fixed(lastClose ?? frame.bar.close);
+    const sides = (['upper', 'lower'] as const).flatMap(side => {
       const barrier = side === 'upper' ? frame!.above : frame!.below;
-      const edge = side === 'upper' ? frame!.bar.high : frame!.bar.low;
-      const label = side === 'upper' ? 'เหนือกรอบ' : 'ใต้กรอบ';
-      return barrier ? {
-        side, label, priceText: text(edge), tone: 'neutral',
-        barrier: focusBarrierOf(barrier, barrier.label),
-      } : {
-        side, label, priceText: text(edge), tone: 'neutral',
-        missing: 'ไม่พบแนวกั้นแรก' + (side === 'upper' ? 'เหนือ' : 'ใต้') + 'กรอบจากแท่งปิด/เซสชัน → คำนวณระยะไม่ได้ · เป็นเพียงบริบท',
-      };
-    };
+      if (!barrier) return [];
+      return [{side, barrier, edge: side === 'upper' ? frame!.bar.high : frame!.bar.low}];
+    }).sort((a, b) => Math.abs(fixed(a.barrier.price) - closeRef) - Math.abs(fixed(b.barrier.price) - closeRef) ||
+      (a.side === 'upper' ? -1 : 1));
+    const pick = sides[0];
+    const edgeText = text(pick.edge);
+    const barrierText = text(fixed(pick.barrier.price));
+    const zoneText = pick.side === 'upper' ? edgeText + '–' + barrierText : barrierText + '–' + edgeText;
+    const sideWord = pick.side === 'upper' ? 'เหนือ' : 'ใต้';
+    const backWord = pick.side === 'upper' ? 'ใต้' : 'เหนือ';
+    const nextEvent = 'M15 ปิด' + sideWord + ' ' + barrierText + ' → ตรวจแนวกั้นถัดไป แล้วรอย่อทดสอบและ M5 ปิดยืนยัน';
+    const invalidation = 'ถ้าทดสอบโซนแล้ว M15 ปิดกลับ' + backWord + ' ' + edgeText + ' → เลิกเฝ้าการทะลุและประเมินใหม่';
+    const reviewText = expiresAtText ? 'ทบทวน/หมดอายุ ' + expiresAtText + ' ICT'
+      : 'เวลาจำลอง · ทบทวนเมื่อ M15 ปิดถัดไป ' + shortClockText.format((frame.bar.closedAt + M15) * 1000) + ' ICT';
+    const noSideText = 'ยังไม่เลือกฝั่ง · ใช้เป็นจุดสังเกตเท่านั้น ไม่มีคำสั่ง Buy/Sell';
+    const observation: DeskFocusObservation = {side: pick.side, role: 'nearest-observation', edgeText, barrierText,
+      zoneText, nextEvent, invalidation, reviewText, noSideText};
     focus = {
       kind: 'frame',
-      title: frame.above && frame.below
-        ? 'รอ M15 ปิดพ้นกรอบอ้างอิง ' + text(frame.bar.low) + '–' + text(frame.bar.high)
-        : 'รอ M15 ปิดพ้นกรอบอ้างอิงด้าน' + (frame.above ? 'บน ' + text(frame.bar.high) : 'ล่าง ' + text(frame.bar.low)),
-      note: barText + ' · ใช้เป็นกรอบอ้างอิง ไม่มีแผนให้เข้า' +
-        (frame.above && frame.below ? '' : ' · ชี้เฉพาะฝั่งที่มีแนวกั้นแรก ฝั่งที่ขาดเป็นเพียงข้อมูลขาด'),
-      levels: [frameLevel('upper'), frameLevel('lower')],
+      title: 'จุดสังเกต · เฝ้า ' + zoneText + (expiresAtText ? ' ถึง ' + expiresAtText : '') + ' · ยังไม่เลือกฝั่ง',
+      note: 'แนวจากแท่งปิด M15 ' + shortClockText.format(frame.bar.closedAt * 1000) + ' ICT · ' + nextEvent +
+        ' · ' + invalidation + ' · ' + reviewText + ' · ' + noSideText,
+      levels: [{
+        side: pick.side, label: (pick.side === 'upper' ? 'จุดสังเกตฝั่งบน' : 'จุดสังเกตฝั่งล่าง') + ' · ยังไม่เลือกฝั่ง',
+        priceText: edgeText, tone: 'neutral', barrier: focusBarrierOf(pick.barrier, 'แนวกั้นแรก'),
+        detail: 'โซน ' + zoneText + ' · ' + nextEvent,
+      }],
+      m5Event: nextEvent, invalidation, reviewText, observation,
     };
+    const missingSide: 'upper' | 'lower' | undefined = frame.above ? (frame.below ? undefined : 'lower')
+      : (frame.below ? 'upper' : undefined);
+    if (missingSide) {
+      const msg = 'ไม่พบแนวกั้นแรก' + (missingSide === 'upper' ? 'เหนือ' : 'ใต้') +
+        'กรอบจากแท่งปิด/เซสชัน → คำนวณระยะไม่ได้ · เป็นเพียงบริบท';
+      if (!missing.includes(msg)) missing.push(msg);
+    }
+    const otherSide: 'upper' | 'lower' = pick.side === 'upper' ? 'lower' : 'upper';
+    const otherBarrier = otherSide === 'upper' ? frame.above : frame.below;
+    if (otherBarrier) {
+      references.push({price: fixed(otherBarrier.price), priceText: text(fixed(otherBarrier.price)),
+        label: otherSide === 'upper' ? 'แนวกั้นบน (บริบท)' : 'แนวกั้นล่าง (บริบท)',
+        detail: 'ห่างจากขอบกรอบ ' + text(otherBarrier.distance) + ' · ยังไม่ใช่จุดสังเกตหลักและไม่ชี้ฝั่ง',
+        draw: false, sourceRef: otherBarrier.sourceRef});
+    }
   } else if (frame) {
     const barText = 'กรอบอ้างอิงจากแท่งปิด M15 ' + shortClockText.format(frame.bar.closedAt * 1000) + ' ICT (High/Low)';
     focus = {
       kind: 'frame-context',
       title: 'ยังไม่มีแผน · กรอบอ้างอิง ' + text(frame.bar.low) + '–' + text(frame.bar.high),
-      note: barText + ' · ขาดแนวกั้นแรกทั้งสองฝั่ง จึงเป็นเพียงบริบท ไม่มีจุดให้รอเข้า',
+      note: barText + ' · ขาดแนวกั้นแรกทั้งสองฝั่ง จึงเป็นเพียงบริบท · สิ่งถัดไป: รอแท่ง M15 ปิดใหม่ที่ให้แนวกั้นแรกจากแท่งปิด/เซสชัน · ยังไม่เลือกฝั่งและไม่มีจุดให้รอเข้า',
       levels: (['upper', 'lower'] as const).map(side => ({
         side, label: side === 'upper' ? 'เหนือกรอบ' : 'ใต้กรอบ',
         priceText: text(side === 'upper' ? frame!.bar.high : frame!.bar.low), tone: 'neutral',
@@ -796,21 +887,19 @@ export function deskWatchBrief(chart: ChartAnalysis, entry: DeskEntryResult): De
     }
   }
 
+  const parkedPlans: DeskSuppressedPlan[] = [];
+  for (const item of [...(entry.suppressed ? [entry.suppressed] : []), ...(entry.parkedPlans ?? [])]) {
+    if (!parkedPlans.some(existing => existing.kind === item.kind && existing.direction === item.direction &&
+      existing.edge === item.edge && existing.setupClosedAt === item.setupClosedAt)) parkedPlans.push(item);
+  }
+  const topParked = parkedPlans[0];
+
   // Headline, short reason, next step and chart summary all derive from this same brief.
   let headline: string;
   let nextStep: string;
   let shortReason: string;
   let reason = entry.reason;
-  const frameSides = focus.kind === 'frame' ? focus.levels.filter(level => level.barrier) : [];
-  const frameWaitText = focus.kind === 'frame' && frame
-    ? 'รอ M15 ปิดพ้น' + (frame.above && frame.below ? 'กรอบอ้างอิง ' : frame.above ? 'กรอบอ้างอิงด้านบน ' : 'กรอบอ้างอิงด้านล่าง ') +
-      (frameSides.length === 2 ? text(frame.bar.low) + '–' + text(frame.bar.high)
-        : text(frameSides[0].side === 'upper' ? frame.bar.high : frame.bar.low)) +
-      ' (แนวกั้นแรก ' + frameSides.map(level => level.barrier!.priceText + ' ห่าง ' + level.barrier!.distanceText).join(' / ') +
-      ') แล้วรอ M5 กลับมาทดสอบและปิดยืนยัน · ยังไม่มีแผนที่ผ่าน'
-    : '';
-  const zoneWaitText = 'รอ M15 ปิดพ้น ' + watchZones.map(zone => zone.priceText).join(' หรือ ') +
-    ' แล้วรอ M5 กลับมาทดสอบขอบเดิม · ยังไม่มีแผนที่ผ่าน';
+  const observation = focus.observation;
   if (unavailable) {
     headline = expired ? 'ไม่มีแผน · ข้อมูลหมดอายุ' : 'ไม่มีแผน · ข้อมูลไม่พร้อม';
     nextStep = 'กดวิเคราะห์ใหม่เมื่อได้แท่งปิดและราคาล่าสุดจาก Eightcap';
@@ -825,11 +914,15 @@ export function deskWatchBrief(chart: ChartAnalysis, entry: DeskEntryResult): De
     shortReason = 'Setup ' + dirLabel(activePlan.direction) + ' ' + activePlan.edgeText + ' ปิด ' +
       shortClockText.format(activePlan.setupClosedAt * 1000) + ' ICT แต่ยังไม่มีแนวกั้น TP1 ที่ตรวจได้';
   } else if (activePlan && focus.kind === 'active') {
-    headline = activePlan.stage === 'retest' ? 'ยังไม่มีแผน · รอ M5 กลับทดสอบ ' + activePlan.edgeText
+    headline = activePlan.stage === 'retest'
+      ? 'แผนหลักรอ M5 · ' + activePlan.kindLabel + ' ' + dirLabel(activePlan.direction) + ' ' + activePlan.edgeText
       : 'ยังไม่มีแผน · รอเงื่อนไขก่อนพิจารณา';
     nextStep = activePlan.condition;
     if (activePlan.stage === 'retest') {
-      shortReason = 'M15 ปิดพ้น ' + activePlan.edgeText + ' แล้ว · ยังไม่มี M5 กลับมาทดสอบและปิดยืนยัน';
+      shortReason = activePlan.kind === 'reversal'
+        ? 'M15 ปิดกลับที่ขอบ ' + activePlan.edgeText + ' (จุดผิดทาง ' + (activePlan.invalidationLevelText ?? '') +
+          ') แล้ว · ยังไม่มี M5 กลับมาทดสอบและปิดยืนยัน'
+        : 'M15 ปิดพ้น ' + activePlan.edgeText + ' แล้ว · ยังไม่มี M5 กลับมาทดสอบและปิดยืนยัน';
     } else if (activePlan.stage === 'costs') {
       shortReason = 'ราคาและโครงสร้างผ่านแล้ว แต่ยังขาดต้นทุน Eightcap (spread/ค่าคอมมิชชัน/slippage) ที่ยืนยันได้';
     } else if (activePlan.stage === 'context') {
@@ -839,14 +932,19 @@ export function deskWatchBrief(chart: ChartAnalysis, entry: DeskEntryResult): De
     }
   } else {
     if (terminal) headline = 'ไม่มีแผน · แผนเดิมจบแล้ว';
+    else if (topParked) headline = 'พักแผน · ' + planKindLabel(topParked.kind) + ' ' + dirLabel(topParked.direction) + ' ' + text(topParked.edge);
     else if (focus.kind === 'frame') headline = 'ยังไม่มีแผน · ' + focus.title;
     else if (focus.kind === 'frame-context') headline = 'ยังไม่มีแผน · ขาดแนวกั้นแรก';
     else if (focus.kind === 'zones') headline = 'ยังไม่มีแผน · รอ M15 ปิดพ้นแนว';
     else headline = 'ยังไม่มีแผน · รอแนวและแนวกั้นที่ตรวจได้';
-    if (focus.kind === 'zones') nextStep = zoneWaitText;
-    else if (focus.kind === 'frame') nextStep = frameWaitText;
+    if (focus.kind === 'frame' && observation)
+      nextStep = observation.nextEvent + ' · ' + observation.invalidation + ' · ยังไม่มีแผนที่ผ่าน';
+    else if (focus.kind === 'frame-context')
+      nextStep = 'รอแท่ง M15 ปิดใหม่ที่ให้แนวกั้นแรกจากแท่งปิด/เซสชัน · ยังไม่มีจุดให้รอเข้า';
     else nextStep = 'ยังไม่มีจุดให้รอเข้า เพราะขาดแนวกั้นแรกจากแท่งปิด/เซสชัน · รอแท่งปิดใหม่ · ยังไม่มีแผนที่ผ่าน';
-    if (oldPlan) {
+    if (topParked) {
+      shortReason = topParked.reason;
+    } else if (oldPlan) {
       const target = oldPlan.targetText;
       if (oldPlan.phase === 'rejected') shortReason = 'แผนเดิมไม่ผ่าน Net RR ≥ 1.10 หลังต้นทุน';
       else if (entry.phase === 'completed') {
@@ -860,8 +958,8 @@ export function deskWatchBrief(chart: ChartAnalysis, entry: DeskEntryResult): De
       else shortReason = oldPlan.endLabel + (oldPlan.outcomeAt !== undefined ? ' ' + shortClockText.format(oldPlan.outcomeAt * 1000) + ' ICT' : '');
     } else if (entry.previousPlan) {
       shortReason = 'Setup ใหม่แทนแผนเดิม ' + dirLabel(entry.previousPlan.direction) + ' ' + text(entry.previousPlan.level) + ' · ' + entry.reason;
-    } else if (focus.kind === 'frame' && frame) {
-      shortReason = 'แนวเฝ้าคู่แคบกัน · ใช้กรอบอ้างอิง ' + text(frame.bar.low) + '–' + text(frame.bar.high) + ' เป็นแนวรอแทน';
+    } else if (focus.kind === 'frame' && observation) {
+      shortReason = 'จุดสังเกต ' + observation.zoneText + ' · ' + observation.noSideText + ' · ยังไม่มีแผนให้เข้า';
     } else if (squeezedNoPlan) {
       shortReason = 'แนวเฝ้ารอบราคาเบียดกัน (' + text(spread!) + ' ≤ ช่วง M15 เฉลี่ย ' + text(avg!) + ') · ยังไม่มีโซนเฝ้าหลัก';
     } else if (contextFresh.length) {
@@ -908,10 +1006,18 @@ export function deskWatchBrief(chart: ChartAnalysis, entry: DeskEntryResult): De
         label: 'กรอบอ้างอิงบน ' + text(frame.bar.high), tone: 'neutral', side: 'upper'});
       lines.push({kind: 'frame', low: frame.bar.low, high: frame.bar.low,
         label: 'กรอบอ้างอิงล่าง ' + text(frame.bar.low), tone: 'neutral', side: 'lower'});
-      if (frame.above) lines.push({kind: 'barrier', low: frame.above.price, high: frame.above.price,
-        label: 'แนวกั้นบน ' + text(frame.above.price), tone: 'long', side: 'upper', sourceRef: frame.above.sourceRef});
-      if (frame.below) lines.push({kind: 'barrier', low: frame.below.price, high: frame.below.price,
-        label: 'แนวกั้นล่าง ' + text(frame.below.price), tone: 'short', side: 'lower', sourceRef: frame.below.sourceRef});
+      if (focus.observation) {
+        const side = focus.observation.side;
+        const barrier = side === 'upper' ? frame.above : frame.below;
+        if (barrier) lines.push({kind: 'barrier', low: barrier.price, high: barrier.price,
+          label: (side === 'upper' ? 'แนวกั้นบน ' : 'แนวกั้นล่าง ') + text(barrier.price),
+          tone: 'neutral', side, sourceRef: barrier.sourceRef});
+      } else {
+        if (frame.above) lines.push({kind: 'barrier', low: frame.above.price, high: frame.above.price,
+          label: 'แนวกั้นบน ' + text(frame.above.price), tone: 'neutral', side: 'upper', sourceRef: frame.above.sourceRef});
+        if (frame.below) lines.push({kind: 'barrier', low: frame.below.price, high: frame.below.price,
+          label: 'แนวกั้นล่าง ' + text(frame.below.price), tone: 'neutral', side: 'lower', sourceRef: frame.below.sourceRef});
+      }
     } else if (focus.kind === 'frame-context' && frame) {
       lines.push({kind: 'frame', low: frame.bar.high, high: frame.bar.high,
         label: 'กรอบอ้างอิงบน ' + text(frame.bar.high) + ' (บริบท)', tone: 'neutral', side: 'upper'});
@@ -921,7 +1027,7 @@ export function deskWatchBrief(chart: ChartAnalysis, entry: DeskEntryResult): De
       for (const zone of watchZones) {
         lines.push({kind: 'watch', low: zone.price, high: zone.price,
           label: (zone.side === 'upper' ? 'เฝ้าบน ' : 'เฝ้าล่าง ') + zone.priceText,
-          tone: toneOf(zone.direction), side: zone.side, sourceRef: zone.sourceRef});
+          tone: 'neutral', side: zone.side, sourceRef: zone.sourceRef});
       }
     }
     if (!activePlan && focus.kind !== 'frame' && focus.kind !== 'frame-context') {
@@ -964,14 +1070,21 @@ export function deskWatchBrief(chart: ChartAnalysis, entry: DeskEntryResult): De
       chartDetail = 'แนวกั้น TP1 ' + activePlan.barrier.priceText;
     }
   } else if (focus.kind === 'zones') {
-    chartTitle = terminal ? status + ' · แผนเดิมจบ · ยังไม่มีแผน' : 'WAIT · รอ M15 ปิดพ้นแนว';
+    chartTitle = terminal ? status + ' · แผนเดิมจบ · ยังไม่มีแผน' : 'WAIT · ยังไม่มีแผน';
     chartDetail = 'เฝ้า M15 ปิดพ้น ' + watchZones.map(zone => zone.priceText).join(' / ') +
       ' · แนวกั้น ' + watchZones.map(zone => text(zone.barrier!.price)).join(' / ') +
-      ' · ห่าง ' + watchZones.map(zone => text(zone.barrier!.distance)).join(' / ');
+      ' · ห่าง ' + watchZones.map(zone => text(zone.barrier!.distance)).join(' / ') + ' · ไม่เลือกฝั่ง';
+  } else if (focus.kind === 'frame' && frame && focus.observation) {
+    const o = focus.observation;
+    const sideWord = o.side === 'upper' ? 'เหนือ' : 'ใต้';
+    const backWord = o.side === 'upper' ? 'ใต้' : 'เหนือ';
+    chartTitle = status + (topParked && !terminal ? ' · พักแผน' : '') + ' · จุดสังเกต ' + o.zoneText + ' · ' + sideWord + ' ' + o.barrierText;
+    const barrierDistance = (focus.levels[0]?.barrier?.distanceText ?? '').toString();
+    chartDetail = 'เฝ้า ' + o.zoneText + (expiresAtText ? ' ถึง ' + expiresAtText : ' · เวลาจำลอง') +
+      ' · M15 ปิด' + sideWord + ' ' + o.barrierText + (barrierDistance ? ' (ห่าง ' + barrierDistance + ')' : '') +
+      ' → ตรวจแนวกั้น/M5 ปิดยืนยัน · กลับ' + backWord + ' ' + o.edgeText + ' → เลิกเฝ้า · ไม่เลือกฝั่ง';
   } else if (focus.kind === 'frame' && frame) {
-    chartTitle = status + ' · รอกรอบอ้างอิง ' +
-      (focus.levels.every(level => level.barrier) ? text(frame.bar.low) + '–' + text(frame.bar.high)
-        : frame.above ? 'บน ' + text(frame.bar.high) : 'ล่าง ' + text(frame.bar.low));
+    chartTitle = status + ' · รอกรอบอ้างอิง ' + text(frame.bar.low) + '–' + text(frame.bar.high);
     chartDetail = 'กรอบอ้างอิง · ' + focus.levels.filter(level => level.barrier)
       .map(level => (level.side === 'upper' ? 'เหนือ ' : 'ใต้ ') + level.barrier!.priceText + ' (ห่าง ' + level.barrier!.distanceText + ')')
       .join(' / ') + ' · ไม่มีแผนให้เข้า';
@@ -988,7 +1101,9 @@ export function deskWatchBrief(chart: ChartAnalysis, entry: DeskEntryResult): De
 
   return {
     status, phase: entry.phase, terminal, expired, usable: !unavailable,
-    headline, shortReason, nextStep, reason, focus, reference,
+    headline, shortReason, nextStep, reason, focus, reference, parkedPlans,
+    ...(entry.suppressed ? {suppressed: entry.suppressed} : {}),
+    ...(entry.m1 ? {m1: entry.m1} : {}),
     ...(oldPlan ? {oldPlan} : {}), ...(activePlan ? {activePlan} : {}),
     watchZones, ...(noZoneReason ? {noZoneReason} : {}),
     references, ...(frame ? {frame} : {}), indicatorOverlays, sessionReferences, missing,
