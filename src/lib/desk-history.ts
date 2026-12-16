@@ -11,6 +11,27 @@ import type {
 /** One browser owns its magic-button history. No account, cloud sync or API key is involved. */
 export const DESK_HISTORY_LIMIT = 100;
 export const DESK_HISTORY_VERSION = 1 as const;
+/** Browser-local chart preference; hiding pins never deletes saved history records. */
+export const DESK_HISTORY_PINS_STORAGE_KEY = 'xau-desk-history-pins';
+type PinPreferenceStorage = {getItem?: (key: string) => string | null; setItem?: (key: string, value: string) => unknown};
+function pinPreferenceStorage(): PinPreferenceStorage | null {
+  try { return typeof localStorage === 'undefined' ? null : localStorage; } catch { return null; }
+}
+/** New visitors see pins; only an explicit saved 'false' hides them. */
+export function readDeskHistoryPinsVisible(
+  storage: PinPreferenceStorage | null | undefined = pinPreferenceStorage(),
+): boolean {
+  try { return storage?.getItem?.(DESK_HISTORY_PINS_STORAGE_KEY) !== 'false'; } catch { return true; }
+}
+/** Persist the preference in this browser; failure leaves the in-memory toggle working. */
+export function writeDeskHistoryPinsVisible(visible: boolean,
+  storage: PinPreferenceStorage | null | undefined = pinPreferenceStorage()): boolean {
+  try {
+    if (!storage?.setItem) return false;
+    storage.setItem(DESK_HISTORY_PINS_STORAGE_KEY, visible ? 'true' : 'false');
+    return true;
+  } catch { return false; }
+}
 
 export type DeskHistoryMode = 'live' | 'replay';
 export type DeskHistoryContext = {

@@ -2,6 +2,7 @@ import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import type {Bar} from './engine.ts';
 import {
   deskHistoryContextKey, evaluateDeskHistoryFollowUp, mergeDeskHistory, parseDeskHistoryStore,
+  readDeskHistoryPinsVisible, writeDeskHistoryPinsVisible,
   DESK_HISTORY_LIMIT, type DeskHistoryContext, type DeskHistoryFollowUp,
   type DeskHistoryOverlayData, type DeskHistoryPinData, type DeskHistoryRecord,
   type DeskHistorySaveInput,
@@ -25,6 +26,9 @@ export type DeskHistoryController = {
   save: (input: DeskHistorySaveInput) => Promise<{ok: boolean; error?: string; record?: DeskHistoryRecord}>;
   pins: DeskHistoryPinData[];
   overlay: DeskHistoryOverlayData | null;
+  pinsVisible: boolean;
+  setPinsVisible: (visible: boolean) => void;
+  togglePinsVisible: () => void;
   storage: {
     phase: 'idle' | 'loading' | 'ready' | 'error';
     readError?: string;
@@ -67,8 +71,20 @@ export function useDeskHistory(input: {
   const [load, setLoad] = useState<HistoryLoadState>(emptyLoad);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [write, setWrite] = useState<DeskHistoryWriteState>({state: 'idle'});
+  const [pinsVisible, setPinsVisibleState] = useState(readDeskHistoryPinsVisible);
   const writeQueue = useRef<Promise<unknown>>(Promise.resolve());
   const loadGeneration = useRef(0);
+  const setPinsVisible = useCallback((visible: boolean) => {
+    setPinsVisibleState(visible);
+    writeDeskHistoryPinsVisible(visible);
+  }, []);
+  const togglePinsVisible = useCallback(() => {
+    setPinsVisibleState(current => {
+      const next = !current;
+      writeDeskHistoryPinsVisible(next);
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     const generation = ++loadGeneration.current;
@@ -160,17 +176,18 @@ export function useDeskHistory(input: {
 
   const selected = selectedId ? views.find(view => view.record.id === selectedId) : undefined;
   const select = useCallback((id: string | null) => setSelectedId(id), []);
-  const pins = useMemo<DeskHistoryPinData[]>(() => views.filter(view => view.anchorLoaded).map(view => ({
+  const pins = useMemo<DeskHistoryPinData[]>(() => pinsVisible ? views.filter(view => view.anchorLoaded).map(view => ({
     id: view.record.id, ordinal: view.record.ordinal, anchorTime: view.record.anchorBarTime,
     status: view.record.snapshot.status,
-  })), [views]);
-  const overlay = useMemo<DeskHistoryOverlayData | null>(() => selected ? {
+  })) : [], [views, pinsVisible]);
+  const overlay = useMemo<DeskHistoryOverlayData | null>(() => pinsVisible && selected ? {
     id: selected.record.id, anchorTime: selected.record.anchorBarTime, status: selected.record.snapshot.status,
     title: selected.record.snapshot.headline, lines: selected.record.snapshot.chart.lines,
-  } : null, [selected]);
+  } : null, [selected, pinsVisible]);
 
   return {
     context: contextRef.current, contextKey, views, selectedId, selected, select, save, pins, overlay,
+    pinsVisible, setPinsVisible, togglePinsVisible,
     storage: {
       phase: load.key === contextKey ? load.phase : contextKey ? 'loading' : 'idle',
       readError: load.key === contextKey ? load.readError : undefined,

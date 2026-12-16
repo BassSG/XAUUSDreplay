@@ -1,6 +1,6 @@
 import type {CSSProperties, RefObject} from 'react';
 import {createPortal} from 'react-dom';
-import {History, X} from 'lucide-react';
+import {Eye, EyeOff, History, X} from 'lucide-react';
 import {PlanMatrix} from './chart-analysis-desk-panel';
 import type {DeskHistoryController, DeskHistoryEntry} from '../lib/use-desk-history';
 import type {DeskHistoryRecord} from '../lib/desk-history';
@@ -101,6 +101,24 @@ export function DeskHistoryPanel({history, style, panelRef, onClose, contextLabe
         <button type="button" className="desk-history-close" onClick={onClose} aria-label="ปิดประวัติปุ่มวิเศษ">
           <X size={18}/></button>
       </header>
+      <div className="desk-history-pins-control" data-history-pins-control
+        data-pins-visible={history.pinsVisible ? 'true' : 'false'}>
+        <button type="button" className="desk-history-pins-toggle" data-history-pins-toggle
+          aria-pressed={!history.pinsVisible}
+          aria-label={history.pinsVisible ? 'ซ่อนหมุดกราฟ' : 'แสดงหมุดกราฟ'}
+          title={history.pinsVisible
+            ? 'ซ่อนป้ายและเส้นหมุดประวัติบนกราฟชั่วคราว · ผลเดิมยังเปิดจากรายการได้'
+            : 'แสดงป้ายและเส้นหมุดประวัติบนกราฟอีกครั้ง'}
+          onClick={history.togglePinsVisible}>
+          {history.pinsVisible ? <EyeOff size={17} aria-hidden="true"/> : <Eye size={17} aria-hidden="true"/>}
+          <span>{history.pinsVisible ? 'ซ่อนหมุดกราฟ' : 'แสดงหมุดกราฟ'}</span>
+        </button>
+        <span className="desk-history-pins-state" role="status" data-history-pins-state>
+          {history.pinsVisible
+            ? 'สถานะ: กำลังแสดงหมุดบนกราฟ'
+            : 'สถานะ: ซ่อนหมุดบนกราฟอยู่ · ผลเดิมยังเปิดจากรายการได้'}
+        </span>
+      </div>
       <p className="desk-history-policy" data-history-policy>
         เก็บในเบราว์เซอร์เครื่องนี้ · ล่าสุด {history.limit} รายการต่อบริบท (Live/Replay · symbol · TF · ชุดข้อมูล) · แยกจาก Journal · ไม่ซิงก์คลาวด์
       </p>
@@ -124,7 +142,7 @@ export function DeskHistoryPanel({history, style, panelRef, onClose, contextLabe
           onSelect={() => history.select(view.record.id)}/>)}
       </ol>}
       <footer className="desk-history-panel-foot">
-        <span>อ่านผลเดิมได้โดยไม่เรียก AI · หมุดยึดแท่งที่กด ไม่เลื่อนตามแท่งล่าสุด</span>
+        <span>อ่านผลเดิมได้โดยไม่เรียก AI · หมุดยึดแท่งที่กด ไม่เลื่อนตามแท่งล่าสุด · ซ่อน/แสดงหมุดได้โดยไม่ลบประวัติ</span>
       </footer>
     </aside>, document.body);
 }
@@ -281,8 +299,10 @@ export function HistoryTrigger({history, onToggle, buttonRef, open}: {
   const count = history.views.length;
   return <button ref={buttonRef} type="button" className={'chart-analysis-history-button' + (open ? ' is-open' : '')}
     onClick={onToggle} aria-label={'ประวัติปุ่มวิเศษ · ' + count + ' รายการในบริบทนี้'}
-    aria-expanded={open} aria-haspopup="dialog" title="ประวัติปุ่มวิเศษในเครื่อง · เปิดดูผลเดิมโดยไม่เรียก AI"
-    data-history-trigger data-history-count={count} data-save-state={history.storage.write.state}>
+    aria-expanded={open} aria-haspopup="dialog"
+    title={'ประวัติปุ่มวิเศษในเครื่อง · เปิดดูผลเดิมโดยไม่เรียก AI' + (history.pinsVisible ? '' : ' · หมุดกราฟซ่อนอยู่')}
+    data-history-trigger data-history-count={count} data-save-state={history.storage.write.state}
+    data-pins-visible={history.pinsVisible ? 'true' : 'false'}>
     <History size={18} aria-hidden="true"/>
     {count > 0 && <span className="chart-analysis-history-count" aria-hidden="true">{count > 99 ? '99+' : count}</span>}
   </button>;

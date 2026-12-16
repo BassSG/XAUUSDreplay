@@ -503,6 +503,32 @@
 .desk-history-panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
 .desk-history-panel-head h3 { margin: 0; display: flex; align-items: center; gap: 6px; color: #f3d082; font-size: 15px; line-height: 1.3; }
 .desk-history-panel-head p { margin: 3px 0 0; font-size: 11px; line-height: 1.4; }
+.desk-history-pins-control { display: grid; gap: 4px; }
+.desk-history-pins-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  inline-size: 100%;
+  min-block-size: 42px;
+  padding: 8px 10px;
+  border: 1px solid #6d7f96;
+  border-radius: 7px;
+  background: #1a2a3c;
+  color: #eef3f9;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.3;
+  cursor: pointer;
+}
+.desk-history-pins-toggle:hover { background: #22384f; border-color: #93a8c2; }
+.desk-history-pins-toggle:focus-visible { outline: 2px solid #e5c688; outline-offset: 2px; }
+.desk-history-pins-control[data-pins-visible="false"] .desk-history-pins-toggle {
+  border-color: #987647;
+  background: #282518;
+  color: #f3d082;
+}
+.desk-history-pins-state { color: #b6c3d4; font-size: 11px; line-height: 1.4; text-align: center; }
 .desk-history-close { flex: none; min-inline-size: 32px; min-block-size: 32px; padding: 4px; border: 0; border-radius: 6px; background: transparent; color: #aebbcf; }
 .desk-history-close:hover { background: #1c2b3d; }
 .desk-history-policy { margin: 0; padding: 6px 8px; border: 1px dashed #3b4a5e; border-radius: 6px; color: #9fb0c4; font-size: 11px; line-height: 1.45; }

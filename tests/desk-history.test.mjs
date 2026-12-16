@@ -6,7 +6,8 @@ import {captureChartAnalysis} from '../src/lib/chart-analysis.ts';
 import {deskEntryPlan} from '../src/lib/desk-entry-plan.ts';
 import {deskWatchBrief} from '../src/lib/desk-watch-brief.ts';
 import {
-  DESK_HISTORY_LIMIT, buildDeskHistoryBasis, buildDeskHistorySnapshot, deskHistoryContextKey,
+  DESK_HISTORY_LIMIT, DESK_HISTORY_PINS_STORAGE_KEY, readDeskHistoryPinsVisible, writeDeskHistoryPinsVisible,
+  buildDeskHistoryBasis, buildDeskHistorySnapshot, deskHistoryContextKey,
   evaluateDeskHistoryFollowUp, mergeDeskHistory, parseDeskHistoryStore,
 } from '../src/lib/desk-history.ts';
 import {DATABASE_NAME, loadDeskHistoryValue, resetStorageConnection, saveDeskHistoryRecord, saveDeskHistoryValue} from '../src/lib/storage.ts';
@@ -471,6 +472,22 @@ test('observation follow-up treats spanning M15 OHLC as unproven touch but keeps
     bars: [{time: epoch('2026-12-15T00:00:00Z'), open: 3671, high: 3671, low: 3670.5, close: 3670.8}], cutoff});
   assert.equal(noM15Spanning.state, 'unconfirmed');
   assert.equal(noM15Spanning.events.length, 0);
+});
+
+test('history pin visibility defaults to shown and tolerates missing or blocked storage', () => {
+  const store = new Map();
+  const storage = {getItem: key => store.get(key) ?? null, setItem: (key, value) => { store.set(key, value); }};
+  assert.equal(readDeskHistoryPinsVisible(null), true, 'no storage defaults to showing pins');
+  assert.equal(readDeskHistoryPinsVisible(storage), true, 'first visit shows pins');
+  assert.equal(writeDeskHistoryPinsVisible(false, storage), true);
+  assert.equal(store.get(DESK_HISTORY_PINS_STORAGE_KEY), 'false');
+  assert.equal(readDeskHistoryPinsVisible(storage), false, 'saved hidden state is read back');
+  assert.equal(writeDeskHistoryPinsVisible(true, storage), true);
+  assert.equal(store.get(DESK_HISTORY_PINS_STORAGE_KEY), 'true');
+  assert.equal(readDeskHistoryPinsVisible(storage), true);
+  const broken = {getItem() { throw Error('blocked'); }, setItem() { throw Error('blocked'); }};
+  assert.equal(readDeskHistoryPinsVisible(broken), true, 'blocked read falls back to showing pins');
+  assert.equal(writeDeskHistoryPinsVisible(false, broken), false, 'blocked write does not throw');
 });
 
 after(async () => {
