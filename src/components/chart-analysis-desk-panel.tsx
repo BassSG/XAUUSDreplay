@@ -34,7 +34,7 @@ const gateLabel = (gate: DeskGate | undefined) => !gate || gate.state === 'pendi
   : gate.state === 'verified' ? 'ตรวจแล้ว' : gate.state === 'partial' ? 'ข้อมูลบางส่วน · ยังไม่ประเมินเต็ม' : 'ไม่ประเมิน';
 const stampShort = (value: number) => shortTime.format(value * 1000);
 
-function PlanMatrix({candidate}: {candidate: NonNullable<DeskActivePlan['candidate']>}) {
+export function PlanMatrix({candidate}: {candidate: NonNullable<DeskActivePlan['candidate']>}) {
   return <dl className="desk-decision-matrix" data-desk-plan-matrix data-direction={candidate.direction}>
     <div><dt>โซน {candidate.direction === 'long' ? 'Long' : 'Short'} (Bid)</dt><dd data-plan-field="entry">{candidate.entryLowText}–{candidate.entryHighText}</dd></div>
     <div><dt>SL ตามโครงสร้าง M5</dt><dd data-plan-field="sl">{candidate.stopText}</dd></div>

@@ -1,4 +1,4 @@
-import {useEffect, useMemo, useRef, useState} from 'react';
+import {useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties} from 'react';
 import {Loader2, Sparkles, X} from 'lucide-react';
 import type {ChartAnalysisLayerContent} from './chart-analysis-layer';
 import {
@@ -24,8 +24,11 @@ import {registerAnalysisForecast, type DeskRecord} from '../lib/desk-register';
 import {chartDeskOutlook} from '../lib/desk-chart-outlook';
 import {deskEntryPlan, type DeskEntryResult} from '../lib/desk-entry-plan';
 import {deskWatchBrief} from '../lib/desk-watch-brief';
+import {buildDeskHistoryBasis, buildDeskHistorySnapshot, type DeskHistoryContext} from '../lib/desk-history';
+import type {DeskHistoryController} from '../lib/use-desk-history';
 import {ChartAnalysisRegister} from './chart-analysis-register';
 import {DeskAnalysisReport} from './chart-analysis-desk-panel';
+import {DeskHistoryDialog, DeskHistoryPanel, HistoryTrigger} from './chart-analysis-history';
 import './chart-analysis.css';
 
 const formatDate = new Intl.DateTimeFormat('th-TH', {
@@ -70,7 +73,7 @@ const endpoint = local ? import.meta.env.BASE_URL + 'api/chart-analysis'
   : 'https://xauusd-replay-analysis.bass1135.workers.dev/api/chart-analysis';
 const biasNames = {long: 'ให้น้ำหนักฝั่ง Long', short: 'ให้น้ำหนักฝั่ง Short', wait: 'รอดู'};
 
-export default function ChartAnalysisButton({capture, loadContext, desk, deskQuote, marketNow, disabled, beforeRun, onBegin, onPublish}: {
+export default function ChartAnalysisButton({capture, loadContext, desk, deskQuote, marketNow, disabled, beforeRun, onBegin, onPublish, history}: {
   capture: () => ChartAnalysis | null; disabled?: boolean; beforeRun?: () => void;
   desk?: boolean;
   deskQuote?: ChartAnalysis['bidAsk'];
@@ -78,11 +81,19 @@ export default function ChartAnalysisButton({capture, loadContext, desk, deskQuo
   loadContext?: (period: AnalysisPeriod, chart: ChartAnalysis, signal: AbortSignal) => Promise<ChartAnalysisContextSource['bars']>;
   onBegin: () => void;
   onPublish: (layer: ChartAnalysisLayerContent) => void;
+  history?: DeskHistoryController;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const running = useRef(false);
   const activeRequest = useRef<AbortController | null>(null);
   const pinnedPlan = useRef<{entry?: DeskEntryResult}>({});
+  const historyButton = useRef<HTMLButtonElement>(null);
+  const historyPanel = useRef<HTMLElement>(null);
+  const historyDialog = useRef<HTMLDialogElement>(null);
+  const viewRef = useRef<{snapshot?: ChartAnalysis; entry?: DeskEntryResult; brief?: ReturnType<typeof deskWatchBrief>;
+    collection?: DeskCollection}>({});
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyStyle, setHistoryStyle] = useState<CSSProperties>({});
   useEffect(() => () => activeRequest.current?.abort(), []);
   const [snapshot, setSnapshot] = useState<ChartAnalysis>();
   const [loading, setLoading] = useState(false);
@@ -126,6 +137,61 @@ export default function ChartAnalysisButton({capture, loadContext, desk, deskQuo
   }, [desk, snapshot, contextReady, marketNow, deskQuote, clockTick]);
   const brief = useMemo(() => desk && snapshot && entry ? deskWatchBrief(snapshot, entry) : undefined,
     [desk, snapshot, entry]);
+  viewRef.current = {snapshot, entry, brief, collection};
+
+  useEffect(() => {
+    const report = historyDialog.current;
+    if (!report) return;
+    const selected = history?.selected;
+    if (selected && !report.open) {
+      report.showModal();
+      report.scrollTop = 0;
+    } else if (!selected && report.open) {
+      report.close();
+    }
+  }, [history?.selected?.record.id]);
+
+  useLayoutEffect(() => {
+    if (!historyOpen) return;
+    const place = () => {
+      const trigger = historyButton.current;
+      if (!trigger) return;
+      const rect = trigger.getBoundingClientRect();
+      const viewportWidth = window.innerWidth, viewportHeight = window.innerHeight;
+      const width = Math.min(392, Math.max(236, viewportWidth - 16));
+      const left = Math.max(8, Math.min(viewportWidth - width - 8, rect.right - width));
+      const top = Math.max(8, Math.min(viewportHeight - 160, rect.bottom + 8));
+      setHistoryStyle({position: 'fixed', zIndex: 75, left, top, width,
+        maxHeight: Math.max(170, viewportHeight - top - 12)});
+    };
+    place();
+    window.addEventListener('resize', place);
+    window.addEventListener('scroll', place, true);
+    return () => {
+      window.removeEventListener('resize', place);
+      window.removeEventListener('scroll', place, true);
+    };
+  }, [historyOpen]);
+
+  useEffect(() => {
+    if (!historyOpen) return;
+    const outside = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target || historyPanel.current?.contains(target) || historyButton.current?.contains(target)) return;
+      if (historyDialog.current?.open) return;
+      setHistoryOpen(false);
+    };
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !historyDialog.current?.open) setHistoryOpen(false);
+    };
+    document.addEventListener('pointerdown', outside, true);
+    window.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', outside, true);
+      window.removeEventListener('keydown', escape);
+    };
+  }, [historyOpen]);
+
   const layerRef = useRef<ChartAnalysisLayerContent | null>(null);
   const publishRef = useRef(onPublish);
   publishRef.current = onPublish;
@@ -174,7 +240,45 @@ export default function ChartAnalysisButton({capture, loadContext, desk, deskQuo
     setVisible(true);
   }
 
-  async function request(captured: ChartAnalysis) {
+  function nextClickId() {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+    return 'click-' + Date.now() + '-' + Math.random().toString(36).slice(2, 10);
+  }
+
+  function beginHistoryClick(chart: ChartAnalysis | null) {
+    const context = history?.context;
+    if (!history || !desk || !context || !chart) return null;
+    // Freeze the page context, anchor clock and press time now. A slow context
+    // load or AI fallback must not attribute this result to a later page/bar.
+    return {id: nextClickId(), context: {...context}, asOf: chart.asOf, clickedAt: Date.now()};
+  }
+
+  async function persistHistoryClick(token: ReturnType<typeof beginHistoryClick> | undefined, controller: AbortController,
+    settledCollection?: DeskCollection) {
+    if (!token || !history || controller.signal.aborted) return;
+    const started = Date.now();
+    while (!controller.signal.aborted && Date.now() - started < 1500) {
+      const view = viewRef.current;
+      const ready = view.snapshot?.asOf === token.asOf && view.entry && view.brief &&
+        (!settledCollection || view.collection === settledCollection);
+      if (ready) break;
+      await new Promise<void>(resolve => setTimeout(resolve, 20));
+    }
+    if (controller.signal.aborted) return;
+    const view = viewRef.current;
+    if (!view.snapshot || !view.entry || !view.brief || view.snapshot.asOf !== token.asOf) return;
+    const anchorBarTime = view.snapshot.lastClosedTime ?? view.snapshot.bars.at(-1)?.time;
+    if (!anchorBarTime) return;
+    void history.save({
+      id: token.id, context: token.context, anchorBarTime,
+      ...(view.snapshot.lastClosedAt !== undefined ? {anchorBarCloseAt: view.snapshot.lastClosedAt} : {}),
+      asOf: view.snapshot.asOf, clickedAt: token.clickedAt,
+      snapshot: buildDeskHistorySnapshot(view.brief),
+      basis: buildDeskHistoryBasis(view.brief, view.snapshot.pricePrecision ?? 2),
+    });
+  }
+
+  async function request(captured: ChartAnalysis, historyToken?: ReturnType<typeof beginHistoryClick>) {
     if (running.current) return;
     running.current = true;
     const controller = new AbortController();
@@ -217,11 +321,21 @@ export default function ChartAnalysisButton({capture, loadContext, desk, deskQuo
         setSnapshot(enriched);
         return collected;
       }).catch(() => undefined) : Promise.resolve(undefined);
-      const response = await fetch(endpoint, {
+      const responseTask = fetch(endpoint, {
         method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(chart),
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(CHART_ANALYSIS_TIMEOUTS.clientMs)]), redirect: 'error',
-      });
-      const data = await response.json();
+      }).then(async response => ({response, data: await response.json()} as const),
+        error => ({error} as const));
+      // Snapshot the displayed OHLC/fallback result after supplementary sources
+      // have had a short chance to settle. AI success/failure must not decide
+      // whether this click is remembered.
+      const settledCollection = desk && isTradingDesk(chart)
+        ? await Promise.race([collectionPromise, new Promise<undefined>(resolve => setTimeout(() => resolve(undefined), 2500))])
+        : undefined;
+      await persistHistoryClick(historyToken, controller, settledCollection);
+      const outcome = await responseTask;
+      if ('error' in outcome) throw outcome.error;
+      const {response, data} = outcome;
       if (controller.signal.aborted) return;
       if (!response.ok) {
         setError(typeof data?.error === 'string' ? data.error : 'บริการวิเคราะห์ไม่พร้อมใช้งาน');
@@ -303,6 +417,9 @@ export default function ChartAnalysisButton({capture, loadContext, desk, deskQuo
     beforeRun?.();
     const chart = capture();
     if (!chart && !desk) { setError('ข้อมูลกราฟยังไม่พร้อม กรุณาลองใหม่'); return; }
+    const historyToken = beginHistoryClick(chart);
+    history?.select(null);
+    setHistoryOpen(false);
     showReport();
     if (dialog.current) dialog.current.scrollTop = 0;
     onBegin();
@@ -313,7 +430,7 @@ export default function ChartAnalysisButton({capture, loadContext, desk, deskQuo
     setCollection(undefined);
     setRegister(undefined);
     setRegisterError('');
-    if (chart) void request(chart);
+    if (chart) void request(chart, historyToken);
   }
 
   const chartContext = snapshot && <>
@@ -344,6 +461,12 @@ export default function ChartAnalysisButton({capture, loadContext, desk, deskQuo
 
   if (!local && !production) return null;
 
+  const historyContextLabel = history?.context
+    ? history.context.symbol + ' · ' + timeframeLabel(history.context.timeframeSeconds) + ' · ' +
+      (history.context.mode === 'live' ? 'Live' : 'Replay') + ' · ' +
+      (history.context.datasetLabel ?? history.context.datasetKey)
+    : '';
+
   return <>
     <span className={'chart-analysis-trigger' + (desk ? ' chart-analysis-trigger-desk' : '')} data-loading={loading || undefined}>
       <button type="button" className="chart-analysis-icon" aria-label={loading ? 'กำลังวิเคราะห์กราฟ' : 'ปุ่มวิเศษ · วิเคราะห์กราฟ'}
@@ -356,6 +479,12 @@ export default function ChartAnalysisButton({capture, loadContext, desk, deskQuo
       {(registerError || (error && !loading)) && <span className="chart-analysis-load-error" role="alert"
         data-chart-register-error={registerError || undefined}>{registerError || error}</span>}
     </span>
+    {desk && history && history.context && <HistoryTrigger history={history} open={historyOpen}
+      buttonRef={historyButton} onToggle={() => setHistoryOpen(openPanel => !openPanel)}/>}
+    {desk && history && history.storage.write.state === 'error' && !historyOpen &&
+      <span className="chart-analysis-history-error-toast" role="alert" data-history-save-error>
+        บันทึกประวัติในเครื่องไม่สำเร็จ · ปุ่มวิเศษยังทำงานปกติ
+      </span>}
     <dialog ref={dialog} className={'modal chart-analysis-dialog' + (desk ? ' chart-analysis-dialog-desk' : '')}
       aria-label="ปุ่มวิเศษ · วิเคราะห์กราฟ" aria-modal="true" onClose={() => setVisible(false)}>
       <header className="modal-head">
@@ -417,5 +546,8 @@ export default function ChartAnalysisButton({capture, loadContext, desk, deskQuo
         <ChartAnalysisRegister currentRecord={register} onCurrentRecordChange={setRegister}/>
       </details>}
     </dialog>
+    {desk && history && history.context && historyOpen && <DeskHistoryPanel history={history} style={historyStyle}
+      panelRef={historyPanel} onClose={() => setHistoryOpen(false)} contextLabel={historyContextLabel}/>}
+    {desk && history && <DeskHistoryDialog history={history} dialogRef={historyDialog}/>}
   </>;
 }

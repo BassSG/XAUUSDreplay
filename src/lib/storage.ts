@@ -6,6 +6,8 @@ import type { Dataset } from './types';
 import type {LiveLayoutFile} from './live-layouts.ts';
 import type {JournalSnapshot} from './journal-stats.ts';
 import {defaultMarketSymbol, type MarketSymbol} from './market-symbol.ts';
+import {appendDeskHistoryRecord, deskHistoryContextKey, parseDeskHistoryStore,
+  type DeskHistoryRecord, type DeskHistorySaveInput} from './desk-history.ts';
 
 /** Every browser owns its journal. No account, token or remote writes are used. */
 export const DATABASE_NAME = 'xau-replay-v1';
@@ -136,6 +138,46 @@ async function transaction<T>(names: string[], mode: IDBTransactionMode, work: (
  catch (error) { try { tx.abort(); } catch {} await done.catch(() => {}); throw friendly(error); }
 }
 export async function resetStorageConnection() { const db = await database?.catch(() => undefined); db?.close(); database = undefined; catalogRequest = undefined; }
+
+// Magic-button history is a separate local-only record in the existing IndexedDB
+// meta store. It never touches Journal sessions/commands and is never uploaded.
+const deskHistoryKeyPrefix = 'desk-history/';
+function deskHistoryKey(contextKey: string) {
+  if (!contextKey || contextKey.length > 400) throw new StorageError('รหัสบริบทประวัติปุ่มวิเศษไม่ถูกต้อง', 400);
+  return deskHistoryKeyPrefix + contextKey;
+}
+export async function loadDeskHistoryValue(contextKey: string): Promise<unknown> {
+  const key = deskHistoryKey(contextKey);
+  return transaction(['meta'], 'readonly', async tx => {
+    const row = await request<{key: string; value?: unknown} | undefined>(tx.objectStore('meta').get(key));
+    return row?.value;
+  });
+}
+export async function saveDeskHistoryValue(contextKey: string, value: unknown): Promise<void> {
+  const key = deskHistoryKey(contextKey);
+  let size = 0;
+  try { size = JSON.stringify(value)?.length ?? 0; } catch { throw new StorageError('ข้อมูลประวัติปุ่มวิเศษไม่สามารถบันทึกได้', 400); }
+  if (size > 2_000_000) throw new StorageError('ประวัติปุ่มวิเศษในบริบทนี้มีขนาดใหญ่เกินไป', 413);
+  return transaction(['meta'], 'readwrite', async tx => {
+    await request(tx.objectStore('meta').put({key, value, saved: Date.now()}));
+  });
+}
+/** One readwrite transaction per context: validate existing rows, assign ordinal, merge and put. */
+export async function saveDeskHistoryRecord(inputRecord: DeskHistorySaveInput): Promise<{record: DeskHistoryRecord; records: DeskHistoryRecord[]}> {
+  const key = deskHistoryKey(deskHistoryContextKey(inputRecord.context));
+  return transaction(['meta'], 'readwrite', async tx => {
+    const store = tx.objectStore('meta');
+    const row = await request<{key: string; value?: unknown} | undefined>(store.get(key));
+    const parsed = parseDeskHistoryStore(row?.value);
+    const savedAt = Date.now();
+    const {record, records} = appendDeskHistoryRecord(parsed.records, inputRecord, savedAt);
+    let size = 0;
+    try { size = JSON.stringify(records)?.length ?? 0; } catch { throw new StorageError('ข้อมูลประวัติปุ่มวิเศษไม่สามารถบันทึกได้', 400); }
+    if (size > 2_000_000) throw new StorageError('ประวัติปุ่มวิเศษในบริบทนี้มีขนาดใหญ่เกินไป', 413);
+    await request(store.put({key, value: records, saved: savedAt}));
+    return {record, records};
+  });
+}
 
 const journalSummarySchema = z.object({
  trades: z.number().int().nonnegative(), wins: z.number().int().nonnegative(), losses: z.number().int().nonnegative(),

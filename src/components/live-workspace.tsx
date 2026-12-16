@@ -6,6 +6,8 @@ import {useInlineReplay} from '../lib/use-inline-replay';
 import ChartAnalysisButton from './chart-analysis-button';
 import AppUpdateNotice from './app-update-notice';
 import {useChartAnalysisLayer} from './chart-analysis-layer';
+import {useDeskHistory} from '../lib/use-desk-history';
+import type {DeskHistoryContext} from '../lib/desk-history';
 import {analysisPeriods, captureChartAnalysis, closedCandleWindow, maxContextBars, type AnalysisPeriod,
   type ChartAnalysis, type ChartAnalysisContextSource} from '../lib/chart-analysis';
 import {replayAnalysisBars, replayAnalysisContext, weeklyAnalysisBars} from '../lib/chart-analysis-context';
@@ -310,6 +312,35 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
   const analysisScope = [symbol, period, layoutVersion, replay.picking ? 'picking' : replaying
     ? 'replay:' + replay.id + ':' + replayAsOf : market.archive ? market.key : historical.length ? 'backup' : 'live'].join(':');
   const analysis = useChartAnalysisLayer(analysisScope);
+  const historyContext = useMemo<DeskHistoryContext | null>(() => {
+    if (symbol !== 'XAUUSD') return null;
+    const calendar = replaying ? 'eightcap' : market.calendar;
+    const datasetKey = replaying
+      ? 'inline-replay:' + (replay.base ?? period) + ':' + (market.archive ? market.key : 'live')
+      : market.archive ? 'live-archive:' + market.key : historical.length ? 'live-backup' : 'live-eightcap';
+    const datasetLabel = replaying ? 'Inline Replay · ' + instrument.source
+      : market.archive ? 'Archive · ' + instrument.source
+        : historical.length ? 'Backup · ' + instrument.source : instrument.source;
+    return {mode: replaying ? 'replay' : 'live', symbol, timeframeSeconds: periods[period],
+      datasetKey, datasetLabel, calendar};
+  }, [symbol, replaying, market.calendar, market.archive, market.key, historical.length, period,
+    replay.base, instrument.source]);
+  const inlineRevealed = replay.frames[period]?.revealed;
+  const historyAux = useMemo(() => {
+    if (!replaying || !replayAsOf || !replay.base || !inlineRevealed?.length) return {};
+    const baseSeconds = periods[replay.base];
+    const derive = (seconds: number) => seconds >= baseSeconds && seconds % baseSeconds === 0
+      ? replayAnalysisBars(inlineRevealed, baseSeconds, seconds, replayAsOf, 'eightcap') : undefined;
+    return {m5: derive(300), m15: derive(900)};
+  }, [replaying, replayAsOf, replay.base, inlineRevealed]);
+  const history = useDeskHistory({
+    context: historyContext,
+    loadedBars: bars,
+    evaluationBars: replaying ? bars : market.studyBars.length ? market.studyBars : historical,
+    cutoff: replaying ? replayAsOf ?? 0 : market.serverNow(),
+    auxM5: historyAux.m5,
+    auxM15: historyAux.m15,
+  });
   const contextReads = new Map<Period, Promise<Bar[]>>();
   let replayContext: ChartAnalysisContextSource[] | undefined;
   let contextSnapshot: ChartAnalysis | undefined;
@@ -754,6 +785,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
   const primaryChart = bars.length
     ? <ChartBoundary resetKey={viewportKey}>
       <ReplayChart live symbol={symbol} compact={sixCharts} key={viewportKey} liveActions={chart} analysisLayer={analysis.layer}
+        historyMarkers={history.pins} historyOverlay={history.overlay} onHistorySelect={history.select}
         alertLevels={replaying?[]:[...new Set(armedAlerts.filter(rule=>!rule.drawing).map(rule => rule.level))]}
         replayPicker={replayPicker}
         liveViewport={replaying?null:viewport} initialView={replaying?null:initialView} appearance={appearance}
@@ -819,6 +851,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
       </div>
       <div className="live-header-shortcuts">
         <ChartAnalysisButton key={analysisScope} desk={symbol === 'XAUUSD'} onBegin={analysis.clear} onPublish={analysis.publish}
+          history={symbol === 'XAUUSD' ? history : undefined}
           deskQuote={!replaying && !market.archive && !market.quoteError && quote?.ask !== undefined
             ? {bid: quote.bid, ask: quote.ask, time: quote.time, status: quote.status, source: 'Eightcap quote'} : undefined}
           marketNow={market.serverNow}
