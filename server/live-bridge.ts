@@ -3,7 +3,7 @@ import {barsQuery, minutePollSize, olderPageSize, recentBarsSize} from '../src/l
 
 const prefix = '/api/xau-live/';
 const recentBars = /^bars\/(1m|5m|15m|1h|4h|1d)$/;
-const defaultOrigin = 'https://anything-mrna-work-voted.trycloudflare.com';
+const defaultOrigin = 'https://win-q8884bo9dqs.tail70c5e1.ts.net:8443';
 
 export function liveBridge(): Plugin {
   const bridge = new URL(process.env.XAU_LIVE_API_URL || defaultOrigin);

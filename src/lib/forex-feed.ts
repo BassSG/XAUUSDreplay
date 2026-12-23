@@ -4,7 +4,7 @@ import {isForexSymbol} from './market-symbol.ts';
 
 // This preview endpoint is public and contains no credentials. The reported
 // timestamps are raw MT5 values; their timezone has not been verified.
-const forexOrigin = 'https://mixed-locally-hobbies-responded.trycloudflare.com';
+const forexOrigin = 'https://win-q8884bo9dqs.tail70c5e1.ts.net:10000';
 const cached = new Map<string, {at: number; frames: Record<string, Bar[]>}>();
 const pending = new Map<string, Promise<Record<string, Bar[]>>>();
 

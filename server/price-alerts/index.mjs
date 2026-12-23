@@ -9,7 +9,7 @@ const PUSH_TTL = 180;
 const deviceLimit = 6;
 const authWindowMs = 15 * 60 * 1000;
 const authMaxFailures = 10;
-const primarySource = 'https://anything-mrna-work-voted.trycloudflare.com/api/quote';
+const primarySource = 'https://win-q8884bo9dqs.tail70c5e1.ts.net:8443/api/quote';
 const backupSource = 'https://theft-volatile-relock.ngrok-free.dev/api/quote';
 const savedState = () => ({alerts: blankAlerts(), devices: [], queue: [], monitor: 'waiting', checkedAt: null});
 const response = (body, status = 200) => Response.json(body, {status, headers: {'Cache-Control': 'no-store'}});

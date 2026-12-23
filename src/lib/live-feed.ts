@@ -7,7 +7,7 @@ import {defaultMarketSymbol, isCryptoSymbol, isForexSymbol, type MarketSymbol} f
 import {forexHistoryPage} from './forex-feed';
 
 const pagesOrigin = 'https://basssg.github.io';
-const pagesBridge = 'https://anything-mrna-work-voted.trycloudflare.com';
+const pagesBridge = 'https://win-q8884bo9dqs.tail70c5e1.ts.net:8443';
 const alternateBridge = 'https://theft-volatile-relock.ngrok-free.dev';
 
 export async function requestMarket(route: string, signal: AbortSignal, options: {end?: number; limit?: number} = {}) {

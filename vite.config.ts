@@ -33,9 +33,9 @@ export default defineConfig(({mode}) => {
     worker: {format: 'iife'},
     build: {target: 'es2022', sourcemap: false},
     server: {host: '127.0.0.1', port: 5199, proxy: {
-      '/api/forex-history': {target: 'https://mixed-locally-hobbies-responded.trycloudflare.com', changeOrigin: true,
+      '/api/forex-history': {target: 'https://win-q8884bo9dqs.tail70c5e1.ts.net:10000', changeOrigin: true,
         rewrite: path => path.replace(/^\/api\/forex-history/, '/api/bars')},
-      '/api/forex-preview': {target: 'https://mixed-locally-hobbies-responded.trycloudflare.com', changeOrigin: true,
+      '/api/forex-preview': {target: 'https://win-q8884bo9dqs.tail70c5e1.ts.net:10000', changeOrigin: true,
         rewrite: path => path.replace(/^\/api\/forex-preview/, '/api/bars/all')},
     }},
   };
