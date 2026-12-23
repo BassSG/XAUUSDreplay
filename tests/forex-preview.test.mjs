@@ -2,13 +2,21 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {forexHistoryPage, forexSnapshot} from '../src/lib/forex-feed.ts';
 import {readHistoryPages} from '../src/lib/live-market.ts';
-import {isCryptoSymbol, isForexSymbol, marketInfoFor} from '../src/lib/market-symbol.ts';
+import {isCryptoSymbol, isForexSymbol, isIndexSymbol, isMt5FeedSymbol, marketInfoFor} from '../src/lib/market-symbol.ts';
 
 test('Forex pairs use their own market metadata and the adapter rejects cross-symbol responses', async () => {
   assert.equal(isForexSymbol('EURUSD'), true);
   assert.equal(isCryptoSymbol('EURUSD'), false);
   assert.equal(isCryptoSymbol('BTCUSDT'), true);
   assert.equal(isForexSymbol('XAUUSD'), false);
+  assert.equal(isIndexSymbol('USDX'), true);
+  assert.equal(isForexSymbol('USDX'), false);
+  assert.equal(isCryptoSymbol('USDX'), false);
+  assert.equal(isMt5FeedSymbol('USDX'), true);
+  assert.equal(isMt5FeedSymbol('EURUSD'), true);
+  assert.equal(marketInfoFor('USDX').label, 'USDX');
+  assert.equal(marketInfoFor('USDX').pricePrecision, 2);
+  assert.equal(marketInfoFor('USDX').tickSize, 0.01);
   assert.equal(marketInfoFor('EURUSD').pricePrecision, 5);
   assert.equal(marketInfoFor('GBPJPY').pricePrecision, 3);
   const original = globalThis.fetch;
@@ -25,6 +33,11 @@ test('Forex pairs use their own market metadata and the adapter rejects cross-sy
     const bars = await forexSnapshot('EURUSD', '1m', signal);
     assert.deepEqual(bars.map(bar => bar.time), [60, 120]);
     assert.equal(bars[0].close, 1.15);
+    const dxFrame = [{time: 120, open: 106.3, high: 106.5, low: 106.2, close: 106.36, tick_volume: 12}];
+    globalThis.fetch = async () => ({ok: true, json: async () => ({symbol: 'USDX',
+      timeframes: Object.fromEntries(['1m','5m','15m','1h','4h','1d'].map(tf => [tf, dxFrame]))})});
+    const dxBars = await forexSnapshot('USDX', '1m', signal);
+    assert.equal(dxBars[0].close, 106.36);
     await assert.rejects(forexSnapshot('XAUUSD', '1m', signal), /ไม่ถูกต้อง/);
   } finally { globalThis.fetch = original; }
 });

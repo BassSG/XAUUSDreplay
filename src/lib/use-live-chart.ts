@@ -7,7 +7,7 @@ import type {useLiveMarket} from './use-live-market';
 import {usePine} from './use-pine';
 import type {ScriptJob} from './pine.worker';
 import {focusBarCount} from './focused-indicators';
-import {isCryptoSymbol, isForexSymbol} from './market-symbol.ts';
+import {isCryptoSymbol, isMt5FeedSymbol} from './market-symbol.ts';
 
 const emptyBars: Bar[] = [];
 type Market = ReturnType<typeof useLiveMarket>;
@@ -37,7 +37,7 @@ export function useLiveBars(period: Period, market: Market, retry: number, ancho
 
   const historical = needsBackup && backup?.period === period ? backup.bars : emptyBars;
   const bars = market.bars.length ? market.bars : historical;
-  return {bars, historical, needsBackup, backupFailed: isCryptoSymbol(market.symbol) || isForexSymbol(market.symbol)
+  return {bars, historical, needsBackup, backupFailed: isCryptoSymbol(market.symbol) || isMt5FeedSymbol(market.symbol)
     ? unavailable : backup?.period === period && backup.failed};
 }
 

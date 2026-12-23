@@ -1,6 +1,6 @@
 import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import type {Bar} from './engine';
-import {defaultMarketSymbol, isCryptoSymbol, isForexSymbol, marketInfoFor, type MarketSymbol} from './market-symbol.ts';
+import {defaultMarketSymbol, isCryptoSymbol, isMt5FeedSymbol, marketInfoFor, type MarketSymbol} from './market-symbol.ts';
 import {forexHistoryPage, forexSnapshot} from './forex-feed';
 import {spotBookQuote, spotPageSize, spotServerTime, spotSnapshot} from './binance-spot';
 import {historyPage, requestMarket as request} from './live-feed';
@@ -74,7 +74,7 @@ export function useLiveFeed(retry: number, symbol: MarketSymbol = defaultMarketS
     let refreshMinutes = true;
     let clockRequest: Promise<void> | undefined;
     const spot = isCryptoSymbol(symbol);
-    const forex = isForexSymbol(symbol);
+    const forex = isMt5FeedSymbol(symbol);
     const recentLimit = spot ? spotPageSize : recentBarsSize;
 
     function syncSpotClock() {
@@ -151,7 +151,7 @@ export type LiveFeed = ReturnType<typeof useLiveFeed>;
 export function useLiveMarket(period: Period, retry: number, feed: LiveFeed, anchorTime: number | null = null, warm = true, enabled = true, historyTarget = focusBarCount) {
   const {symbol} = feed;
   const spot = isCryptoSymbol(symbol);
-  const forex = isForexSymbol(symbol);
+  const forex = isMt5FeedSymbol(symbol);
   const pollDelay = spot ? 10000 : 15000;
   const key = symbol + ':' + period + ':' + (anchorTime ?? 'latest');
   const seconds = periods[period];

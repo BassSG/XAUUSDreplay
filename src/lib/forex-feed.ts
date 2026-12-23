@@ -1,6 +1,6 @@
 import type {Bar} from './engine.ts';
 import type {Period} from './live-market.ts';
-import {isForexSymbol} from './market-symbol.ts';
+import {isMt5FeedSymbol} from './market-symbol.ts';
 
 // This preview endpoint is public and contains no credentials. The reported
 // timestamps are raw MT5 values; their timezone has not been verified.
@@ -30,7 +30,7 @@ async function fetchForex(url: string, signal: AbortSignal): Promise<Response> {
 
 export async function forexHistoryPage(symbol: string, period: Period, before: number,
   signal: AbortSignal, limit = 1000): Promise<{bars: Bar[]; hasMore: boolean}> {
-  if (!isForexSymbol(symbol) || !['1m','5m','15m','1h','4h','1d'].includes(period) ||
+  if (!isMt5FeedSymbol(symbol) || !['1m','5m','15m','1h','4h','1d'].includes(period) ||
       !Number.isSafeInteger(before) || before <= 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 3000)
     throw Error('คำขอประวัติ Forex ไม่ถูกต้อง');
   const endpoint = import.meta.env?.DEV ? '/api/forex-history' : forexOrigin + '/api/bars';
@@ -59,7 +59,7 @@ export async function forexHistoryPage(symbol: string, period: Period, before: n
 }
 
 export async function forexSnapshot(symbol: string, period: Period, signal: AbortSignal): Promise<Bar[]> {
-  if (!isForexSymbol(symbol)) throw Error('คู่ Forex ไม่ถูกต้อง');
+  if (!isMt5FeedSymbol(symbol)) throw Error('คู่ Forex หรือดัชนี MT5 ไม่ถูกต้อง');
   let item = cached.get(symbol);
   if (!item || Date.now() - item.at > 15000) {
     let task = pending.get(symbol);

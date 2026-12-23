@@ -951,6 +951,7 @@
 .watchlists-row .watchlists-identity { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .watchlists-row .watchlists-symbol-mark { display: grid; place-items: center; flex: none; width: 36px; height: 36px; border: 1px solid #695732; border-radius: 50%; background: #392e1d; color: #efcf82; font-size: 10px; font-weight: 800; }
 .watchlists-row .watchlists-symbol-mark[data-tone=forex] { color: #9ecaf8; background: #193248; border-color: #355a79; }
+.watchlists-row .watchlists-symbol-mark[data-tone=index] { color: #7ae7c7; background: #163834; border-color: #2f6d63; }
 .watchlists-row .watchlists-symbol-mark[data-tone=crypto] { color: #d7beed; background: #352842; border-color: #604c72; }
 .watchlists-symbol-text { min-width: 0; }
 .watchlists-symbol-text strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }

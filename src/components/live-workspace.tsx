@@ -35,7 +35,7 @@ import LiveForwardPanel from './live-forward-panel';
 import LiveLayoutPanel, {type ActiveLayout} from './live-layout-panel';
 import LivePineEditor, {newScriptDraft, type ScriptDraft} from './live-pine-editor';
 import {defaultChartView, loadLiveWorkspace, makeLayoutFile, periodList, readChartView, workspaceStorageKey} from '../lib/live-layouts';
-import {defaultMarketSymbol, formatMarketPrice, isCryptoSymbol, isForexSymbol, isMarketSymbol, marketInfoFor, type MarketSymbol, type SpotMarket} from '../lib/market-symbol';
+import {defaultMarketSymbol, formatMarketPrice, isCryptoSymbol, isIndexSymbol, isMt5FeedSymbol, isMarketSymbol, marketInfoFor, type MarketSymbol, type SpotMarket} from '../lib/market-symbol';
 import {loadSpotMarkets, spotSnapshot} from '../lib/binance-spot';
 import {saveLiveAutoSave, saveLiveLayout, type SavedLayout} from '../lib/storage';
 import {useLiveTimeframes} from '../lib/use-live-timeframes';
@@ -130,7 +130,8 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
   symbol: MarketSymbol; onSelectSymbol: (symbol: MarketSymbol) => void; onReplay: () => void;
 }) {
   const instrument = marketInfoFor(symbol);
-  const forex = isForexSymbol(symbol);
+  const forex = isMt5FeedSymbol(symbol);
+  const marketIndex = isIndexSymbol(symbol);
   const spot = isCryptoSymbol(symbol) || forex;
   const workspaceKey = workspaceStorageKey(symbol);
   const cameraKey = workspaceKey + '-camera';
@@ -887,7 +888,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
               ? {bid: quote.bid, ask: quote.ask, time: quote.time, status: quote.status, source: 'Eightcap quote'} : undefined;
             return captureChartAnalysis({mode: replaying ? 'replay' : 'live',
               source: instrument.source, symbol, label: instrument.label,
-              market: symbol === 'XAUUSD' ? 'metal' : forex ? 'forex' : 'crypto',
+              market: symbol === 'XAUUSD' ? 'metal' : marketIndex ? 'other' : forex ? 'forex' : 'crypto',
               currency: instrument.currency, pricePrecision: instrument.pricePrecision,
               timeframeSeconds: periods[period], asOf, calendar, livePrice, bidAsk, settledThrough}, settledBars, jobs, {
               drawings: pine.completed.drawings, tables: pine.completed.tables,
@@ -1044,7 +1045,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
         replay.setCandidate(null);
       }}/>}
     <footer className="live-foot">
-      <span>{replaying ? 'Eightcap · Replay' : instrument.source + (forex ? ' · Forex' : spot ? ' · Spot' : ' · Bid')}</span>
+      <span>{replaying ? 'Eightcap · Replay' : instrument.source + (marketIndex ? ' · Index' : forex ? ' · Forex' : spot ? ' · Spot' : ' · Bid')}</span>
       <span className="live-foot-status" role="status" title={replaying?'เวลาจำลอง':chartStatus}>{replaying?'เวลาจำลอง · กรุงเทพฯ':chartStatus}</span>
       <a href={import.meta.env.BASE_URL + 'credits.html'} target="_blank" rel="noreferrer">เครดิต</a>
     </footer>
