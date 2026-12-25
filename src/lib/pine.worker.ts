@@ -37,7 +37,7 @@ PineTS.prototype.runPretranspiled=function(fn:Function,inputs?:Record<string,any
  return secondaryRun.call(this,prepared,inputs,periods);
 };
 export type ScriptJob={id:string;name:string;source:string;inputs?:Record<string,string|number|boolean>;builtinId?:string};
-type Payload={id:number;key?:string;source?:string;bars:Bar[];baseBars?:Bar[];seconds:number;baseSeconds?:number;calendar?:CandleCalendar;scripts?:ScriptJob[];bundled?:boolean;history?:Record<string,Bar[]>;plotLimit?:number;live?:LivePineFrame;libraries?:Record<string,string>};
+type Payload={id:number;key?:string;scope?:string;source?:string;bars:Bar[];baseBars?:Bar[];seconds:number;baseSeconds?:number;calendar?:CandleCalendar;scripts?:ScriptJob[];bundled?:boolean;history?:Record<string,Bar[]>;plotLimit?:number;live?:LivePineFrame;libraries?:Record<string,string>};
 type Compiled={source:string;libKey:string;indicator:Indicator;meta:any[];bridge:Map<string,Map<number,number>>;runtime?:{pine:any;raw:any;provider:{current:any};bars:Bar[];baseBars:Bar[];minutes?:Bar[];settings:string}};
 function unchangedMinutes(previous?:Bar[],next?:Bar[]){
  if(previous===next)return true;
@@ -79,20 +79,29 @@ function shapePlotPoints(points:any[],options:any,index:Map<number,number>,times
  return shifted;
 }
 context.onmessage=async(event:MessageEvent)=>{
- if(event.data.historyResponse){
+ if(event.data?.reset){
+  for(const resolve of historyRequests.values())resolve([]);
+  historyRequests.clear();
+  results.clear();
+  for(const item of compiled.values()){item.runtime=undefined;item.bridge=new Map();}
+  if(event.data.keepCompiled===false)compiled.clear();
+  return;
+ }
+ if(event.data?.historyResponse){
   const {number,bars}=event.data.historyResponse;
   historyRequests.get(number)?.(bars);
   historyRequests.delete(number);
   return;
  }
- const {id,key,source,bars,baseBars=bars,seconds,baseSeconds=seconds,calendar='utc',scripts,bundled=false,history,plotLimit,live,libraries}=event.data as Payload;
+ const {id,key,scope,source,bars,baseBars=bars,seconds,baseSeconds=seconds,calendar='utc',scripts,bundled=false,history,plotLimit,live,libraries}=event.data as Payload;
  // Libraries are sources the user added themselves; nothing is fetched from a URL.
  // Reuse one resolver per library set so Indicator.resolveImports can skip re-linking.
  const libKey=JSON.stringify(libraries??{});
  let resolver=resolvers.get(libKey);
  if(!resolver){resolver=new MapImportResolver({libraries:libraries??{}});resolvers.set(libKey,resolver);}
  const symbol=live?.symbol??defaultMarketSymbol;
- const cacheKey=key?symbol+'|'+key+'|output:'+(plotLimit||'all'):undefined;
+ const modeKey=live?(live.replay?'replay-live':'live'):'replay';
+ const cacheKey=key?symbol+'|'+modeKey+'|'+(scope??'')+'|'+key+'|output:'+(plotLimit||'all'):undefined;
  if(cacheKey&&results.has(cacheKey)){context.postMessage({...results.get(cacheKey),id});return;}
  const jobs=(scripts?.length?scripts:[{id:'legacy',name:'Pine',source:source||''}]).slice().sort((a,b)=>Number(b.source.includes('indicator("All Indy (EBW) V10.4.4'))-Number(a.source.includes('indicator("All Indy (EBW) V10.4.4')));
  const plots:any[]=[],shapes:any[]=[],drawings:any[]=[],tables:any[]=[],warnings:string[]=[],errors:string[]=[],studies:any[]=[];
@@ -162,7 +171,7 @@ context.onmessage=async(event:MessageEvent)=>{
    const barTimes=chartBars.map(b=>b.time);
    const barIndex=new Map<number,number>();
    for(let i=0;i<barTimes.length;i++)barIndex.set(barTimes[i],i);
-   const settings=JSON.stringify([symbol,seconds,baseSeconds,calendar,bundled,job.inputs,focused,libKey]);
+   const settings=JSON.stringify([symbol,modeKey,scope??'',seconds,baseSeconds,calendar,bundled,job.inputs,focused,libKey]);
    const prefix=(previous:Bar[],next:Bar[])=>next.length>=previous.length&&previous.length>1&&previous.slice(0,-1).every((b,i)=>sameMarketBar(b,next[i]));
    let raw:any;
    if(prior&&prior.settings===settings&&prefix(prior.bars,chartBars)&&prefix(prior.baseBars,baseBars)&&unchangedMinutes(prior.minutes,live?.minutes)){

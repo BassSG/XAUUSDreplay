@@ -10,7 +10,6 @@ const deviceLimit = 6;
 const authWindowMs = 15 * 60 * 1000;
 const authMaxFailures = 10;
 const primarySource = 'https://win-q8884bo9dqs.tail70c5e1.ts.net:8443/api/quote';
-const backupSource = 'https://theft-volatile-relock.ngrok-free.dev/api/quote';
 const savedState = () => ({alerts: blankAlerts(), devices: [], queue: [], monitor: 'waiting', checkedAt: null});
 const response = (body, status = 200) => Response.json(body, {status, headers: {'Cache-Control': 'no-store'}});
 const devicePattern = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
@@ -43,17 +42,17 @@ function parseSubscription(value) {
 }
 
 async function latestQuote(env) {
-  const routes = env.ALERT_QUOTE_URL ? [env.ALERT_QUOTE_URL] : [primarySource, backupSource];
+  const routes = env.ALERT_QUOTE_URL ? [env.ALERT_QUOTE_URL] : [primarySource];
   for (const route of routes) {
     try {
       const result = await fetch(route, {
-        redirect: 'manual', signal: AbortSignal.timeout(3500),
-        headers: {Accept: 'application/json', ...(route === backupSource ? {'ngrok-skip-browser-warning': '1'} : {}),
+        redirect: 'manual', signal: AbortSignal.timeout(3000),
+        headers: {Accept: 'application/json',
           ...(env.ALERT_QUOTE_URL && env.ALERT_QUOTE_KEY ? {'X-API-Key': env.ALERT_QUOTE_KEY} : {})},
       });
       if (!result.ok) continue;
       return readQuote(await result.json(), Date.now() / 1000);
-    } catch { /* Try the other configured bridge. */ }
+    } catch { /* Quote source unavailable. */ }
   }
   return null;
 }
