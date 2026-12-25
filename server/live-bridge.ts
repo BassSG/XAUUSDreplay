@@ -1,5 +1,5 @@
 import type {Connect, Plugin} from 'vite';
-import {barsQuery, minutePollSize, olderPageSize, recentBarsSize} from '../src/lib/live-market';
+import {barsQuery, minutePollSize, olderPageSize, recentBarsSize, shortPageSize} from '../src/lib/live-market';
 
 const prefix = '/api/xau-live/';
 const recentBars = /^bars\/(1m|5m|15m|1h|4h|1d)$/;
@@ -25,7 +25,7 @@ export function liveBridge(): Plugin {
     const rawEnd = value === null ? undefined : Number(value);
     const limit = params.get('limit');
     const order = params.get('order');
-    const supportedLimit = limit === null || (bars?.[1] === '1m' && value === null && limit === String(minutePollSize));
+    const supportedLimit = limit === null || (value === null && limit === String(shortPageSize)) || (bars?.[1] === '1m' && value === null && limit === String(minutePollSize));
     const defaultLimit = String(value === null ? recentBarsSize : olderPageSize);
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Content-Type', 'application/json; charset=utf-8');

@@ -198,8 +198,8 @@ test('prefetchLiveHistory dispatches multiple timeframes in parallel and writes 
 
   const targetPeriods = ['1m', '5m', '15m', '1h'];
   const promise = prefetchLiveHistory('XAUUSD', targetPeriods, baseTime + 3600, new AbortController().signal, 200);
-  // Allow microtasks for IDB read to kick off fetches.
-  await new Promise(r => setTimeout(r, 30));
+  // The gate holds every response, so all four can only arrive here when they run concurrently.
+  for (let waited = 0; requestedUrls.length < 4 && waited < 2000; waited += 10) await new Promise(r => setTimeout(r, 10));
   assert.equal(requestedUrls.length, 4, 'all 4 TFs must be in flight concurrently before any resolves');
   releaseAll();
   await promise;

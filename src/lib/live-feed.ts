@@ -1,4 +1,4 @@
-import {barsQuery, olderBarsEnd, periods, readBars, readHistoryPages, readOlderBars, type Period} from './live-market.ts';
+import {barsQuery, olderBarsEnd, periods, readBars, readHistoryPages, readOlderBars, shortPageSize, type Period} from './live-market.ts';
 import type {Bar} from './engine.ts';
 import {maxPineSourceBars, type PineHistoryQuery} from './live-pine.ts';
 import {historyCatalog, loadBefore} from './history.ts';
@@ -17,7 +17,7 @@ const pagesOrigin = 'https://basssg.github.io';
 const pagesBridge = 'https://win-q8884bo9dqs.tail70c5e1.ts.net:8443';
 export const MARKET_REQUEST_TIMEOUT_MS = 3000;
 export const DEFAULT_PREFETCH_PERIODS: readonly Period[] = ['1m', '5m', '15m', '1h', '4h', '1d'];
-const TAIL_SYNC_LIMIT = 200;
+const TAIL_SYNC_LIMIT = shortPageSize;
 
 const inFlightMarketRequests = new Map<string, Promise<unknown>>();
 const inFlightHistoryPages = new Map<string, Promise<Bar[]>>();

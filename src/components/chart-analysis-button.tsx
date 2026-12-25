@@ -87,7 +87,7 @@ export default function ChartAnalysisButton({capture, magic, magicSource, magicA
   desk?: boolean;
   deskQuote?: ChartAnalysis['bidAsk'];
   marketNow?: () => number;
-  loadContext?: (period: AnalysisPeriod, chart: ChartAnalysis, signal: AbortSignal) => Promise<ChartAnalysisContextSource['bars']>;
+  loadContext?: (period: AnalysisPeriod, chart: ChartAnalysis, signal: AbortSignal, need?: number) => Promise<ChartAnalysisContextSource['bars']>;
   onBegin: () => void;
   onPublish: (layer: ChartAnalysisLayerContent) => void;
   history?: DeskHistoryController;
@@ -103,7 +103,8 @@ export default function ChartAnalysisButton({capture, magic, magicSource, magicA
     collection?: DeskCollection}>({});
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyStyle, setHistoryStyle] = useState<CSSProperties>({});
-  useEffect(() => () => activeRequest.current?.abort(), []);
+  const activePress = useRef<AbortController | null>(null);
+  useEffect(() => () => { activeRequest.current?.abort(); activePress.current?.abort(); }, []);
   const [snapshot, setSnapshot] = useState<ChartAnalysis>();
   const [loading, setLoading] = useState(false);
   const [stage, setStage] = useState('');
@@ -288,10 +289,14 @@ export default function ChartAnalysisButton({capture, magic, magicSource, magicA
   }
 
   /** The plan card needs no report, but the press must still reach the desk history. */
-  async function rememberPress(captured: ChartAnalysis, token: ReturnType<typeof beginHistoryClick>) {
+  async function rememberPress(captured: ChartAnalysis, token: ReturnType<typeof beginHistoryClick>, planned: Promise<void>) {
     if (!token || !history) return;
+    activePress.current?.abort();
     const controller = new AbortController();
-    activeRequest.current = controller;
+    activePress.current = controller;
+    // The plan loads first; the history bars must not compete with it on a slow feed.
+    await planned.catch(() => {});
+    if (controller.signal.aborted) return;
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(7500)]);
     const sources = await loadSources(captured, signal);
     if (controller.signal.aborted) return;
@@ -458,8 +463,8 @@ export default function ChartAnalysisButton({capture, magic, magicSource, magicA
     setError('');
     onBegin();
     activeRequest.current?.abort();
-    void magic.start({chart, ...magicSource(chart), loadContext});
-    void rememberPress(chart, historyToken).catch(() => {});
+    const planned = magic.start({chart, ...magicSource(chart), loadContext});
+    void rememberPress(chart, historyToken, planned).catch(() => {});
   }
 
   function open(remember = true) {

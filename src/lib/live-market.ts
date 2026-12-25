@@ -6,6 +6,8 @@ export type Quote = {bid: number; ask: number; time: number; serverTime: number;
 export const olderPageSize = 1000;
 export const recentBarsSize = 1500;
 export const minutePollSize = 12;
+/** Enough closed bars to refresh a cache or compare a larger timeframe without a full page. */
+export const shortPageSize = 200;
 type Row = Record<string, unknown>;
 const positive = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0;
 const epoch = (value: unknown): value is number => positive(value) && Number.isSafeInteger(value);

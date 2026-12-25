@@ -49,7 +49,7 @@ import {drawingTools} from '../lib/drawing-definitions';
 import {positionMetrics} from '../lib/drawing-geometry';
 import {forwardPlan, forwardQuoteMaxAge, isFreshForwardQuote, matchesForwardPlan, startForwardTest, updateForwardTest} from '../lib/forward-test';
 import type {Bar, Drawing, DrawingKind, IndicatorSpec, Trade} from '../lib/engine';
-import {candleWindow, mergeClosedBars, olderPageSize, periods, readBars, recentBarsSize, type Period} from '../lib/live-market';
+import {candleWindow, mergeClosedBars, olderPageSize, periods, readBars, recentBarsSize, shortPageSize, type Period} from '../lib/live-market';
 import type {LiveStudy} from '../lib/live-indicators';
 import {useLiveFeed} from '../lib/use-live-market';
 import {useDialog} from '../lib/use-dialog';
@@ -349,21 +349,23 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
     auxM5: historyAux.m5,
     auxM15: historyAux.m15,
   });
-  const contextReads = new Map<Period, Promise<Bar[]>>();
+  const contextReads = new Map<string, Promise<Bar[]>>();
   let replayContext: ChartAnalysisContextSource[] | undefined;
   let contextSnapshot: ChartAnalysis | undefined;
 
-  async function loadAnalysisContext(tf: AnalysisPeriod, snapshot: ChartAnalysis, signal: AbortSignal) {
+  async function loadAnalysisContext(tf: AnalysisPeriod, snapshot: ChartAnalysis, signal: AbortSignal, need?: number) {
     if (contextSnapshot !== snapshot) {
       contextSnapshot = snapshot;
       contextReads.clear();
       replayContext = undefined;
     }
     const nativePeriod = tf === '1w' ? '1d' : tf;
-    let request = contextReads.get(nativePeriod);
+    const enough = tf === '1w' ? undefined : need;
+    const readKey = nativePeriod + ':' + (enough ?? 'all');
+    let request = contextReads.get(readKey);
     if (!request) {
-      request = loadNativeAnalysisBars(nativePeriod, snapshot, signal);
-      contextReads.set(nativePeriod, request);
+      request = loadNativeAnalysisBars(nativePeriod, snapshot, signal, enough);
+      contextReads.set(readKey, request);
     }
     const native = await request.catch(() => []);
     const seconds = analysisPeriods[tf];
@@ -381,7 +383,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
     return [...combined.values()].sort((a, b) => a.time - b.time);
   }
 
-  async function loadNativeAnalysisBars(tf: Period, snapshot: ChartAnalysis, signal: AbortSignal) {
+  async function loadNativeAnalysisBars(tf: Period, snapshot: ChartAnalysis, signal: AbortSignal, need?: number) {
     const seconds = periods[tf];
     const cutoff = {asOf: snapshot.asOf, calendar: snapshot.calendar, timeframeSeconds: seconds};
     if (replaying || market.archive) {
@@ -395,13 +397,20 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
       frame.closed.filter(bar => closedCandleWindow(cutoff, bar));
     const last = cached.at(-1);
     const now = quote?.status === 'closed' ? Math.min(quote.time, snapshot.asOf) : snapshot.asOf;
-    const targetCount = symbol === 'XAUUSD' ? recentBarsSize : maxContextBars;
+    const targetCount = need ?? (symbol === 'XAUUSD' ? recentBarsSize : maxContextBars);
     if (!frame.barError && cached.length >= targetCount && last &&
       now - candleWindow(last.time, seconds, snapshot.calendar).close < seconds) return cached;
     const fresh = forex ? await forexSnapshot(symbol, tf, signal)
       : spot ? (await spotSnapshot(symbol, tf, signal, () => snapshot.asOf)).closed
-      : readBars(await requestMarket('bars/' + tf, signal), seconds, snapshot.asOf);
+      : readBars(await requestBars(), seconds, snapshot.asOf);
     return mergeClosedBars(cached, fresh, Infinity);
+
+    // The gold feed has slow moments. A short page with one more try beats one long page that times out.
+    function requestBars() {
+      if (!need) return requestMarket('bars/' + tf, signal);
+      const page = () => requestMarket('bars/' + tf, signal, {limit: shortPageSize});
+      return page().catch(error => { if (signal.aborted) throw error; return page(); });
+    }
   }
   const {advance,setPlaying}=replay;
   useEffect(()=>{

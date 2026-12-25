@@ -1,7 +1,7 @@
 import {useRef, useState} from 'react';
 import type {Bar, Drawing} from './engine.ts';
 import {analysisPeriods, type AnalysisPeriod, type ChartAnalysis, type ChartAnalysisContextSource} from './chart-analysis.ts';
-import {buildMagicBasis, magicReadingSchema, magicTimeframe, systemMagicReading, type MagicBasis, type MagicInput,
+import {MAGIC_LIMITS, buildMagicBasis, magicReadingSchema, magicTimeframe, systemMagicReading, type MagicBasis, type MagicInput,
   type MagicReading, type MagicSetup} from './magic-plan.ts';
 import {magicFramePeriods, magicInput} from './magic-source.ts';
 
@@ -10,14 +10,14 @@ const endpoint = local ? import.meta.env.BASE_URL + 'api/magic'
   : 'https://xauusd-replay-analysis.bass1135.workers.dev/api/magic';
 const keptScopes = 8;
 
-export type MagicContextLoader = (period: AnalysisPeriod, chart: ChartAnalysis, signal: AbortSignal) =>
+export type MagicContextLoader = (period: AnalysisPeriod, chart: ChartAnalysis, signal: AbortSignal, need?: number) =>
   Promise<ChartAnalysisContextSource['bars']>;
 export type MagicStart = {chart: ChartAnalysis; bars: readonly Bar[]; drawings: readonly Drawing[]; livePrice?: number;
   loadContext?: MagicContextLoader};
 export type MagicView = {
   id: number; asOf: number; mode: ChartAnalysis['mode']; lastBarTime: number;
   phase: 'frames' | 'thinking' | 'ready' | 'failed';
-  barCount: number; frames: string[]; input?: MagicInput; basis?: MagicBasis; reading?: MagicReading; error?: string;
+  barCount: number; frames: string[]; missing: string[]; input?: MagicInput; basis?: MagicBasis; reading?: MagicReading; error?: string;
   choice: 'main' | 'alt'; hidden: boolean; collapsed: boolean;
   /** Drawing group per plan, so undo on the chart also undoes the pinned state. */
   pinned: Record<string, string>;
@@ -62,7 +62,7 @@ export function useMagicPlan(scope: string, now: number) {
     setViews(current => {
       const others = Object.entries(current).filter(([key]) => key !== target).slice(1 - keptScopes);
       return {...Object.fromEntries(others), [target]: {id, asOf: chart.asOf, mode: chart.mode, phase: 'frames',
-        lastBarTime: base.bars.at(-1)?.[0] ?? chart.asOf, barCount: base.bars.length, frames: [], choice: 'main', hidden: false,
+        lastBarTime: base.bars.at(-1)?.[0] ?? chart.asOf, barCount: base.bars.length, frames: [], missing: [], choice: 'main', hidden: false,
         // A phone keeps the chart in view first; the full plan is one tap away.
         collapsed: matchMedia('(max-width: 720px)').matches, pinned: {}}};
     });
@@ -71,7 +71,7 @@ export function useMagicPlan(scope: string, now: number) {
       signal.addEventListener('abort', () => resolve([]), {once: true}));
     const frames = await Promise.all(magicFramePeriods(chart.timeframeSeconds).map(async period => {
       const timeframeSeconds = analysisPeriods[period];
-      const loaded = loadContext ? await Promise.race([loadContext(period, chart, signal).catch(() => []), deadline]) : [];
+      const loaded = loadContext ? await Promise.race([loadContext(period, chart, signal, MAGIC_LIMITS.frameBars).catch(() => []), deadline]) : [];
       return {timeframeSeconds, bars: loaded.length >= 4 ? loaded
         : chart.contextFrames?.find(frame => frame.timeframeSeconds === timeframeSeconds)?.bars ?? []};
     }));
@@ -82,7 +82,9 @@ export function useMagicPlan(scope: string, now: number) {
         ? 'แท่งปิดยังไม่ถึง 30 แท่ง เลื่อนกราฟหรือเปลี่ยนกรอบเวลาแล้วกดใหม่' : 'กราฟช่วงนี้ยังไม่มีโซนพอให้วางแผน'});
       return;
     }
-    change(target, id, {input, basis, frames: input.frames.map(frame => magicTimeframe(frame.timeframeSeconds))});
+    const shown = input.frames.map(frame => magicTimeframe(frame.timeframeSeconds));
+    change(target, id, {input, basis, frames: shown,
+      missing: frames.map(frame => magicTimeframe(frame.timeframeSeconds)).filter(name => !shown.includes(name))});
     await read(target, id, input, basis);
   }
 

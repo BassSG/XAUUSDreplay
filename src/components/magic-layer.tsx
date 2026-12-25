@@ -208,6 +208,7 @@ export function MagicCard({magic, progress, pinned, narrow, time, label, style}:
           return <span key={trend.timeframe} data-dir={trend.dir} title={trend.timeframe + ' ' + trendName[trend.dir]}>
             {trend.timeframe}<Icon size={13} aria-hidden="true"/><em>{trendName[trend.dir]}</em></span>;
         })}</div>
+        {view.missing.length > 0 && <p className="magic-note">รอบนี้โหลด {view.missing.join(' · ')} ไม่ทัน แผนจึงยังไม่ได้เทียบกรอบนี้ กดปุ่มวิเศษอีกครั้งเพื่อเทียบให้ครบ</p>}
         {view.choice === 'main' && <div className="magic-story"><p>{reading.story}</p>
           {reading.source === 'ai' && reading.why.length > 0 && <ul>{reading.why.map(item => <li key={item}>{item}</li>)}</ul>}
           {reading.source === 'ai' && reading.caution && <p className="magic-caution">ระวัง: {reading.caution}</p>}</div>}
