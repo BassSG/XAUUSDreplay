@@ -1105,3 +1105,55 @@ test('EBW Fibo Focus mode supports Multi-TF Cluster without hiding isNext, toggl
  const confirmedLabels=focusRes.drawings.filter(d=>d.kind==='label'&&(/[↑↓].+%/.test(d.text)||d.text.startsWith('★ ')));
  assert.deepEqual(liveLabels.map(l=>l.text),confirmedLabels.map(l=>l.text),'unconfirmed bar must not repaint Fibo Focus targets or clusters');
 });
+
+test('EBW Fibo anchors target lines and clusters to B (100%) and shows origin marks for every drawn TF',async()=>{
+ const asOf=Date.parse('2025-03-31T09:15:00Z')/1000;
+ const bars=focus15mBars(asOf);
+ const confirmed=bars.slice(0,-1);
+ const firstBarMs=confirmed[0].time*1000;
+ const fiboSource=fs.readFileSync(new URL('../src/indicators/ebw-fibo-focus.pine',import.meta.url),'utf8');
+ const runFibo=async inputs=>run('',{
+   bars:confirmed,seconds:900,baseSeconds:900,calendar:'eightcap',
+   scripts:[{id:'fibo-anchor-b',builtinId:'ebw-focus-fibo',name:'EBW Fibo',source:fiboSource,
+     inputs:{scanAll:true,showParent:true,showSecond:true,scan1:false,scan3:false,scan5:false,scan15:true,scan30:true,scan60:true,scan120:false,scan240:true,scanD:false,scanW:false,showAnchorMarks:true,showReference:true,...inputs}}],
+ });
+ for(const mode of ['โฟกัส','ทั้งหมด']){
+   const res=await runFibo({displayMode:mode});
+   assertGood(res);
+   const lines=res.drawings.filter(d=>d.kind==='line');
+   const labels=res.drawings.filter(d=>d.kind==='label');
+   const bMarks=labels.filter(l=>l.text==='B'||/ B$/.test(l.text));
+   const cMarks=labels.filter(l=>l.text==='C');
+   const targetLabels=labels.filter(l=>/[↑↓].+%/.test(l.text));
+   const clusterLabels=labels.filter(l=>l.text.startsWith('★ '));
+   for(const line of lines){
+     assert.ok(line.x1>=firstBarMs,`${mode}: line x1 ${line.x1} must be clamped >= first bar ${firstBarMs}`);
+   }
+   for(const label of targetLabels){
+     const tf=label.text.split(' ')[0];
+     const tfB=bMarks.find(b=>(b.tooltip??'').startsWith(tf+' '));
+     const tfC=cMarks.find(c=>(c.tooltip??'').startsWith(tf+' '));
+     const matchingLine=lines.find(l=>Math.abs(l.y1-label.y)<0.01&&Math.abs(l.y2-label.y)<0.01);
+     assert.ok(tfB,`${mode}: TF ${tf} with target "${label.text}" must show a B (100%) origin mark`);
+     if(tf!=='15m'){
+       assert.equal(tfB.text,`${tf} B`,`${mode}: non-chart B label must include TF name, got "${tfB.text}"`);
+     }
+     assert.ok(matchingLine,`${mode}: target "${label.text}" must have a matching horizontal line`);
+     assert.equal(matchingLine.x1,tfB.x,`${mode}: target line for "${label.text}" must start at B (${tfB.x}), not ${matchingLine.x1}`);
+     if(tfC&&tfC.x!==tfB.x){
+       assert.notEqual(matchingLine.x1,tfC.x,`${mode}: target line for "${label.text}" must not start at C (${tfC.x})`);
+     }
+   }
+   for(const cl of clusterLabels){
+     const parts=cl.text.replace(/^★ /,'').split(' + ');
+     for(const part of parts){
+       const tf=part.trim().split(' ')[0];
+       const tfB=bMarks.find(b=>(b.tooltip??'').startsWith(tf+' '));
+       assert.ok(tfB,`${mode}: cluster member TF ${tf} in "${cl.text}" must still show its B (100%) origin mark`);
+       if(tf!=='15m'){
+         assert.equal(tfB.text,`${tf} B`,`${mode}: cluster member B label must include TF name, got "${tfB.text}"`);
+       }
+     }
+   }
+ }
+});
