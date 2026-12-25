@@ -300,3 +300,47 @@ test('the generated release is repeatable and changes when the application bytes
   assert.notEqual(updated, release);
   assert.match(await output('sw.js'), new RegExp('RELEASE = "' + updated + '"'));
 });
+
+test('HTML that names a deleted bundle reloads once, then offers a manual retry', async () => {
+  const html = await readFile(path.join(root, 'index.html'), 'utf8');
+  const code = html.match(/<script data-ebw-recover>([\s\S]*?)<\/script>/)[1].replaceAll('%BASE_URL%', base);
+  const saved = new Map();
+  async function open(node, {mounted = false, storage = true, online = true} = {}) {
+    const listeners = {}, fetched = [], buttons = [];
+    let reloads = 0;
+    const box = {removeAttribute() {}, appendChild(button) {buttons.push(button);}};
+    vm.runInNewContext(code, {
+      location: {origin, href: origin + base, reload() {reloads++;}},
+      document: {getElementById: () => ({firstChild: mounted ? {} : null}), querySelector: () => box, createElement: () => ({})},
+      sessionStorage: {
+        getItem(name) {if (!storage) throw Error('blocked'); return saved.get(name) ?? null;},
+        setItem(name, value) {saved.set(name, value);},
+      },
+      fetch: async (url, options) => {fetched.push([url, options.cache]); if (!online) throw Error('offline');},
+      addEventListener(type, callback, capture) {listeners[type] = callback; if (type === 'error') assert.equal(capture, true);},
+    });
+    listeners.error({target: node});
+    listeners.error({target: node});
+    await new Promise(resolve => setImmediate(resolve));
+    return {reloads, fetched, buttons, retry: async () => {buttons[0].onclick(); await new Promise(resolve => setImmediate(resolve)); return reloads;}};
+  }
+  const old = {tagName: 'SCRIPT', src: origin + base + 'assets/index-old.js'};
+  const first = await open(old);
+  assert.equal(first.reloads, 1);
+  assert.deepEqual(first.fetched, [[origin + base, 'reload']]);
+  assert.equal(first.buttons.length, 0);
+
+  const second = await open(old);
+  assert.equal(second.reloads, 0, 'the same missing file never loops');
+  assert.equal(second.buttons.length, 1);
+  assert.equal(await second.retry(), 1);
+
+  assert.equal((await open({tagName: 'LINK', rel: 'stylesheet', href: origin + base + 'assets/index-old.css'}, {online: false})).reloads, 1);
+  const blocked = await open(old, {storage: false});
+  assert.deepEqual([blocked.reloads, blocked.buttons.length], [0, 1]);
+  for (const [node, options] of [
+    [{tagName: 'IMG', src: origin + base + 'icons/x.png'}],
+    [{tagName: 'SCRIPT', src: 'https://example.com/a.js'}],
+    [{tagName: 'SCRIPT', src: origin + base + 'assets/other.js'}, {mounted: true}],
+  ]) assert.equal((await open(node, options)).reloads, 0);
+});

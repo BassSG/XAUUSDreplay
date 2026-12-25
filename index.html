@@ -1,2 +1,31 @@
 <!doctype html>
-<html lang="th"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"/><meta name="color-scheme" content="only dark"/><meta name="theme-color" content="#0b1119"/><meta name="description" content="EBW กราฟ XAUUSD สดจาก Eightcap พร้อมเครื่องมือวาด อินดิเคเตอร์ และ Replay ฝึกย้อนหลัง"/><meta name="apple-mobile-web-app-capable" content="yes"/><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/><meta name="apple-mobile-web-app-title" content="EBW"/><link rel="manifest" href="%BASE_URL%manifest.webmanifest?v=ebw"/><link rel="icon" type="image/png" sizes="32x32" href="%BASE_URL%icons/favicon-32.png?v=ebw"/><link rel="apple-touch-icon" href="%BASE_URL%icons/apple-touch-icon.png"/><title>EBW | XAUUSD Live &amp; Replay</title><style>:root{background:#0b1119;color-scheme:only dark}.ebw-start{position:fixed;inset:0;display:grid;place-items:center;background:#0b1119}.ebw-start img{width:70px;height:auto}#root:not(:empty)+.ebw-start{display:none}</style></head><body><div id="root"></div><div class="ebw-start" aria-hidden="true"><img src="%BASE_URL%icons/ebw-mark.png" alt=""/></div><script type="module" src="/src/main.tsx"></script><noscript>เปิด JavaScript เพื่อใช้งาน EBW</noscript></body></html>
+<html lang="th"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"/><meta name="color-scheme" content="only dark"/><meta name="theme-color" content="#0b1119"/><meta name="description" content="EBW กราฟ XAUUSD สดจาก Eightcap พร้อมเครื่องมือวาด อินดิเคเตอร์ และ Replay ฝึกย้อนหลัง"/><meta name="apple-mobile-web-app-capable" content="yes"/><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/><meta name="apple-mobile-web-app-title" content="EBW"/><link rel="manifest" href="%BASE_URL%manifest.webmanifest?v=ebw"/><link rel="icon" type="image/png" sizes="32x32" href="%BASE_URL%icons/favicon-32.png?v=ebw"/><link rel="apple-touch-icon" href="%BASE_URL%icons/apple-touch-icon.png"/><script data-ebw-recover>
+/* An HTML copy cached before a deployment can name a bundle that no longer exists.
+   Fetch the current HTML once per missing file, then offer a manual retry. */
+(function () {
+  var done = false;
+  function reload() { location.reload(); }
+  function offer() {
+    var box = document.querySelector('.ebw-start');
+    if (!box) { addEventListener('DOMContentLoaded', offer, {once: true}); return; }
+    box.removeAttribute('aria-hidden');
+    var button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = 'โหลดหน้าไม่สำเร็จ แตะเพื่อลองใหม่';
+    button.onclick = refresh;
+    box.appendChild(button);
+  }
+  function refresh() { fetch(location.href, {cache: 'reload'}).then(reload, reload); }
+  addEventListener('error', function (event) {
+    var node = event.target, root = document.getElementById('root');
+    var file = node && (node.tagName === 'SCRIPT' ? node.src : node.tagName === 'LINK' && node.rel === 'stylesheet' ? node.href : '');
+    if (done || !file || file.indexOf(location.origin + '%BASE_URL%') !== 0 || (node.tagName === 'SCRIPT' && root && root.firstChild)) return;
+    done = true;
+    try {
+      if (sessionStorage.getItem('ebw-recovered-file') === file) return offer();
+      sessionStorage.setItem('ebw-recovered-file', file);
+    } catch (error) { return offer(); }
+    refresh();
+  }, true);
+})();
+</script><title>EBW | XAUUSD Live &amp; Replay</title><style>:root{background:#0b1119;color-scheme:only dark}.ebw-start{position:fixed;inset:0;display:grid;place-items:center;background:#0b1119}.ebw-start img{width:70px;height:auto}.ebw-start:has(button){align-content:center;gap:20px}.ebw-start button{min-height:44px;padding:0 18px;border:1px solid #d9b45b;border-radius:10px;background:#151f2b;color:#f4e3b5;font:600 15px system-ui,sans-serif;cursor:pointer}#root:not(:empty)+.ebw-start{display:none}</style></head><body><div id="root"></div><div class="ebw-start" aria-hidden="true"><img src="%BASE_URL%icons/ebw-mark.png" alt=""/></div><script type="module" src="/src/main.tsx"></script><noscript>เปิด JavaScript เพื่อใช้งาน EBW</noscript></body></html>
