@@ -598,10 +598,12 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
        xAt={timeXAt} yAt={price=>r.series.priceToCoordinate(price)}/>;
   const historyMarks = historyOverlay && <ChartHistoryOverlayMarks overlay={historyOverlay} width={w} height={paneHeight}
        rightInset={analysisInset} yAt={price=>r.series.priceToCoordinate(price)}/>;
-  const historyPins = historyMarkers.length ? <ChartHistoryPins pins={historyMarkers} selectedId={historyOverlay?.id}
+  const magicShown=magic&&magicView&&!magicView.hidden&&magicView.phase!=='failed';
+  // Pins of earlier presses pile up on the same bars, so they step aside for the open plan.
+  const historyPins = historyMarkers.length&&!magicShown ? <ChartHistoryPins pins={historyMarkers} selectedId={historyOverlay?.id}
        width={w} height={paneHeight} rightInset={analysisInset} xAt={timeXAt} onSelect={onHistorySelect}/> : null;
   const magicWide=w>=640;
-  const magicMarks=magic&&magicView&&!magicView.hidden&&magicView.phase!=='failed'&&<MagicMarks plan={magic.plan} setup={magicSetup} progress={magicProgress}
+  const magicMarks=magicShown&&<MagicMarks plan={magic.plan} setup={magicSetup} progress={magicProgress}
        pinned={magicPinned} width={w} height={paneHeight} leftInset={magicWide&&!magicView.collapsed?338:0} rightInset={analysisInset} narrow={!magicWide}
        lastX={bars.length?scale.logicalToCoordinate((bars.length-1) as Logical):null} lastPrice={bars.at(-1)?.close??0} barWidth={scale.options().barSpacing}
        xAt={time=>scale.timeToCoordinate(time as UTCTimestamp)??coordinateAtLogical(logicalAtTime(time,timeline,seconds)-barIndexOffset,barX)}
