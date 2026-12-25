@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {bindPriceAxisTouch, priceScaleCoefficient, scalePriceRange} from '../src/lib/price-axis-touch.ts';
+import {bindPriceAxisTouch, DOUBLE_TAP_DIST, DOUBLE_TAP_MS, priceScaleCoefficient, scalePriceRange} from '../src/lib/price-axis-touch.ts';
 
 const range = {from: 3649.9, to: 3684.2};
 const center = (range.from + range.to) / 2;
@@ -53,7 +53,7 @@ function harness({width = 66, panes = [pane(0, 100, 400)]} = {}) {
       listeners.get(type).add(handler);
     },
     removeEventListener: (type, handler) => { listeners.get(type)?.delete(handler); },
-    emit: (type, event) => { for (const handler of listeners.get(type) ?? []) handler(event); },
+    emit: (type, event) => { event.type ??= type; for (const handler of listeners.get(type) ?? []) handler(event); },
   };
   const chart = {
     panes: () => panes,
@@ -191,4 +191,124 @@ test('unbinding removes every axis listener', () => {
   host.emit('touchstart', touchEvent([touch(1, 360, 300)]));
   host.emit('touchmove', touchEvent([touch(1, 360, 200)]));
   assert.equal(calls.length, 0);
+});
+
+test('double-tap on the right price axis restores autoScale and reports change', () => {
+  const {host, chart, auto, calls} = harness();
+  const events = [];
+  let clock = 1000;
+  bindPriceAxisTouch(host, chart, {now: () => clock, onScaleChange: (pane, on) => events.push([pane, on])});
+
+  // First drag switches autoScale off.
+  host.emit('touchstart', touchEvent([touch(1, 360, 300)]));
+  host.emit('touchmove', touchEvent([touch(1, 360, 240)]));
+  host.emit('touchend', touchEvent([]));
+  assert.equal(auto.get(0), false);
+  assert.deepEqual(events, [[0, false]]);
+
+  // Quick double-tap restores autoScale.
+  clock += 200;
+  host.emit('touchstart', touchEvent([touch(2, 360, 300)]));
+  host.emit('touchend', touchEvent([]));
+  assert.equal(auto.get(0), false);
+  clock += 180;
+  host.emit('touchstart', touchEvent([touch(3, 365, 305)]));
+  host.emit('touchend', touchEvent([]));
+  assert.equal(auto.get(0), true);
+  assert.deepEqual(calls.filter(c => c[0] === 'auto'), [['auto', 0, true]]);
+  assert.deepEqual(events, [[0, false], [0, true]]);
+});
+
+test('slow or distant second tap does not trigger double-tap autoScale reset', () => {
+  const {host, chart, auto} = harness();
+  let clock = 1000;
+  bindPriceAxisTouch(host, chart, {now: () => clock});
+
+  host.emit('touchstart', touchEvent([touch(1, 360, 300)]));
+  host.emit('touchmove', touchEvent([touch(1, 360, 240)]));
+  host.emit('touchend', touchEvent([]));
+  assert.equal(auto.get(0), false);
+
+  // Too slow.
+  clock += 100;
+  host.emit('touchstart', touchEvent([touch(2, 360, 300)]));
+  host.emit('touchend', touchEvent([]));
+  clock += DOUBLE_TAP_MS + 50;
+  host.emit('touchstart', touchEvent([touch(3, 360, 300)]));
+  host.emit('touchend', touchEvent([]));
+  assert.equal(auto.get(0), false);
+
+  // Too far vertically.
+  clock += 100;
+  host.emit('touchstart', touchEvent([touch(4, 360, 300 + DOUBLE_TAP_DIST + 10)]));
+  host.emit('touchend', touchEvent([]));
+  assert.equal(auto.get(0), false);
+});
+
+test('dragging on the axis never turns into a double-tap when followed by a tap', () => {
+  const {host, chart, auto} = harness();
+  let clock = 1000;
+  bindPriceAxisTouch(host, chart, {now: () => clock});
+
+  host.emit('touchstart', touchEvent([touch(1, 360, 300)]));
+  host.emit('touchend', touchEvent([]));
+  clock += 100;
+  // Drag clears lastTap.
+  host.emit('touchstart', touchEvent([touch(2, 360, 300)]));
+  host.emit('touchmove', touchEvent([touch(2, 360, 250)]));
+  host.emit('touchend', touchEvent([]));
+  assert.equal(auto.get(0), false);
+  // Immediate single tap after drag must NOT restore autoScale.
+  clock += 100;
+  host.emit('touchstart', touchEvent([touch(3, 360, 300)]));
+  host.emit('touchend', touchEvent([]));
+  assert.equal(auto.get(0), false);
+});
+
+test('double-tap in a split layout restores only the tapped pane', () => {
+  const {host, chart, auto} = harness({panes: [pane(0, 100, 300), pane(1, 301, 199)]});
+  let clock = 1000;
+  bindPriceAxisTouch(host, chart, {now: () => clock});
+
+  // Scale both panes off autoScale.
+  host.emit('touchstart', touchEvent([touch(1, 360, 200)]));
+  host.emit('touchmove', touchEvent([touch(1, 360, 250)]));
+  host.emit('touchend', touchEvent([]));
+  host.emit('touchstart', touchEvent([touch(2, 360, 420)]));
+  host.emit('touchmove', touchEvent([touch(2, 360, 470)]));
+  host.emit('touchend', touchEvent([]));
+  assert.equal(auto.get(0), false);
+  assert.equal(auto.get(1), false);
+
+  // Double-tap pane 1 only.
+  clock += 200;
+  host.emit('touchstart', touchEvent([touch(3, 360, 420)]));
+  host.emit('touchend', touchEvent([]));
+  clock += 150;
+  host.emit('touchstart', touchEvent([touch(4, 360, 420)]));
+  host.emit('touchend', touchEvent([]));
+  assert.equal(auto.get(0), false);
+  assert.equal(auto.get(1), true);
+});
+
+test('touchcancel clears pending tap so a later tap cannot trigger double-tap', () => {
+  const {host, chart, auto} = harness();
+  let clock = 1000;
+  bindPriceAxisTouch(host, chart, {now: () => clock});
+
+  host.emit('touchstart', touchEvent([touch(1, 360, 300)]));
+  host.emit('touchmove', touchEvent([touch(1, 360, 240)]));
+  host.emit('touchend', touchEvent([]));
+  assert.equal(auto.get(0), false);
+
+  clock += 100;
+  host.emit('touchstart', touchEvent([touch(2, 360, 300)]));
+  host.emit('touchend', touchEvent([]));
+  clock += 50;
+  host.emit('touchstart', touchEvent([touch(3, 360, 300)]));
+  host.emit('touchcancel', touchEvent([]));
+  clock += 80;
+  host.emit('touchstart', touchEvent([touch(4, 360, 300)]));
+  host.emit('touchend', touchEvent([]));
+  assert.equal(auto.get(0), false);
 });

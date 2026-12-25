@@ -10,12 +10,22 @@ export type PriceAxisScale = {
   width(): number;
   getVisibleRange(): PriceRange | null;
   setVisibleRange(range: PriceRange): void;
+  setAutoScale?(on: boolean): void;
 };
 
 export type PriceAxisChart = {
   panes(): PriceAxisPane[];
   priceScale(id: string, pane?: number): PriceAxisScale;
 };
+
+export type PriceAxisTouchOptions = {
+  onScaleChange?: (paneIndex: number, autoScale: boolean) => void;
+  now?: () => number;
+};
+
+export const DOUBLE_TAP_MS = 320;
+export const DOUBLE_TAP_DIST = 28;
+const DRAG_THRESHOLD = 5;
 
 // Mirrors the coefficient used by Lightweight Charts for a mouse drag on the
 // price axis, so a one-finger drag feels exactly like the desktop gesture.
@@ -45,6 +55,7 @@ export function scalePriceRange(range: PriceRange, startY: number, currentY: num
 }
 
 type AxisHit = {
+  paneIndex: number;
   scale: PriceAxisScale;
   top: number;
   height: number;
@@ -55,8 +66,19 @@ type AxisHit = {
 // narrow, touch-only gesture to the price axis of the pane under the finger.
 // Touches outside that strip are left to the chart, so pan, pinch and the time
 // axis keep their native behavior; mouse events are untouched.
-export function bindPriceAxisTouch(host: HTMLElement, chart: PriceAxisChart) {
-  let gesture: {identifier: number; startY: number; range: PriceRange; hit: AxisHit; moved: boolean} | null = null;
+// A quick double-tap on the same pane's price axis restores autoScale just like
+// desktop double-click, while a drag never triggers a double-tap.
+export function bindPriceAxisTouch(host: HTMLElement, chart: PriceAxisChart, options: PriceAxisTouchOptions = {}) {
+  const now = options.now ?? (() => Date.now());
+  let gesture: {
+    identifier: number;
+    startX: number;
+    startY: number;
+    range: PriceRange;
+    hit: AxisHit;
+    moved: boolean;
+  } | null = null;
+  let lastTap: {paneIndex: number; time: number; x: number; y: number} | null = null;
 
   const hitAt = (clientX: number, clientY: number): AxisHit | null => {
     for (const pane of chart.panes()) {
@@ -64,10 +86,11 @@ export function bindPriceAxisTouch(host: HTMLElement, chart: PriceAxisChart) {
       if (!element) continue;
       const rect = element.getBoundingClientRect();
       if (clientY < rect.top || clientY > rect.bottom) continue;
-      const scale = chart.priceScale('right', pane.paneIndex());
+      const paneIndex = pane.paneIndex();
+      const scale = chart.priceScale('right', paneIndex);
       const width = scale.width();
       if (!width || clientX < rect.right - width || clientX > rect.right) return null;
-      return {scale, top: rect.top, height: pane.getHeight()};
+      return {paneIndex, scale, top: rect.top, height: pane.getHeight()};
     }
     return null;
   };
@@ -81,7 +104,14 @@ export function bindPriceAxisTouch(host: HTMLElement, chart: PriceAxisChart) {
     if (!hit || !(hit.height > 0)) return;
     const range = hit.scale.getVisibleRange();
     if (!range || !(range.to > range.from)) return;
-    gesture = {identifier: touch.identifier, startY: touch.clientY - hit.top, range, hit, moved: false};
+    gesture = {
+      identifier: touch.identifier,
+      startX: touch.clientX,
+      startY: touch.clientY - hit.top,
+      range,
+      hit,
+      moved: false,
+    };
     event.preventDefault();
     event.stopPropagation();
   };
@@ -90,20 +120,25 @@ export function bindPriceAxisTouch(host: HTMLElement, chart: PriceAxisChart) {
     if (!gesture) return;
     if (event.touches.length !== 1) {
       gesture = null;
+      lastTap = null;
       return;
     }
     const touch = Array.from(event.touches).find(item => item.identifier === gesture!.identifier)
       ?? event.touches[0];
     const y = touch.clientY - gesture.hit.top;
+    const dx = Math.abs(touch.clientX - gesture.startX);
+    const dy = Math.abs(y - gesture.startY);
     if (!gesture.moved) {
       // Match the desktop mouse gesture: a tap or a few pixels of jitter must
       // not switch the scale off autoScale.
-      if (Math.abs(y - gesture.startY) < 5) {
+      if (dx < DRAG_THRESHOLD && dy < DRAG_THRESHOLD) {
         event.preventDefault();
         event.stopPropagation();
         return;
       }
       gesture.moved = true;
+      lastTap = null;
+      options.onScaleChange?.(gesture.hit.paneIndex, false);
     }
     gesture.hit.scale.setVisibleRange(
       scalePriceRange(gesture.range, gesture.startY, y, gesture.hit.height));
@@ -113,7 +148,27 @@ export function bindPriceAxisTouch(host: HTMLElement, chart: PriceAxisChart) {
 
   const end = (event: TouchEvent) => {
     if (!gesture) return;
+    const current = gesture;
     gesture = null;
+    if (event.type === 'touchcancel') {
+      lastTap = null;
+    } else if (!current.moved) {
+      const time = now();
+      const x = current.startX;
+      const y = current.startY + current.hit.top;
+      if (
+        lastTap &&
+        lastTap.paneIndex === current.hit.paneIndex &&
+        time - lastTap.time <= DOUBLE_TAP_MS &&
+        Math.hypot(x - lastTap.x, y - lastTap.y) <= DOUBLE_TAP_DIST
+      ) {
+        lastTap = null;
+        current.hit.scale.setAutoScale?.(true);
+        options.onScaleChange?.(current.hit.paneIndex, true);
+      } else {
+        lastTap = {paneIndex: current.hit.paneIndex, time, x, y};
+      }
+    }
     event.preventDefault();
     event.stopPropagation();
   };

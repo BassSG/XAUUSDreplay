@@ -29,6 +29,20 @@
   border-color: #987647;
   color: var(--live-gold);
 }
+.live-workspace button.chart-auto-scale-btn[aria-pressed=true] {
+  background: #0b121ce6;
+  border-color: #35445a;
+  color: #94a3b8;
+}
+.live-workspace button.chart-auto-scale-btn[aria-pressed=true]:hover {
+  background: #162233;
+  color: #e2e8f0;
+}
+.live-workspace button.chart-auto-scale-btn.is-manual {
+  background: #261f12f2;
+  border-color: #d7b46a;
+  color: #f5d07a;
+}
 
 .live-header, .live-controls, .live-foot {
   display: flex;
@@ -380,7 +394,7 @@
 .live-history-detail span:empty { display: none; }
 .live-history-date { display: flex; align-items: end; gap: 8px; margin-bottom: 12px; }
 .live-history-date label { flex: 1; min-width: 0; display: grid; gap: 4px; font-size: 13px; color: var(--live-muted); }
-.live-history-date input { width: 100%; min-height: 42px; padding: 6px 8px; border: 1px solid var(--live-border); border-radius: 6px; background: var(--live-rail); color: var(--live-text); color-scheme: dark; }
+.live-history-date input { width: 100%; min-height: 42px; padding: 6px 8px; border: 1px solid var(--live-border); border-radius: 6px; background: var(--live-rail); color: var(--live-text); color-scheme: only dark; }
 .live-history-date button { min-height: 42px; padding: 6px 9px; font-size: 13px; }
 
 .live-picker { width: min(680px, 100%); max-height: min(760px, 90dvh); display: flex; flex-direction: column; overflow: hidden; }

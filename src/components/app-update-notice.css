@@ -1,6 +1,6 @@
 .app-update-notice {
   position: fixed;
-  z-index: 12;
+  z-index: 40;
   right: max(12px, env(safe-area-inset-right));
   bottom: max(16px, env(safe-area-inset-bottom));
   display: flex;
@@ -9,16 +9,24 @@
   gap: .55rem .8rem;
   max-width: min(370px, calc(100vw - 24px));
   padding: .55rem .7rem;
-  border: 1px solid #8d7447;
+  border: 1px solid #d7b46a;
   border-radius: 8px;
-  color: #e9edf3;
-  background: #151d28;
-  box-shadow: 0 6px 18px #0006;
+  color: #f1f5f9;
+  background: #101824;
+  color-scheme: only dark;
+  box-shadow: 0 8px 24px #0009;
   font-size: .8125rem;
 }
-.app-update-notice p {margin: 0;}
-.app-update-notice [role="alert"] {flex-basis: 100%; color: #ffb1b6;}
-.app-update-notice button {padding-inline: .65rem;}
+.app-update-notice p {margin: 0; font-weight: 600;}
+.app-update-notice [role="alert"] {flex-basis: 100%; color: #ffb1b6; font-weight: 400;}
+.app-update-notice button {padding-inline: .75rem; min-height: 36px;}
 @media (max-width: 900px) {
-  .app-update-notice {bottom: calc(80px + env(safe-area-inset-bottom));}
+  .app-update-notice {
+    top: calc(56px + env(safe-area-inset-top));
+    bottom: auto;
+    left: max(10px, env(safe-area-inset-left));
+    right: max(10px, env(safe-area-inset-right));
+    max-width: none;
+    justify-content: space-between;
+  }
 }

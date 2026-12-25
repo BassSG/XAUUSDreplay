@@ -34,6 +34,7 @@ export default function AppUpdateNotice({beforeReload}: {beforeReload: () => Pro
     worker.addEventListener('controllerchange', announce);
     document.addEventListener('visibilitychange', check);
     window.addEventListener('pageshow', check);
+    window.addEventListener('focus', check);
     window.addEventListener('online', reconnect);
     const interval = window.setInterval(check, 2 * 60_000);
     check();
@@ -42,6 +43,7 @@ export default function AppUpdateNotice({beforeReload}: {beforeReload: () => Pro
       worker.removeEventListener('controllerchange', announce);
       document.removeEventListener('visibilitychange', check);
       window.removeEventListener('pageshow', check);
+      window.removeEventListener('focus', check);
       window.removeEventListener('online', reconnect);
       window.clearInterval(interval);
     };

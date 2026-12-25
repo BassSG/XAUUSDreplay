@@ -5,7 +5,7 @@ import ChartDrawings from './chart-drawings';
 import type {IPrimitivePaneRenderer} from 'lightweight-charts';
 import {PineBandLayer} from './pine-band-layer';
 import {PineBackgroundLayer, type BackgroundPoint} from './pine-background';
-import {PineBox,PineLabel,pineDash,pineLabelMetrics,pineStroke} from './pine-annotations';
+import {PineBox,computePineLabelLayout,drawPineLabelsCanvas,pineDash,pineLabelMetrics,pineStroke,type PineLabelLayout} from './pine-annotations';
 import {chartLabelVisible,placeChartLabels} from '../lib/chart-label-layout';
 import {ChartAnalysisBadge, ChartAnalysisMarks, ChartAnalysisSummary, type ChartAnalysisLayer} from './chart-analysis-layer';
 import {ChartHistoryOverlayMarks, ChartHistoryPins} from './desk-history-layer';
@@ -141,7 +141,7 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
  const showPineText=appearance?.pineText??replayText,showPineTables=appearance?.pineTables??replayTables;
  function toggleText(){setShowPineText(v=>{try{localStorage.setItem('xau-pine-text',String(!v));}catch{}return !v;});}
  function toggleTables(){setShowPineTables(v=>{try{localStorage.setItem('xau-pine-tables',String(!v));}catch{}return !v;});}
- const [preview,setPreview]=useState<{id:string;price:number}|null>(null);const activeDrag=useRef<{level:ChartLevel;price:number}|null>(null);const levelRef=useRef({levels,onLevelPreview,onLevelCommit,onDragStart,magnet});levelRef.current={levels,onLevelPreview,onLevelCommit,onDragStart,magnet};
+ const [preview,setPreview]=useState<{id:string;price:number}|null>(null);const [autoScaled,setAutoScaled]=useState(true);const labelCanvasRef=useRef<HTMLCanvasElement>(null);const pendingLabelsRef=useRef<{layouts:PineLabelLayout[];w:number;h:number}|null>(null);const activeDrag=useRef<{level:ChartLevel;price:number}|null>(null);const levelRef=useRef({levels,onLevelPreview,onLevelCommit,onDragStart,magnet});levelRef.current={levels,onLevelPreview,onLevelCommit,onDragStart,magnet};
  const pickRef=useRef(replayPicker);pickRef.current=replayPicker;
  const host=useRef<HTMLDivElement>(null);const placementHost=useRef<HTMLDivElement>(null);const ref=useRef<any>(null);const onPriceRef=useRef(onPrice);onPriceRef.current=onPrice;const drawingsRef=useRef({user:drawings,pine:pineDrawings});drawingsRef.current={user:drawings,pine:pineDrawings};const modeRef=useRef(drawingMode);modeRef.current=drawingMode;const overlayActiveRef=useRef(false);overlayActiveRef.current=Boolean(analysisLayer||historyMarkers.length||historyOverlay);const redrawFrame=useRef<number|undefined>(undefined);const [,setViewTick]=useState(0);
  useEffect(()=>{
@@ -169,6 +169,8 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
    setCursorTime(typeof p.time==='number'&&bar&&'open' in bar?p.time:null);
   });
   const redraw=()=>{
+   const auto=series.priceScale().options().autoScale;
+   setAutoScaled(prev=>prev===auto?prev:auto);
    if(redrawFrame.current!==undefined)return;
    if(!overlayActiveRef.current&&!pickRef.current&&!modeRef.current&&!drawingsRef.current.user.length&&!drawingsRef.current.pine.length&&!levelRef.current.levels.length&&
       !(live&&chart.panes().length>1))return;
@@ -188,7 +190,7 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
     wasAtEdge=atEdge;
    });
   };
-  chart.timeScale().subscribeVisibleLogicalRangeChange(onRange);const el=host.current;el.addEventListener('wheel',redraw);el.addEventListener('pointermove',redraw);const unbindPriceAxis=bindPriceAxisTouch(el,chart);const observer=new ResizeObserver(redraw);observer.observe(el);
+  chart.timeScale().subscribeVisibleLogicalRangeChange(onRange);const el=host.current;el.addEventListener('wheel',redraw);el.addEventListener('pointermove',redraw);const unbindPriceAxis=bindPriceAxisTouch(el,chart,{onScaleChange:(paneIndex,on)=>{if(paneIndex===0)setAutoScaled(on);}});const observer=new ResizeObserver(redraw);observer.observe(el);
   return()=>{observer.disconnect();el.removeEventListener('wheel',redraw);el.removeEventListener('pointermove',redraw);unbindPriceAxis();chart.timeScale().unsubscribeVisibleLogicalRangeChange(onRange);if(edgeFrame!==undefined)cancelAnimationFrame(edgeFrame);if(redrawFrame.current!==undefined)cancelAnimationFrame(redrawFrame.current);redrawFrame.current=undefined;ref.current=null;livePriceMarker.current=null;if(priceMarker)series.detachPrimitive(priceMarker);chart.remove()};
  },[]);
  useEffect(()=>{
@@ -432,6 +434,7 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
    return coordinateAtLogical(logicalAtTime(time,timeline,seconds)-barIndexOffset,barX);
   }
   const items:ReactNode[]=[], backgrounds:ReactNode[]=[], zones:ReactNode[]=[];
+  const labelLayouts:PineLabelLayout[]=[];
   const zoneBounds:{left:number;right:number;top:number;bottom:number;study:string}[]=[];
   const clusterPath:string[]=[];
   const labelBounds = narrow ? {width:w,height:paneHeight} : undefined;
@@ -487,8 +490,8 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
     if(x!==null&&y!==null){
       const tag=taproTags.get(d.id);
       if(tag&&!tag.visible)continue;
-      items.push(<PineLabel key={'p-t-'+d.indicatorId+'-'+d.id} d={d} x={x} y={tag?.center??y}
-       side={tag?.side} anchorY={tag&&Math.abs(tag.center-y)>.5?y:undefined} bounds={labelBounds}/>);
+      const layout=computePineLabelLayout(d,x,tag?.center??y,tag&&Math.abs(tag.center-y)>.5?y:undefined,tag?.side,labelBounds);
+      if(layout)labelLayouts.push(layout);
      }
    }
   }
@@ -501,6 +504,8 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
        rightInset={analysisInset} yAt={price=>r.series.priceToCoordinate(price)}/>;
   const historyPins = historyMarkers.length ? <ChartHistoryPins pins={historyMarkers} selectedId={historyOverlay?.id}
        width={w} height={paneHeight} rightInset={analysisInset} xAt={timeXAt} onSelect={onHistorySelect}/> : null;
+  pendingLabelsRef.current={layouts:labelLayouts,w,h:paneHeight};
+  if(labelCanvasRef.current)drawPineLabelsCanvas(labelCanvasRef.current,labelLayouts,w,paneHeight);
   return <>
    <svg className="drawing-overlay" width={w} height={h} pointerEvents="none"><defs><clipPath id={pricePaneClip}><rect width={w} height={paneHeight}/></clipPath></defs>
     <g clipPath={'url(#'+pricePaneClip+')'}>{backgrounds}{zones}{clusterPath.length>0&&<path className="pine-cluster" d={clusterPath.join(' ')} fill="#ffd166" fillOpacity={.32}/>}
@@ -509,6 +514,9 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
      {historyPins}
     </g>
    </svg>
+   <canvas ref={labelCanvasRef} className="pine-label-canvas" width={Math.max(1,w)} height={Math.max(1,paneHeight)}
+    style={{width:w,height:paneHeight}} data-label-count={labelLayouts.length}
+    data-fibo-label-count={labelLayouts.filter(l=>l.isFibo).length} aria-hidden="true"/>
    {analysisLayer && <ChartAnalysisBadge layer={analysisLayer} right={host.current.clientWidth-w+analysisInset+8}/>}
     {analysisLayer && <ChartAnalysisSummary layer={analysisLayer}/>}
   </>})();
@@ -544,6 +552,12 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
     await image.decode();
     ctx.drawImage(image,0,(parseFloat(clone.style.top)||0)*scale,Number(clone.getAttribute('width'))*scale,Number(clone.getAttribute('height'))*scale);
    } finally { URL.revokeObjectURL(url); }
+  }
+  const labelCanvas=labelCanvasRef.current;
+  if(labelCanvas&&labelCanvas.width>0&&labelCanvas.height>0){
+   const lw=parseFloat(labelCanvas.style.width)||container.clientWidth;
+   const lh=parseFloat(labelCanvas.style.height)||labelCanvas.height;
+   ctx.drawImage(labelCanvas,0,0,lw*scale,lh*scale);
   }
   return new Promise((resolve,reject)=>canvas.toBlob(blob=>{
    if(blob)resolve(blob);
@@ -606,6 +620,7 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
    const r=ref.current;
    if(!r)return;
    r.series.priceScale().applyOptions({autoScale:true});
+   setAutoScaled(true);
    const panes:ReturnType<IChartApi['panes']>=r.chart.panes();
    panes.forEach((pane,i)=>pane.setStretchFactor(i?1:3));
    goLatest();
@@ -637,6 +652,14 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
     vertLine:{color:tool==='magic'?'#ba8af0':tool==='demo'?'#dbb76e':'#536278'},
     horzLine:{color:tool==='magic'?'#ba8af0':tool==='demo'?'#dbb76e':'#536278'},
   }});
+ }
+ useEffect(()=>{const p=pendingLabelsRef.current;if(p&&labelCanvasRef.current)drawPineLabelsCanvas(labelCanvasRef.current,p.layouts,p.w,p.h);});
+ function restoreAutoScale(){
+  const r=ref.current;
+  if(!r)return;
+  r.series.priceScale().setAutoScale(true);
+  setAutoScaled(true);
+  setViewTick(v=>v+1);
  }
  const brandMarkBottom=(ref.current?.chart.timeScale().height()||26)+brandMarkInset;
  const canvas = <>
@@ -699,6 +722,10 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
   </div>}
   <img ref={brandMark} className="chart-brand-mark" src={brandMarkUrl} alt=""
    width={brandMarkWidth} height={brandMarkHeight} style={{left:brandMarkInset,bottom:brandMarkBottom}}/>
+  <button type="button" className={'chart-auto-scale-btn'+(autoScaled?'':' is-manual')}
+   aria-label="ปรับแกนราคาอัตโนมัติ (Auto)" aria-pressed={autoScaled} data-auto-scale={autoScaled?'true':'false'}
+   title={autoScaled?'แกนราคาอัตโนมัติเปิดอยู่':'แตะเพื่อคืนค่าแกนราคาอัตโนมัติ'}
+   onClick={restoreAutoScale}>Auto</button>
  </>;
 
  const ohlcValues=shownBar&&<div>{prices.map(([key,label,description])=><span key={key} aria-label={description} data-price={key}>

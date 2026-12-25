@@ -169,17 +169,16 @@ test('off-pane TAPro prices stay on the card instead of being pulled into the pa
 
 test('TAPro chart labels keep their price anchor and use both sides of the line', () => {
   const chart = fs.readFileSync(new URL('../src/components/replay-chart.tsx', import.meta.url), 'utf8');
-  const annotations = fs.readFileSync(new URL('../src/components/pine-annotations.tsx', import.meta.url), 'utf8');
+  const labelCanvas = fs.readFileSync(new URL('../src/lib/pine-label-canvas.ts', import.meta.url), 'utf8');
   assert.match(chart, /placeChartLabels\(tags/);
   assert.match(chart, /indicatorId!=='webhook-tapro'/);
   assert.match(chart, /chartLabelVisible\(y,paneHeight\)/);
   assert.match(chart, /if\(tag&&!tag\.visible\)continue/);
-  assert.match(chart, /side=\{tag\?\.side\}/);
-  assert.match(chart, /anchorY=\{tag&&Math\.abs\(tag\.center-y\)>\.5\?y:undefined\}/);
-  assert.match(annotations, /const visibleY = anchorY \?\? y/);
-  assert.match(annotations, /if \(side\) style = side/);
-  assert.match(annotations, /Math\.abs\(anchor-centreY\)/);
-  assert.match(annotations, /leader = `M\$\{x\} \$\{anchor\}L/);
+  assert.match(chart, /computePineLabelLayout\(d,x,tag\?\.center\?\?y,tag&&Math\.abs\(tag\.center-y\)>\.5\?y:undefined,tag\?\.side,labelBounds\)/);
+  assert.match(labelCanvas, /const visibleY = anchorY \?\? y/);
+  assert.match(labelCanvas, /if \(side\) style = side/);
+  assert.match(labelCanvas, /Math\.abs\(anchor - centreY\)/);
+  assert.match(labelCanvas, /leaderSeg = \[x, anchor,/);
 });
 
 test('exported Live drawings preserve observed Forward Test times and leave old positions inactive', () => {
