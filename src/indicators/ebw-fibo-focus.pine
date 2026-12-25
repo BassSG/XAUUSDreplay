@@ -686,8 +686,8 @@ f_update(BasicState state, float rr, float kk) =>
     state.records := bookRecords
     true
 
-const color INK = #9EABC0
-const color PANEL = #131C27
+const color INK = #E2E8F0
+const color PANEL = #0B121C
 var array<float> targetRatios = array.from(1.618, 2.0, 2.618, 3.5, 4.236, 5.472)
 var array<bool> targetEnabled = array.from(show1618, show200, show2618, show350, show4236, show5472)
 var array<float> innerRatios = array.from(0.382, 0.5, 0.618, 0.786)
@@ -707,7 +707,7 @@ type TargetCaption
 
 var array<TargetCaption> targetCaptions = array.new<TargetCaption>()
 
-f_level(string caption, float price, int startT, int endT, color tint, int weight, string pattern, bool individualLabel = true, int direction = 0) =>
+f_level(string caption, float price, int startT, int endT, color tint, int weight, string pattern, bool individualLabel = true, int direction = 0, color textTint = na) =>
     if not na(price) and not na(startT) and not na(endT)
         drawnLines.push(line.new(startT, price, endT, price, xloc=xloc.bar_time, color=tint, width=weight, style=pattern))
         if uiLabels and individualLabel
@@ -727,7 +727,8 @@ f_level(string caption, float price, int startT, int endT, color tint, int weigh
                 label.set_text(match.mark, match.content + " +" + str.tostring(match.sources - 1))
                 label.set_tooltip(match.mark, match.details)
             else
-                label mark = label.new(endT, price, content, xloc=xloc.bar_time, style=label.style_label_left, color=color.new(PANEL, 22), textcolor=tint, size=captionSize, tooltip=details)
+                color labelTextColor = na(textTint) ? tint : textTint
+                label mark = label.new(endT, price, content, xloc=xloc.bar_time, style=label.style_label_left, color=PANEL, textcolor=labelTextColor, size=captionSize, tooltip=details)
                 drawnLabels.push(mark)
                 if combine
                     targetCaptions.push(TargetCaption.new(direction, price, mark, content, details))
@@ -852,7 +853,8 @@ f_drawSource(DisplaySet source, string name, color tint, string pattern, int rig
             float ratio = targetRatios.get(j)
             bool isNext = shown == 0
             color levelTint = isNext and overlap ? #FFD88A : isNext ? tint : color.new(tint, 47)
-            f_level(prefix + str.tostring(ratio * 100, "#.###") + "%", source.zero + source.span * ratio, cTime, rightT, levelTint, isNext ? (overlap ? 3 : 2) : 1, pattern, true, source.direction)
+            color levelTextTint = isNext and overlap ? #FFD88A : tint
+            f_level(prefix + str.tostring(ratio * 100, "#.###") + "%", source.zero + source.span * ratio, cTime, rightT, levelTint, isNext ? (overlap ? 3 : 2) : 1, pattern, true, source.direction, levelTextTint)
             shown += 1
             if shown >= limit
                 break

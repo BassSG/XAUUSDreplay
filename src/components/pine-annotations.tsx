@@ -64,6 +64,20 @@ export function pineLabelMetrics(d: PineDrawing, bounds?: {width:number;height:n
   return {lines,size,step,width:textWidth(lines,size) + 8,height:lines.length * step + 4};
 }
 
+function svgColor(raw: unknown, fallback: string) {
+  const value = String(raw ?? '').trim();
+  if (!value || value === 'na') return fallback;
+  // Convert 8-digit hex (#rrggbbaa) to rgba() so mobile SVG renderers handle alpha consistently.
+  if (/^#[0-9a-f]{8}$/i.test(value)) {
+    const r = parseInt(value.slice(1, 3), 16);
+    const g = parseInt(value.slice(3, 5), 16);
+    const b = parseInt(value.slice(5, 7), 16);
+    const a = +(parseInt(value.slice(7, 9), 16) / 255).toFixed(3);
+    return `rgba(${r},${g},${b},${a})`;
+  }
+  return value;
+}
+
 export function PineLabel({d,x,y,anchorY,side,bounds}: {
   d: PineDrawing; x: number; y: number; anchorY?: number; side?: 'left'|'right'; bounds?: {width:number;height:number};
 }) {
@@ -110,14 +124,22 @@ export function PineLabel({d,x,y,anchorY,side,bounds}: {
     const base = below ? top+1 : top+height-1, mid = Math.max(left+tip,Math.min(x,left+width-tip));
     pointer = `${x},${y} ${mid-tip},${base} ${mid+tip},${base}`;
   }
+  const isFibo = d.builtinId === 'ebw-focus-fibo';
+  const bgColor = isFibo ? '#0b121c' : svgColor(d.color, 'transparent');
+  const rawTextColor = svgColor(d.textcolor, '#e2e8f0');
+  const opaqueText = rawTextColor.replace(/^rgba\((\d+),(\d+),(\d+),[^)]+\)$/i, 'rgb($1,$2,$3)');
+  const normText = opaqueText.replace(/\s+/g, '').toLowerCase();
+  const textColor = isFibo && (normText === '#9eabc0' || normText === 'rgb(158,171,192)') ? '#e2e8f0' : opaqueText;
   const textX = d.textalign === 'left' ? left+4 : d.textalign === 'right' ? left+width-4 : left+width/2;
   const title = d.tooltip || (bounds && String(d.text ?? ''));
-  return <g className="pine-caption" fill={d.color || 'transparent'}>
+  return <g className="pine-caption" fill={bgColor} style={{colorScheme: 'only dark', forcedColorAdjust: 'none'}}>
     {title && <title>{title}</title>}
-    {style !== 'none' && <><rect x={left} y={top} width={width} height={height} rx={2}/>{pointer && <polygon points={pointer}/>}
-      {leader && <path d={leader} stroke={d.color || '#94a3b8'} strokeWidth={1} fill="none"/>}</>}
+    {style !== 'none' && <><rect x={left} y={top} width={width} height={height} rx={2} fill={bgColor}
+      stroke={isFibo ? textColor : undefined} strokeOpacity={isFibo ? 0.55 : undefined} strokeWidth={isFibo ? 0.85 : undefined}/>
+      {pointer && <polygon points={pointer} fill={bgColor}/>}
+      {leader && <path d={leader} stroke={isFibo ? textColor : (bgColor || '#94a3b8')} strokeOpacity={isFibo ? 0.6 : undefined} strokeWidth={1} fill="none"/>}</>}
     <text x={textX} y={top+2+step/2} textAnchor={d.textalign === 'left'?'start':d.textalign === 'right'?'end':'middle'}
-      dominantBaseline="central" fill={d.textcolor || '#fff'} fontSize={size} fontFamily={font}>
+      dominantBaseline="central" fill={textColor} fontSize={size} fontWeight={isFibo ? 600 : undefined} fontFamily={font}>
       {lines.map((line,i)=><tspan key={i} x={textX} dy={i ? step : 0}>{line}</tspan>)}
     </text></g>;
 }
