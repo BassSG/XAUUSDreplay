@@ -1,9 +1,15 @@
+import {useState} from 'react';
 import type {ChartAppearance} from '../lib/live-layouts';
 import {appearancePresets} from '../lib/live-layouts';
+import {readPineVisualStyle, savePineVisualStyle, type PineVisualStyle} from '../lib/pine-visual-style';
 
 type ColorField = keyof Pick<ChartAppearance, 'background' | 'text' | 'grid' | 'upColor' | 'downColor' |
   'wickUpColor' | 'wickDownColor' | 'borderUpColor' | 'borderDownColor'>;
 export default function LiveAppearance({value, onChange}: {value: ChartAppearance; onChange: (v: ChartAppearance) => void}) {
+  const [pineStyle, setPineStyle] = useState<PineVisualStyle>(() => readPineVisualStyle());
+  function changePineStyle(next: PineVisualStyle) {
+    setPineStyle(savePineVisualStyle(next));
+  }
   function swatch(key: ColorField, name: string, disabled = false) {
     return <label className="chart-swatch" key={key} title={name}>
       <input aria-label={name} type="color" value={value[key]} disabled={disabled}
@@ -38,6 +44,10 @@ export default function LiveAppearance({value, onChange}: {value: ChartAppearanc
     </fieldset>
     <fieldset><legend>อินดิเคเตอร์ Pine</legend>
       <div className="chart-checks">{toggle('pineText', 'ป้ายข้อความ')}{toggle('pineTables', 'ตารางบนกราฟ')}</div>
+      <div className="chart-themes" aria-label="สไตล์การวาดอินดิเคเตอร์">
+        <button type="button" aria-pressed={pineStyle === 'neon'} onClick={() => changePineStyle('neon')}>ล้ำ (Neon-Glass)</button>
+        <button type="button" aria-pressed={pineStyle === 'classic'} onClick={() => changePineStyle('classic')}>คลาสสิก</button>
+      </div>
     </fieldset>
   </div>;
 }

@@ -5,7 +5,8 @@ import ChartDrawings from './chart-drawings';
 import type {IPrimitivePaneRenderer} from 'lightweight-charts';
 import {PineBandLayer} from './pine-band-layer';
 import {PineBackgroundLayer, type BackgroundPoint} from './pine-background';
-import {PineBox,computePineLabelLayout,drawPineLabelsCanvas,pineDash,pineLabelMetrics,pineStroke,type PineLabelLayout} from './pine-annotations';
+import {PineBox,computePineLabelLayout,drawPineLabelsCanvas,pineDash,pineLabelMetrics,pineStroke,resolvePineLabelCollisions,type PineLabelLayout} from './pine-annotations';
+import {PINE_VISUAL_STYLE_EVENT,readPineVisualStyle,type PineVisualStyle} from '../lib/pine-visual-style';
 import {chartLabelVisible,placeChartLabels} from '../lib/chart-label-layout';
 import {ChartAnalysisBadge, ChartAnalysisMarks, ChartAnalysisSummary, type ChartAnalysisLayer} from './chart-analysis-layer';
 import {ChartHistoryOverlayMarks, ChartHistoryPins} from './desk-history-layer';
@@ -141,6 +142,8 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
  const showPineText=appearance?.pineText??replayText,showPineTables=appearance?.pineTables??replayTables;
  function toggleText(){setShowPineText(v=>{try{localStorage.setItem('xau-pine-text',String(!v));}catch{}return !v;});}
  function toggleTables(){setShowPineTables(v=>{try{localStorage.setItem('xau-pine-tables',String(!v));}catch{}return !v;});}
+ const [pineVisualStyle,setPineVisualStyle]=useState<PineVisualStyle>(()=>readPineVisualStyle());
+ useEffect(()=>{const onStyle=(e:Event)=>{const detail=(e as CustomEvent<PineVisualStyle>).detail;setPineVisualStyle(detail==='classic'?'classic':'neon');};window.addEventListener(PINE_VISUAL_STYLE_EVENT,onStyle);return()=>window.removeEventListener(PINE_VISUAL_STYLE_EVENT,onStyle);},[]);
  const [preview,setPreview]=useState<{id:string;price:number}|null>(null);const [autoScaled,setAutoScaled]=useState(true);const labelCanvasRef=useRef<HTMLCanvasElement>(null);const pendingLabelsRef=useRef<{layouts:PineLabelLayout[];w:number;h:number}|null>(null);const activeDrag=useRef<{level:ChartLevel;price:number}|null>(null);const levelRef=useRef({levels,onLevelPreview,onLevelCommit,onDragStart,magnet});levelRef.current={levels,onLevelPreview,onLevelCommit,onDragStart,magnet};
  const pickRef=useRef(replayPicker);pickRef.current=replayPicker;
  const host=useRef<HTMLDivElement>(null);const placementHost=useRef<HTMLDivElement>(null);const ref=useRef<any>(null);const onPriceRef=useRef(onPrice);onPriceRef.current=onPrice;const drawingsRef=useRef({user:drawings,pine:pineDrawings});drawingsRef.current={user:drawings,pine:pineDrawings};const modeRef=useRef(drawingMode);modeRef.current=drawingMode;const overlayActiveRef=useRef(false);overlayActiveRef.current=Boolean(analysisLayer||historyMarkers.length||historyOverlay);const redrawFrame=useRef<number|undefined>(undefined);const [,setViewTick]=useState(0);
@@ -464,7 +467,7 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
   for(const d of [...pineDrawings.filter(d=>d.kind==='linefill'),...pineDrawings.filter(d=>d.kind!=='linefill')]){if(d.overlay===false)continue;
    if(d.kind==='linefill'&&d.line1&&d.line2&&!d.line1._deleted&&!d.line2._deleted){const points=[d.line1,d.line2].map(line=>{let ax=pineX(line.x1,line.xloc),bx=pineX(line.x2,line.xloc),ay=r.series.priceToCoordinate(Number(line.y1)),by=r.series.priceToCoordinate(Number(line.y2));if(ax===null||bx===null||ay===null||by===null)return null;const slope=(by-ay)/(bx-ax||1);if(['l','b','left','both'].includes(String(line.extend))){ay+=slope*(0-ax);ax=0;}if(['r','b','right','both'].includes(String(line.extend))){by+=slope*(w-bx);bx=w;}return [[ax,ay],[bx,by]];});if(points.every(Boolean)){const [a,b]=points as number[][][];items.push(<polygon key={'p-f-'+d.indicatorId+'-'+d.id} points={[...a,...b.slice().reverse()].map(p=>p.join(',')).join(' ')} fill={cssColor(d.color)}/>);}}
 
-   if(d.kind==='line'){let x1=pineX(d.x1,d.xloc),x2=pineX(d.x2,d.xloc),y1=r.series.priceToCoordinate(Number(d.y1)),y2=r.series.priceToCoordinate(Number(d.y2));if(x1===null||x2===null||y1===null||y2===null)continue;const ax=x1,ay=y1,bx=x2,by=y2;const slope=(by-ay)/(bx-ax||1);if(['l','b','left','both'].includes(String(d.extend))){x1=0;y1=ay+slope*(x1-ax);}if(['r','b','right','both'].includes(String(d.extend))){x2=w;y2=ay+slope*(x2-ax);}items.push(<line key={'p-l-'+d.indicatorId+'-'+d.id} x1={x1} y1={y1} x2={x2} y2={y2} stroke={cssColor(d.color,'#d7b46a')} strokeWidth={Math.max(1,Number(d.width)||1)} strokeDasharray={pineDash(d.style)}/>);}
+   if(d.kind==='line'){let x1=pineX(d.x1,d.xloc),x2=pineX(d.x2,d.xloc),y1=r.series.priceToCoordinate(Number(d.y1)),y2=r.series.priceToCoordinate(Number(d.y2));if(x1===null||x2===null||y1===null||y2===null)continue;const ax=x1,ay=y1,bx=x2,by=y2;const slope=(by-ay)/(bx-ax||1);if(['l','b','left','both'].includes(String(d.extend))){x1=0;y1=ay+slope*(x1-ax);}if(['r','b','right','both'].includes(String(d.extend))){x2=w;y2=ay+slope*(x2-ax);}const lineColor=cssColor(d.color,'#d7b46a');const isSwingDiag=pineVisualStyle==='neon'&&Math.abs(x2-x1)>2&&Math.abs(y2-y1)>2;items.push(<g key={'p-l-'+d.indicatorId+'-'+d.id}><line x1={x1} y1={y1} x2={x2} y2={y2} stroke={lineColor} strokeWidth={Math.max(1,Number(d.width)||1)} strokeDasharray={pineDash(d.style)}/>{isSwingDiag&&<><circle cx={x1} cy={y1} r={2.2} fill={lineColor} fillOpacity={0.9}/><circle cx={x2} cy={y2} r={2.2} fill={lineColor} fillOpacity={0.9}/></>}</g>);}
    if(d.kind==='box'){
     if(d.layer==='background' && pineDash(d.border_style)==='1 3')continue;
     const left=pineX(d.left,d.xloc),right=pineX(d.right,d.xloc);
@@ -472,7 +475,7 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
     const top=r.series.priceToCoordinate(d.top),bottom=r.series.priceToCoordinate(d.bottom);
     if(top===null||bottom===null)continue;
     const layer=d.layer==='zone'?zones:d.layer==='background'?backgrounds:items;
-    layer.push(<PineBox key={'p-b-'+d.indicatorId+'-'+d.id} d={d} left={left} right={right} top={top} bottom={bottom} paneWidth={w} showText={showPineText} compact={narrow}/>);
+    layer.push(<PineBox key={'p-b-'+d.indicatorId+'-'+d.id} d={d} left={left} right={right} top={top} bottom={bottom} paneWidth={w} showText={showPineText} compact={narrow} visualStyle={pineVisualStyle}/>);
     if(d.layer==='zone'&&rendererZoneCluster(d.builtinId)){
      const bounds={left:Math.max(0,Math.min(left,right)),right:Math.min(w,Math.max(left,right)),
       top:Math.max(0,Math.min(top,bottom)),bottom:Math.min(paneHeight,Math.max(top,bottom)),study:d.indicatorId};
@@ -490,11 +493,12 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
     if(x!==null&&y!==null){
       const tag=taproTags.get(d.id);
       if(tag&&!tag.visible)continue;
-      const layout=computePineLabelLayout(d,x,tag?.center??y,tag&&Math.abs(tag.center-y)>.5?y:undefined,tag?.side,labelBounds);
+      const layout=computePineLabelLayout(d,x,tag?.center??y,tag&&Math.abs(tag.center-y)>.5?y:undefined,tag?.side,labelBounds,pineVisualStyle);
       if(layout)labelLayouts.push(layout);
      }
    }
   }
+  const finalLabelLayouts=pineVisualStyle==='neon'?resolvePineLabelCollisions(labelLayouts,labelBounds):labelLayouts;
   const timeXAt=(time:number)=>scale.timeToCoordinate(time as UTCTimestamp);
   const analysisMarks = analysisLayer && <ChartAnalysisMarks layer={analysisLayer} width={w} height={paneHeight} rightInset={analysisInset}
        lastBarX={bars.length ? scale.logicalToCoordinate((bars.length - 1) as Logical) : null}
@@ -504,8 +508,8 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
        rightInset={analysisInset} yAt={price=>r.series.priceToCoordinate(price)}/>;
   const historyPins = historyMarkers.length ? <ChartHistoryPins pins={historyMarkers} selectedId={historyOverlay?.id}
        width={w} height={paneHeight} rightInset={analysisInset} xAt={timeXAt} onSelect={onHistorySelect}/> : null;
-  pendingLabelsRef.current={layouts:labelLayouts,w,h:paneHeight};
-  if(labelCanvasRef.current)drawPineLabelsCanvas(labelCanvasRef.current,labelLayouts,w,paneHeight);
+  pendingLabelsRef.current={layouts:finalLabelLayouts,w,h:paneHeight};
+  if(labelCanvasRef.current)drawPineLabelsCanvas(labelCanvasRef.current,finalLabelLayouts,w,paneHeight);
   return <>
    <svg className="drawing-overlay" width={w} height={h} pointerEvents="none"><defs><clipPath id={pricePaneClip}><rect width={w} height={paneHeight}/></clipPath></defs>
     <g clipPath={'url(#'+pricePaneClip+')'}>{backgrounds}{zones}{clusterPath.length>0&&<path className="pine-cluster" d={clusterPath.join(' ')} fill="#ffd166" fillOpacity={.32}/>}
@@ -515,8 +519,9 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
     </g>
    </svg>
    <canvas ref={labelCanvasRef} className="pine-label-canvas" width={Math.max(1,w)} height={Math.max(1,paneHeight)}
-    style={{width:w,height:paneHeight}} data-label-count={labelLayouts.length}
-    data-fibo-label-count={labelLayouts.filter(l=>l.isFibo).length} aria-hidden="true"/>
+    style={{width:w,height:paneHeight}} data-label-count={finalLabelLayouts.length}
+    data-fibo-label-count={finalLabelLayouts.filter(l=>l.isFibo).length}
+    data-visual-style={pineVisualStyle} aria-hidden="true"/>
    {analysisLayer && <ChartAnalysisBadge layer={analysisLayer} right={host.current.clientWidth-w+analysisInset+8}/>}
     {analysisLayer && <ChartAnalysisSummary layer={analysisLayer}/>}
   </>})();
