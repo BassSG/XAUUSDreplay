@@ -1,5 +1,3 @@
-import type {PineVisualStyle} from './pine-visual-style';
-
 export type PineLabelDrawing = {
   kind?: string;
   indicatorId?: string;
@@ -22,7 +20,7 @@ export function pineFontSize(size: unknown) {
 export const PINE_FONT = "'Segoe UI',sans-serif";
 let measure: CanvasRenderingContext2D | null | undefined;
 export function pineTextWidth(text: string[], size: number) {
-  measure ??= typeof document !== 'undefined' ? document.createElement('canvas').getContext('2d') : null;
+  measure ??= document.createElement('canvas').getContext('2d');
   if (measure) measure.font = size + 'px ' + PINE_FONT;
   return Math.ceil(Math.max(...text.map(line => measure?.measureText(line).width ?? line.length * size * .55)));
 }
@@ -40,22 +38,14 @@ export function fitPineLine(line: string, width: number, size: number) {
   return chars.slice(0, from).join('').trimEnd() + '…';
 }
 
-export function pineLabelMetricsFrom(
-  d: PineLabelDrawing,
-  bounds?: {width: number; height: number},
-  visualStyle: PineVisualStyle = 'classic',
-) {
+export function pineLabelMetricsFrom(d: PineLabelDrawing, bounds?: {width: number; height: number}) {
   const caption = String(d.text ?? '');
   const sourceLines = caption.split('\n');
   const size = bounds ? Math.min(12, pineFontSize(d.size)) : pineFontSize(d.size);
   const maxText = bounds ? Math.min(180, bounds.width - 16) : Infinity;
   const lines = bounds ? [fitPineLine(sourceLines.join(' · '), maxText, size)] : sourceLines;
   const step = size * 1.25;
-  const isCircle = visualStyle === 'neon' && /^(B|C)$/.test(caption.trim());
-  const dotPad = visualStyle === 'neon' && !isCircle ? 10 : 0;
-  const rawW = pineTextWidth(lines, size) + 8 + dotPad;
-  const h = lines.length * step + 4;
-  return {lines, size, step, width: isCircle ? Math.max(h, rawW) : rawW, height: h};
+  return {lines, size, step, width: pineTextWidth(lines, size) + 8, height: lines.length * step + 4};
 }
 
 export function svgColor(raw: unknown, fallback: string) {
@@ -106,12 +96,6 @@ export type PineLabelLayout = {
   isFibo: boolean;
   fontWeight: number;
   title: string;
-  visualStyle: PineVisualStyle;
-  isCircle: boolean;
-  dotColor: string;
-  borderColor: string;
-  anchorX: number;
-  anchorY: number;
 };
 
 export function computePineLabelLayout(
@@ -121,13 +105,9 @@ export function computePineLabelLayout(
   anchorY?: number,
   side?: 'left' | 'right',
   bounds?: {width: number; height: number},
-  visualStyle: PineVisualStyle = 'neon',
 ): PineLabelLayout | null {
-  const {lines, size, step, width, height} = pineLabelMetricsFrom(d, bounds, visualStyle);
+  const {lines, size, step, width, height} = pineLabelMetricsFrom(d, bounds);
   const tip = 4, margin = 3;
-  const rawCaption = String(d.text ?? '').trim();
-  const isCircle = visualStyle === 'neon' && /^(B|C)$/.test(rawCaption);
-  const hasDot = visualStyle === 'neon' && !isCircle;
   let style = String(d.style ?? 'style_label_down').replace(/^style_(label_)?/, '');
   if (bounds) {
     // A near-right projection can keep its tag by flipping it inward. Leave
@@ -170,76 +150,19 @@ export function computePineLabelLayout(
     pointerPts = [[x, y], [mid - tip, base], [mid + tip, base]];
   }
   const isFibo = isEbwFiboDrawing(d);
-  const rawBg = svgColor(d.color, 'transparent');
-  const bgColor = visualStyle === 'neon' && style !== 'none'
-    ? 'rgba(10, 15, 26, 0.92)'
-    : isFibo ? '#0b121c' : rawBg;
+  const bgColor = isFibo ? '#0b121c' : svgColor(d.color, 'transparent');
   const rawTextColor = svgColor(d.textcolor, '#e2e8f0');
   const opaqueText = rawTextColor.replace(/^rgba\((\d+),(\d+),(\d+),[^)]+\)$/i, 'rgb($1,$2,$3)');
   const normText = opaqueText.replace(/\s+/g, '').toLowerCase();
   const textColor = isFibo && (normText === '#9eabc0' || normText === 'rgb(158,171,192)') ? '#e2e8f0' : opaqueText;
-  const accentSource = rawBg && rawBg !== 'transparent' && rawBg !== 'rgba(19,28,39,0.78)' && !FIBO_PANEL_COLORS.has(rawBg.replace(/\s+/g, '').toLowerCase())
-    ? rawBg.replace(/^rgba\((\d+),(\d+),(\d+),[^)]+\)$/i, 'rgb($1,$2,$3)')
-    : textColor;
-  const dotColor = visualStyle === 'neon' ? accentSource : textColor;
-  const borderColor = visualStyle === 'neon' ? accentSource : textColor;
-  const dotOffset = hasDot ? 5 : 0;
-  const textX = d.textalign === 'left'
-    ? left + 4 + (hasDot ? 10 : 0)
-    : d.textalign === 'right'
-      ? left + width - 4
-      : left + width / 2 + dotOffset;
+  const textX = d.textalign === 'left' ? left + 4 : d.textalign === 'right' ? left + width - 4 : left + width / 2;
   const textAlign: 'start' | 'end' | 'middle' = d.textalign === 'left' ? 'start' : d.textalign === 'right' ? 'end' : 'middle';
   const title = d.tooltip || (bounds ? String(d.text ?? '') : '');
   return {
     left, top, width, height, style, pointerPts, leaderSeg,
     lines, size, step, textX, textAlign, bgColor, textColor, isFibo,
-    fontWeight: isFibo || visualStyle === 'neon' ? 600 : 400, title,
-    visualStyle, isCircle, dotColor, borderColor, anchorX: x, anchorY: anchor,
+    fontWeight: isFibo ? 600 : 400, title,
   };
-}
-
-export function resolvePineLabelCollisions(
-  layouts: PineLabelLayout[],
-  bounds?: {width: number; height: number},
-  gap = 2,
-): PineLabelLayout[] {
-  const minTop = 3;
-  const maxBottom = bounds ? bounds.height - 3 : Infinity;
-  // Keep B/C swing circles pinned to their exact price/bar anchors; nudge pill tags vertically when overlapping.
-  const pills = layouts
-    .map((l, index) => ({l, index}))
-    .filter(({l}) => l.visualStyle === 'neon' && !l.isCircle && (l.style === 'left' || l.style === 'right'));
-  pills.sort((a, b) => a.l.top - b.l.top);
-  const placed: {left: number; right: number; top: number; bottom: number}[] = [];
-  const next = layouts.slice();
-  for (const {l, index} of pills) {
-    let top = Math.max(minTop, l.top);
-    let bottom = top + l.height;
-    for (const p of placed) {
-      const overlapX = l.left < p.right + gap && l.left + l.width > p.left - gap;
-      const overlapY = top < p.bottom + gap && bottom > p.top - gap;
-      if (overlapX && overlapY) {
-        top = p.bottom + gap;
-        bottom = top + l.height;
-      }
-    }
-    if (bottom > maxBottom) {
-      top = Math.max(minTop, maxBottom - l.height);
-    }
-    placed.push({left: l.left, right: l.left + l.width, top, bottom: top + l.height});
-    if (Math.abs(top - l.top) > 0.5) {
-      const centreY = top + l.height / 2;
-      const edgeX = l.style === 'left' ? l.left + 1 : l.left + l.width - 1;
-      next[index] = {
-        ...l,
-        top,
-        pointerPts: null,
-        leaderSeg: [l.anchorX, l.anchorY, edgeX, centreY],
-      };
-    }
-  }
-  return next;
 }
 
 function drawRoundedRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
@@ -276,8 +199,6 @@ export function drawPineLabelsCanvas(
   ctx.clearRect(0, 0, width, height);
   ctx.textBaseline = 'middle';
   for (const l of layouts) {
-    const isNeon = l.visualStyle === 'neon';
-    const radius = isNeon ? l.height / 2 : 2;
     if (l.style !== 'none') {
       if (l.leaderSeg) {
         const [x1, y1, x2, y2] = l.leaderSeg;
@@ -285,13 +206,13 @@ export function drawPineLabelsCanvas(
         ctx.beginPath();
         ctx.moveTo(x1, y1);
         ctx.lineTo(x2, y2);
-        ctx.strokeStyle = isNeon ? l.borderColor : (l.isFibo ? l.textColor : (l.bgColor || '#94a3b8'));
-        ctx.globalAlpha = isNeon || l.isFibo ? 0.55 : 1;
+        ctx.strokeStyle = l.isFibo ? l.textColor : (l.bgColor || '#94a3b8');
+        ctx.globalAlpha = l.isFibo ? 0.65 : 1;
         ctx.lineWidth = 1;
         ctx.stroke();
         ctx.restore();
       }
-      if (l.pointerPts && !isNeon) {
+      if (l.pointerPts) {
         ctx.save();
         ctx.beginPath();
         ctx.moveTo(l.pointerPts[0][0], l.pointerPts[0][1]);
@@ -303,38 +224,18 @@ export function drawPineLabelsCanvas(
         ctx.restore();
       }
       ctx.save();
-      drawRoundedRect(ctx, l.left, l.top, l.width, l.height, radius);
+      drawRoundedRect(ctx, l.left, l.top, l.width, l.height, 2);
       ctx.fillStyle = l.bgColor;
       ctx.fill();
-      if (isNeon) {
-        ctx.shadowColor = l.borderColor;
-        ctx.shadowBlur = 5;
-        ctx.strokeStyle = l.borderColor;
-        ctx.globalAlpha = 0.72;
-        ctx.lineWidth = 0.9;
-        ctx.stroke();
-      } else if (l.isFibo) {
+      if (l.isFibo) {
         ctx.strokeStyle = l.textColor;
         ctx.globalAlpha = 0.65;
         ctx.lineWidth = 0.9;
         ctx.stroke();
       }
       ctx.restore();
-      if (isNeon && !l.isCircle) {
-        ctx.save();
-        const dotX = l.left + 8;
-        const dotY = l.top + l.height / 2;
-        ctx.shadowColor = l.dotColor;
-        ctx.shadowBlur = 6;
-        ctx.fillStyle = l.dotColor;
-        ctx.beginPath();
-        ctx.arc(dotX, dotY, 2.4, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-      }
     }
     ctx.save();
-    ctx.shadowBlur = 0;
     ctx.font = `${l.fontWeight} ${l.size}px ${PINE_FONT}`;
     ctx.fillStyle = l.textColor;
     ctx.textAlign = l.textAlign === 'start' ? 'left' : l.textAlign === 'end' ? 'right' : 'center';
