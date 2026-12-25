@@ -1,6 +1,6 @@
 //@version=6
 // EBW Focus · All-Indy-1.4.20 → All-Indy-1.4.35 Basic
-indicator("All Indy 1.4.35 · Basic · EBW Focus", "ALL INDY · EBW", overlay=false, calc_bars_count=3000, max_boxes_count=12, max_lines_count=2, max_labels_count=2, dynamic_requests=true)
+indicator("All Indy 1.4.35 · Basic · EBW Focus", "ALL INDY · EBW", overlay=false, calc_bars_count=3000, max_boxes_count=32, max_lines_count=2, max_labels_count=2, dynamic_requests=true)
 
 const string G_ZONES = "01 · กล่อง S/D และ STRUCT"
 const string G_SOURCES = "02 · ไทม์เฟรมต้นทาง"
@@ -62,6 +62,12 @@ int scanBars = input.int(320, "ประวัติที่คำนวณต�
 int sdBaseLimit = input.int(4, "S/D · จำนวนแท่งฐานสูงสุด", minval=1, maxval=8, group=G_RULES, tooltip="ใช้ไส้สูงสุดและต่ำสุดของกลุ่มแท่งที่พักในช่วงราคาเดียวกัน ข้ามฐานที่ยาวเกินค่าที่เลือก")
 int mergeOverlapPct = input.int(50, "ส่วนซ้อนขั้นต่ำเพื่อรวมกล่อง (%)", minval=1, maxval=100, group=G_ZONES, tooltip="เทียบช่วงราคาที่ทุก TF ซ้อนกันกับความกว้างของกล่องต้นทางที่แคบที่สุด")
 string structScope = input.string("ทั้งหมด", "STRUCT · โครงสร้างที่แสดง", options=["ทั้งหมด", "สวิงหลัก", "สวิงหลัก + FVG"], group=G_RULES, tooltip="ทั้งหมดให้คะแนนเพิ่มกับสวิงหลักที่ยังมีผล ตัวเลือกสวิงหลักใช้ทิศทางที่ยืนยันแล้วของ TF ที่สร้างกล่อง เลือก + FVG เพื่อให้มีช่องว่างราคาใกล้ฐานในคลื่นที่เบรกด้วย")
+string displayMode = input.string("โฟกัส", "โหมดแสดงผล", options=["โฟกัส", "ทั้งหมด"], group=G_ZONES, tooltip="โฟกัส: คัดด้วยคุณภาพจริง ไม่บีบจำนวนกล่อง เก็บ STRUCT BUY/SELL ไว้เสมอ · ทั้งหมด: แสดงครบทุกกล่อง")
+bool hideSweepRisk = input.bool(true, "ลดชั้น/ซ่อนโซนหน้า BSL-SSL (โหมดโฟกัส)", group=G_ZONES, tooltip="ซ่อน S/D ธรรมดาที่ทับ/อยู่หน้า BSL-SSL และลดชั้น SB/SS เป็นกล่องรองพร้อมป้ายเตือน")
+bool mergeCrossKind = input.bool(true, "ยุบกล่องซ้อนข้ามชนิด/ข้าม TF", group=G_ZONES, tooltip="ยุบโซนฝั่งเดียวกันที่ซ้อน >= ส่วนซ้อนขั้นต่ำ เป็น 1 กล่อง 1 ป้าย โดยคงป้าย SB/SS")
+bool showFreshStatus = input.bool(true, "แสดงสถานะ Fresh/Tested บนป้าย", group=G_STYLE)
+float maxFocusAtr = input.float(12.0, "ระยะไกลสุดในโหมดโฟกัส (× ATR)", minval=4.0, maxval=40.0, step=1.0, group=G_ZONES)
+bool isFocusMode = displayMode == "โฟกัส"
 
 bool showBoxText = boxText != "ไม่แสดง"
 bool shortBoxText = boxText == "ตัวย่อ"
@@ -174,7 +180,7 @@ f_caption(string tf) =>
     int seconds = timeframe.in_seconds(tf)
     seconds < 60 ? str.tostring(seconds) + "s" : seconds < 3600 ? str.tostring(seconds / 60) + "m" : seconds < 86400 ? str.tostring(seconds / 3600) + "H" : tf
 
-var array<box> boxes = array.new<box>(12)
+var array<box> boxes = array.new<box>(30)
 var box goldBuyBand = na
 var box goldSellBand = na
 // Candidates are collected only for the most recent map. Kind +/-1 is
@@ -198,6 +204,14 @@ type VisibleBand
     int maxTfSeconds = 0
     int available = na
     int confirmed = na
+    bool isStruct = false
+    bool hasSD = false
+    bool hasStruct = false
+    bool sweepRisk = false
+    bool protected = false
+    float trustScore = 0.0
+    bool tier1 = false
+    string liqWarn = ""
 
 var array<VisibleBand> candidates = array.new<VisibleBand>()
 
@@ -206,9 +220,11 @@ f_offer(float lo, float hi, int origin, int right, int kind, string tf, bool tes
     if not na(origin) and hi > lo and ready
         int ticks = math.max(1, math.round((hi - lo) / syminfo.mintick))
         int tfSec = timeframe.in_seconds(tf)
+        bool isStr = math.abs(kind) == 2
         candidates.push(VisibleBand.new(lo, hi, origin, right, kind, tf, tested, defended, priority, ticks,
           grade=grade, chartTF=tf == timeframe.period, minTfSeconds=tfSec, maxTfSeconds=tfSec,
-          available=available, confirmed=confirmed))
+          available=available, confirmed=confirmed,
+          isStruct=isStr, hasSD=not isStr, hasStruct=isStr, trustScore=priority))
     true
 
 f_shared(float aLo, float aHi, float bLo, float bHi) =>
@@ -228,18 +244,18 @@ f_visualTier(VisibleBand band, simple int chartSeconds) =>
 f_tooSmall(VisibleBand band, simple int chartSeconds) =>
     chartSeconds >= 3600 and band.maxTfSeconds < chartSeconds / 4.0
 
-f_draw(int slot, float lo, float hi, int origin, int right, string caption, color tint, bool tested = false, int visual = 1) =>
+f_draw(int slot, float lo, float hi, int origin, int right, string caption, color tint, bool tested = false, int visual = 1, bool focusTier1 = false) =>
     box item = boxes.get(slot)
     if not na(lo) and not na(hi) and not na(origin)
         // visual: 2 = chart timeframe, 1 = nearby detail, 0 = higher/other context.
-        // Context boxes keep their border but drop the fill so overlapping TF
-        // colours cannot blend into a false "confirmation" tint.
-        int borderFade = visual == 2 ? 10 : visual == 1 ? 34 : 62
-        int fillFade = visual == 2 ? 95 : visual == 1 ? 98 : 100
-        float borderTransparency = math.min(85, borderFade + (tested ? 15 : 0))
+        // In Focus mode, Tier 1 emphasis gets solid 2px border & subtle fill regardless of TF.
+        int borderFade = isFocusMode ? (focusTier1 ? 10 : 58) : (visual == 2 ? 10 : visual == 1 ? 34 : 62)
+        int fillFade = isFocusMode ? (focusTier1 ? 94 : 100) : (visual == 2 ? 95 : visual == 1 ? 98 : 100)
+        float borderTransparency = math.min(85, borderFade + (tested and not focusTier1 ? 15 : 0))
         color border = color.new(tint, borderTransparency)
-        color interior = color.new(tint, math.min(100, fillFade + (tested ? 2 : 0)))
+        color interior = color.new(tint, math.min(100, fillFade + (tested and not focusTier1 ? 2 : 0)))
         string pattern = tested ? line.style_dashed : line.style_solid
+        int bw = isFocusMode ? (focusTier1 ? 2 : 1) : (visual == 2 ? 2 : 1)
         if na(item)
             item := box.new(origin, hi, right, lo, xloc=xloc.bar_time, text_size=size.tiny, text_halign=text.align_right,
               text_valign=slot % 3 == 1 ? text.align_middle : slot % 3 == 2 ? text.align_bottom : text.align_top, force_overlay=true)
@@ -248,11 +264,11 @@ f_draw(int slot, float lo, float hi, int origin, int right, string caption, colo
         box.set_rightbottom(item, right, lo)
         box.set_bgcolor(item, interior)
         box.set_border_color(item, border)
-        box.set_border_width(item, visual == 2 ? 2 : 1)
+        box.set_border_width(item, bw)
         box.set_border_style(item, pattern)
         if showBoxText
             box.set_text(item, caption)
-            box.set_text_color(item, color.new(tint, visual == 2 ? 0 : visual == 1 ? 10 : 25))
+            box.set_text_color(item, color.new(tint, focusTier1 ? 0 : isFocusMode ? 28 : (visual == 2 ? 0 : visual == 1 ? 10 : 25)))
     else if not na(item)
         box.delete(item)
         boxes.set(slot, na)
@@ -666,11 +682,12 @@ f_book_eligible(nz_Zone zone, int parentTrend) =>
 // Audit-oriented evidence score, NOT a win probability. Maximum = 100 points.
 // HTF 20; confirmed PB 10; active source swing 8; origin near PB pivot 12; FVG 10; sweep 10;
 // departure 12; compact source candle 8; Fresh 10.
-f_book_focusScore(nz_Zone zone, int parentTrend) =>
+f_book_focusScore(nz_Zone zone, int parentTrend, bool hasParentCtx = true) =>
     bool pbOK = not na(zone.pbRatio) and zone.pbRatio >= book_pbMin and zone.pbRatio <= book_pbMax
     float widthAtr = (zone.hi - zone.lo) / math.max(nz(zone.sourceAtr, syminfo.mintick), syminfo.mintick)
     float score = 0.0
-    score += book_context and parentTrend == zone.side ? 20.0 : 0.0
+    if hasParentCtx
+        score += book_context and parentTrend == zone.side ? 20.0 : 0.0
     score += pbOK ? 10.0 : 0.0
     score += not na(zone.mainSwingEpoch) ? 8.0 : 0.0
     score += zone.originNear ? 12.0 : 0.0
@@ -679,7 +696,7 @@ f_book_focusScore(nz_Zone zone, int parentTrend) =>
     score += nz(zone.departureATR, 0.0) >= 1.25 ? 12.0 : nz(zone.departureATR, 0.0) >= 0.85 ? 8.0 : nz(zone.departureATR, 0.0) >= 0.65 ? 4.0 : 0.0
     score += widthAtr <= 0.85 ? 8.0 : widthAtr <= 1.30 ? 4.0 : 0.0
     score += zone.tests == 0 ? 10.0 : zone.defended ? 4.0 : 0.0
-    score
+    hasParentCtx ? score : score * 100.0 / 80.0
 
 // S/D evidence score, NOT a win probability. Maximum = 100 points.
 // Departure out of the base 40; departure body 15; compact base vs ATR 15;
@@ -738,23 +755,47 @@ f_offerSD(array<Zone> records, string tf, int rightT, float reference, float atr
                 f_offer(zone.lo, zone.hi, zone.origin, rightT, zone.side, tf, zone.tests > 0, false, rank, grade, available, zone.known)
     true
 
-f_offerStruct(array<nz_Zone> records, int epoch, int rightT, float reference, bool sourceClock = false) =>
+f_offerStruct(array<nz_Zone> records, int epoch, int rightT, float reference, bool sourceClock = false, bool hasParentCtx = true) =>
     if not na(records)
         for zone in records
-            int trend = f_nz_parentTrend(zone, epoch)
+            int trend = hasParentCtx ? f_nz_parentTrend(zone, epoch) : 0
             if f_book_eligible(zone, trend)
-                float evidence = f_book_focusScore(zone, trend)
+                float evidence = f_book_focusScore(zone, trend, hasParentCtx)
                 string grade = f_grade(evidence)
                 if grade != ""
                     float gap = math.max(0, math.max(zone.lo - reference, reference - zone.hi))
-                    float rank = evidence - math.min(25, gap / math.max(nz(zone.sourceAtr, 0), syminfo.mintick))
+                    float rank = evidence - math.min(15.0, gap / math.max(nz(zone.sourceAtr, 0), syminfo.mintick) * 1.2)
                     int available = sourceClock ? zone.available : zone.chartAvailable
                     f_offer(zone.lo, zone.hi, zone.origin, rightT, 2 * zone.side, zone.tf, zone.tests > 0, zone.defended, rank, grade, available, zone.knownTime)
     true
 
 float chartATR = ta.atr(14)
+float stableChartATR = barstate.isconfirmed ? chartATR : nz(chartATR[1], chartATR)
 float reference = barstate.isconfirmed ? close : nz(close[1], close)
 int zoneRight = time + stepMs * zoneExtend
+
+// Compute confirmed BSL / SSL before box filtering and scoring (0 repaint).
+float swingHigh = showLiquidity ? ta.pivothigh(high, z_swingLen, z_swingLen) : na
+float swingLow = showLiquidity ? ta.pivotlow(low, z_swingLen, z_swingLen) : na
+var float buySide = na
+var float sellSide = na
+var int buyOrigin = na
+var int sellOrigin = na
+var line buyLiquidity = na
+var line sellLiquidity = na
+var label buyLabel = na
+var label sellLabel = na
+if showLiquidity and barstate.isconfirmed
+    if high > buySide
+        buySide := na
+    if low < sellSide
+        sellSide := na
+    if not na(swingHigh)
+        buySide := swingHigh
+        buyOrigin := time[z_swingLen]
+    if not na(swingLow)
+        sellSide := swingLow
+        sellOrigin := time[z_swingLen]
 varip nz_Packet parentContext = na
 if parentOK and (useSD or useStruct)
     [packet, sd] = request.security(syminfo.tickerid, parent, f_parentData(), lookahead=barmerge.lookahead_on, calc_bars_count=scanBars)
@@ -764,7 +805,7 @@ if parentOK and (useSD or useStruct)
             parentContext := packet
             parentEpoch := packet.mainEpoch
     if drawNow
-        f_offerSD(sd, parent, zoneRight, reference, chartATR)
+        f_offerSD(sd, parent, zoneRight, reference, stableChartATR)
         f_offerStruct(parentZones, parentEpoch, zoneRight, reference)
 
 var array<string> scanTFs = array.from("1", "3", "5", "15", "30", "60", "120", "240", "1D", "1W")
@@ -786,8 +827,8 @@ if scanAll and zonesOK and drawNow and (useSD or useStruct)
             else
                 current := lastMaps.get(slot)
             if not na(current)
-                f_offerSD(current.sd, tf, zoneRight, reference, chartATR, true)
-                f_offerStruct(current.structure, na, zoneRight, reference, true)
+                f_offerSD(current.sd, tf, zoneRight, reference, stableChartATR, true)
+                f_offerStruct(current.structure, na, zoneRight, reference, true, false)
 
 varip array<Zone> chartSD = array.new<Zone>()
 if chartZonesOK and barstate.isconfirmed
@@ -796,7 +837,7 @@ if chartZonesOK and barstate.isconfirmed
     if useStruct
         chartSeen := f_nz_ingest(chartZones, chartSeen, timeframe.period, seconds, f_nz_event(0), parentContext)
 if chartZonesOK and drawNow
-    f_offerSD(chartSD, timeframe.period, zoneRight, reference, chartATR)
+    f_offerSD(chartSD, timeframe.period, zoneRight, reference, stableChartATR)
     f_offerStruct(chartZones, parentEpoch, zoneRight, reference)
 
 // Apply display quotas after merging. Same-source records keep their own geometry.
@@ -842,12 +883,76 @@ if drawNow
         match.names := match.names == "" ? name : match.names + "+" + name
         match.members += token
 
+    // Second pass: collapse overlapping same-side zones across kind & TF (SS+S / SB+D / HTF>LTF).
+    if mergeCrossKind and isFocusMode
+        array<VisibleBand> unified = array.new<VisibleBand>()
+        array<int> uPeriods = array.new_int()
+        for g in groups
+            uPeriods.push(g.maxTfSeconds)
+        for idx in array.sort_indices(uPeriods, order.descending)
+            VisibleBand g = groups.get(idx)
+            int gSide = g.kind > 0 ? 1 : -1
+            VisibleBand target = na
+            float bestShare = 0.0
+            for u in unified
+                int uSide = u.kind > 0 ? 1 : -1
+                if uSide == gSide
+                    int common = f_shared(u.lo, u.hi, g.lo, g.hi)
+                    int narrower = math.max(1, math.round(math.min(u.hi - u.lo, g.hi - g.lo) / syminfo.mintick))
+                    float share = float(common) / narrower
+                    if common * 100 >= narrower * mergeOverlapPct and share > bestShare
+                        bestShare := share
+                        target := u
+            if na(target)
+                unified.push(g.copy())
+            else
+                bool gIsNarrower = (g.hi - g.lo) <= (target.hi - target.lo)
+                bool uWasStruct = target.isStruct
+                if gIsNarrower
+                    target.lo := g.lo
+                    target.hi := g.hi
+                    target.origin := math.max(target.origin, g.origin)
+                    target.available := math.max(nz(target.available, target.origin), nz(g.available, g.origin))
+                    target.confirmed := math.max(nz(target.confirmed, target.origin), nz(g.confirmed, g.origin))
+                    target.tested := g.tested
+                    target.defended := g.defended
+                else
+                    target.available := math.max(nz(target.available, target.origin), nz(g.available, g.origin))
+                    target.confirmed := math.max(nz(target.confirmed, target.origin), nz(g.confirmed, g.origin))
+                    target.tested := target.tested and g.tested
+                    target.defended := target.defended or g.defended
+                target.isStruct := target.isStruct or g.isStruct
+                target.hasStruct := target.hasStruct or g.hasStruct
+                target.hasSD := target.hasSD or g.hasSD
+                if target.isStruct and not uWasStruct
+                    target.kind := g.kind
+                target.priority := math.max(target.priority, g.priority) + 12.0 + (target.hasStruct and target.hasSD ? 15.0 : 0.0)
+                target.chartTF := target.chartTF or g.chartTF
+                target.minTfSeconds := math.min(target.minTfSeconds, g.minTfSeconds)
+                target.maxTfSeconds := math.max(target.maxTfSeconds, g.maxTfSeconds)
+                target.grade := g.grade == "A" ? "A" : target.grade == "" ? g.grade : target.grade
+                array<string> gTokens = str.split(str.replace_all(g.names, ">", "+"), "+")
+                for tok in gTokens
+                    if tok != "" and not str.contains("|" + str.replace_all(str.replace_all(target.names, ">", "|"), "+", "|") + "|", "|" + tok + "|")
+                        target.names := target.names == "" ? tok : target.names + ">" + tok
+                target.members += g.members
+        groups := unified
+
+    // Score by Trust Score (quality + BSL/SSL protection - weak distance decay), no chart-TF +20,000 bias.
+    float liqBuf = nz(stableChartATR, 0.0) * 0.5
     array<float> ranks = array.new<float>()
     for item in groups
-        // Current chart timeframe first, then nearby detail on low charts, then
-        // higher-timeframe context. Higher TF never pushes the chart TF out of quota.
-        float tier = f_visualTier(item, seconds)
-        ranks.push(tier * 10000 + item.priority)
+        bool isBuy = item.kind > 0
+        float gap = math.max(0.0, math.max(item.lo - reference, reference - item.hi))
+        float gapAtr = gap / math.max(nz(stableChartATR, syminfo.mintick), syminfo.mintick)
+        item.protected := isBuy ? (not na(sellSide) and item.hi < sellSide - liqBuf) : (not na(buySide) and item.lo > buySide + liqBuf)
+        item.sweepRisk := isBuy ? (not na(sellSide) and item.hi >= sellSide - liqBuf) : (not na(buySide) and item.lo <= buySide + liqBuf)
+        item.liqWarn := item.sweepRisk ? (isBuy ? "SSL!" : "BSL!") : ""
+        float liqBonus = item.protected ? 18.0 : item.sweepRisk ? -15.0 : 0.0
+        item.trustScore := item.priority + liqBonus - math.min(15.0, gapAtr * 1.2)
+        item.tier1 := not item.tested and not item.sweepRisk and (item.grade == "A" or item.isStruct or (item.hasStruct and item.hasSD))
+        ranks.push(item.trustScore)
+
     int sdShown = 0
     int structureShown = 0
     int drawn = 0
@@ -862,18 +967,23 @@ if drawNow
     array<VisibleBand> shown = array.new<VisibleBand>()
     for idx in array.sort_indices(ranks, order.descending)
         VisibleBand g = groups.get(idx)
-        bool structure = math.abs(g.kind) == 2
+        bool structure = g.isStruct or math.abs(g.kind) == 2
         bool context = f_visualTier(g, seconds) == 0
-        int cap = structure ? structBoxLimit : sdBoxLimit
-        // Keep one slot for the higher-TF context when it exists, so the chart
-        // still shows where the bigger zone sits without letting it take over.
-        if not context and cap > 1 and (structure ? contextStruct : contextSD)
-            cap -= 1
-        if not f_tooSmall(g, seconds) and (structure ? structureShown < cap : sdShown < cap)
-            // A STRUCT zone shares a real price band with S/D on its own side.
-            // Touching borders (zero shared ticks) or the opposite side do not count.
-            bool sameSideSD = false
-            if structure
+        float gap = math.max(0.0, math.max(g.lo - reference, reference - g.hi))
+        float gapAtr = gap / math.max(nz(stableChartATR, syminfo.mintick), syminfo.mintick)
+        bool tooFarFocus = isFocusMode and stableChartATR > 0 and gapAtr > maxFocusAtr
+        bool dropSweepSD = isFocusMode and hideSweepRisk and g.sweepRisk and not structure
+        bool canShow = not f_tooSmall(g, seconds) and drawn < boxes.size()
+        if isFocusMode
+            canShow := canShow and not tooFarFocus and not dropSweepSD
+        else
+            int cap = structure ? structBoxLimit : sdBoxLimit
+            if not context and cap > 1 and (structure ? contextStruct : contextSD)
+                cap -= 1
+            canShow := canShow and (structure ? structureShown < cap : sdShown < cap)
+        if canShow
+            bool sameSideSD = g.hasStruct and g.hasSD
+            if structure and not sameSideSD
                 for sd in groups
                     if sd.kind * 2 == g.kind and not f_tooSmall(sd, seconds)
                         int common = f_shared(g.lo, g.hi, sd.lo, sd.hi)
@@ -889,20 +999,22 @@ if drawNow
                     -2 => shortBoxText ? "SS" : "STRUCT SELL"
                     1 => shortBoxText ? "D" : "Demand"
                     => shortBoxText ? "S" : "Supply"
-                caption := g.names + " · " + kindName
+                string star = isFocusMode and g.tier1 ? "★ " : ""
+                caption := star + g.names + " · " + kindName
                 if structure and sameSideSD
-                    caption += g.kind == 2 ? " +D" : " +S"
-                caption += " · " + g.grade
-                if showStatus
+                    caption += isFocusMode ? (g.kind > 0 ? "+D" : "+S") : (g.kind > 0 ? " +D" : " +S")
+                if not isFocusMode and g.grade != ""
+                    caption += " · " + g.grade
+                if (isFocusMode ? showFreshStatus : showStatus)
                     caption += g.defended ? " · Defended" : g.tested ? " · Tested" : " · Fresh"
+                if isFocusMode and g.liqWarn != ""
+                    caption += " · " + g.liqWarn
                 if not shortBoxText
-                    // Full text keeps the base candle, its source confirmation
-                    // and the first display cutoff visibly separate.
                     caption += " · ฐาน " + str.format_time(g.origin, "HH:mm", "Asia/Bangkok") +
                       " · ยืนยัน " + str.format_time(nz(g.confirmed, g.origin) + 1, "HH:mm", "Asia/Bangkok") +
                       " → เริ่มแสดง " + str.format_time(nz(g.available, g.origin), "HH:mm", "Asia/Bangkok")
             color tint = g.kind == 2 ? structBuyColor : g.kind == -2 ? structSellColor : g.kind == 1 ? demandColor : supplyColor
-            f_draw(drawn, g.lo, g.hi, nz(g.available, g.origin), g.right, caption, tint, g.tested, visual)
+            f_draw(drawn, g.lo, g.hi, nz(g.available, g.origin), g.right, caption, tint, g.tested, visual, g.tier1)
             drawn += 1
             shown.push(g)
             if structure
@@ -929,25 +1041,40 @@ if drawNow
         float buyPairRank = -1e9
         float sellPairRank = -1e9
         for g in shown
-            if math.abs(g.kind) == 2 and (g.grade == "A" or str.contains(g.names, "+"))
-                for sd in groups
-                    if sd.kind * 2 == g.kind and not f_tooSmall(sd, seconds)
-                        int common = f_shared(g.lo, g.hi, sd.lo, sd.hi)
-                        int narrower = math.round(math.min(g.hi - g.lo, sd.hi - sd.lo) / syminfo.mintick)
-                        if common > 0 and common * 2 >= narrower
-                            float pairRank = g.priority + sd.priority
-                            if g.kind == 2
-                                if not hasBuy or pairRank > buyPairRank
-                                    buyStruct := g
-                                    buyZone := sd
-                                    buyPairRank := pairRank
-                                    hasBuy := true
-                            else
-                                if not hasSell or pairRank > sellPairRank
-                                    sellStruct := g
-                                    sellZone := sd
-                                    sellPairRank := pairRank
-                                    hasSell := true
+            if math.abs(g.kind) == 2 and (g.grade == "A" or str.contains(g.names, "+") or str.contains(g.names, ">"))
+                if g.hasStruct and g.hasSD
+                    float pairRank = g.trustScore
+                    if g.kind == 2
+                        if not hasBuy or pairRank > buyPairRank
+                            buyStruct := g
+                            buyZone := g
+                            buyPairRank := pairRank
+                            hasBuy := true
+                    else
+                        if not hasSell or pairRank > sellPairRank
+                            sellStruct := g
+                            sellZone := g
+                            sellPairRank := pairRank
+                            hasSell := true
+                else
+                    for sd in groups
+                        if sd.kind * 2 == g.kind and not f_tooSmall(sd, seconds)
+                            int common = f_shared(g.lo, g.hi, sd.lo, sd.hi)
+                            int narrower = math.round(math.min(g.hi - g.lo, sd.hi - sd.lo) / syminfo.mintick)
+                            if common > 0 and common * 2 >= narrower
+                                float pairRank = g.priority + sd.priority
+                                if g.kind == 2
+                                    if not hasBuy or pairRank > buyPairRank
+                                        buyStruct := g
+                                        buyZone := sd
+                                        buyPairRank := pairRank
+                                        hasBuy := true
+                                else
+                                    if not hasSell or pairRank > sellPairRank
+                                        sellStruct := g
+                                        sellZone := sd
+                                        sellPairRank := pairRank
+                                        hasSell := true
         if hasBuy
             int bandOrigin = math.max(nz(buyStruct.available, buyStruct.origin), nz(buyZone.available, buyZone.origin))
             float bandLo = math.max(buyStruct.lo, buyZone.lo)
@@ -969,27 +1096,6 @@ if drawNow
                   text_size=size.tiny, text_color=showBoxText ? #FFD166 : color.new(#FFD166, 100),
                   text_halign=text.align_right, force_overlay=true)
 
-float swingHigh = showLiquidity ? ta.pivothigh(high, z_swingLen, z_swingLen) : na
-float swingLow = showLiquidity ? ta.pivotlow(low, z_swingLen, z_swingLen) : na
-var float buySide = na
-var float sellSide = na
-var int buyOrigin = na
-var int sellOrigin = na
-var line buyLiquidity = na
-var line sellLiquidity = na
-var label buyLabel = na
-var label sellLabel = na
-if showLiquidity and barstate.isconfirmed
-    if high > buySide
-        buySide := na
-    if low < sellSide
-        sellSide := na
-    if not na(swingHigh)
-        buySide := swingHigh
-        buyOrigin := time[z_swingLen]
-    if not na(swingLow)
-        sellSide := swingLow
-        sellOrigin := time[z_swingLen]
 if showLiquidity and drawNow
     line.delete(buyLiquidity)
     line.delete(sellLiquidity)

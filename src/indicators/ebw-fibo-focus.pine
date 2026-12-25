@@ -51,6 +51,12 @@ bool showReached = input.bool(false, "แสดงระดับที่เค
 bool showArchived = input.bool(false, "แสดงชุดครบเป้าหรือถูก Break สวนรับช่วง · TF กราฟ", group=G_LEVELS)
 bool showVacuum = input.bool(true, "แสดงโซน 261.8–423.6% · TF กราฟ", group=G_LEVELS)
 bool showClusters = input.bool(true, "เน้นเป้าถัดไปที่ซ้อนข้าม TF", group=G_LEVELS, tooltip="เส้นคงราคาของแต่ละ TF แยกกัน")
+string displayMode = input.string("โฟกัส", "โหมดแสดงผล", options=["โฟกัส", "ทั้งหมด"], group=G_LEVELS, tooltip="โฟกัส: แสดงเฉพาะเป้าถัดไป TF กราฟ/TF แม่ และ Multi-TF Cluster · ทั้งหมด: แสดงครบทุกระดับ")
+float clusterAtrMult = input.float(1.0, "ระยะจับคู่ Multi-TF Cluster (× ATR)", minval=0.5, maxval=1.5, step=0.1, group=G_LEVELS)
+bool showMidOffQueue = input.bool(false, "แสดงระดับกลาง (200% / 350%) นอกคิวถัดไป", group=G_LEVELS)
+float maxFocusAtr = input.float(15.0, "ระยะไกลสุดในโหมดโฟกัส (× ATR)", minval=8.0, maxval=30.0, step=1.0, group=G_LEVELS)
+bool showVacuumFocus = input.bool(false, "แสดงกล่อง Vacuum ในโหมดโฟกัส", group=G_LEVELS)
+bool isFocusMode = displayMode == "โฟกัส"
 int frameLimit = input.int(3, "จำนวนกรอบรอ Break สูงสุด", minval=0, maxval=8, group=G4, tooltip="เลือกจากกรอบที่ยังรอ Break เริ่มจาก TF กราฟและ TF อ้างอิง")
 string frameMode = input.string("กรอบเดียว", "รูปแบบกรอบรอ Break", options=["ปิด", "กรอบเดียว", "ทั้งหมด"], group=G4, tooltip="กรอบเดียว = แสดงเฉพาะกรอบที่อยู่ใกล้ราคาที่สุด ลดกล่องซ้อน · ทั้งหมด = ตามจำนวนสูงสุด · ปิด = ซ่อนกรอบรอ Break")
 bool showSwingLink = input.bool(true, "เส้นเชื่อมสวิง B → C", group=G4)
@@ -820,19 +826,51 @@ f_nextPrice(DisplaySet source) =>
     int index = f_firstVisible(source.nextTarget)
     index < 0 ? na : source.zero + source.span * targetRatios.get(index)
 
+f_isKeyRatio(float ratio) =>
+    math.abs(ratio - 1.618) < 0.001 or math.abs(ratio - 2.618) < 0.001 or math.abs(ratio - 4.236) < 0.001
+
+f_isMidRatio(float ratio) =>
+    math.abs(ratio - 2.0) < 0.001 or math.abs(ratio - 3.5) < 0.001
+
+f_pendingList(DisplaySet source, int maxCount) =>
+    array<float> prices = array.new<float>()
+    array<float> ratios = array.new<float>()
+    if not na(source) and source.direction != 0
+        int count = 0
+        for j = source.nextTarget to targetRatios.size() - 1
+            if targetEnabled.get(j)
+                float ratio = targetRatios.get(j)
+                prices.push(source.zero + source.span * ratio)
+                ratios.push(ratio)
+                count += 1
+                if count >= maxCount
+                    break
+    [prices, ratios]
+
+f_clusterBand(float atr) =>
+    math.max(syminfo.mintick * 50.0, nz(atr, 0.0) * clusterAtrMult)
+
 f_overlap(DisplaySet a, DisplaySet b, float atr) =>
     bool match = false
     if a.direction != 0 and a.direction == b.direction
-        float band = math.max(syminfo.mintick, math.min(nz(atr) * 0.15, math.min(math.abs(a.span), math.abs(b.span)) * 0.02))
-        match := math.abs(f_nextPrice(a) - f_nextPrice(b)) <= band
+        float band = f_clusterBand(atr)
+        [aPrices, _aR] = f_pendingList(a, 3)
+        [bPrices, _bR] = f_pendingList(b, 3)
+        for pA in aPrices
+            for pB in bPrices
+                if math.abs(pA - pB) <= band
+                    match := true
+                    break
+            if match
+                break
     match
 
-f_drawSource(DisplaySet source, string name, color tint, string pattern, int rightT, bool detailed, bool align, bool overlap) =>
+f_drawSource(DisplaySet source, string name, color tint, string pattern, int rightT, bool detailed, bool align, bool overlap, bool focusChart, bool focusParent, int parentDir, float refPrice, float stableAtr, string activeClusterKeys) =>
     bool isUp = source.direction == 1
     int bTime = align and detailed ? f_alignAnchor(source.bTime, source.bEnd, source.zero + source.span, isUp) : source.bTime
     int cTime = align ? f_alignAnchor(source.cTime, source.cEnd, source.zero, not isUp) : source.cTime
     string prefix = name + (isUp ? " ↑ " : " ↓ ")
-    if detailed
+    if detailed and (not isFocusMode or focusChart)
         if source.role == 0 and showReference
             f_level(name + " · 0%", source.zero, cTime, rightT, color.new(tint, 52), 1, pattern, not showAnchorMarks)
             f_level(name + " · 100%", source.zero + source.span, bTime, rightT, color.new(tint, 52), 1, pattern, not showAnchorMarks)
@@ -848,13 +886,29 @@ f_drawSource(DisplaySet source, string name, color tint, string pattern, int rig
             drawnLabels.push(label.new(cTime, source.zero, "C", xloc=xloc.bar_time, style=isUp ? label.style_label_up : label.style_label_down, color=PANEL, textcolor=cTint, size=captionSize, tooltip=prefix + "C · 0% · " + roleName))
     int limit = detailed and showAllPending ? levelsLimit : 1
     int shown = 0
+    bool alignedHtf = parentDir == 0 or source.direction == parentDir
     for j = source.nextTarget to targetRatios.size() - 1
         if targetEnabled.get(j)
             float ratio = targetRatios.get(j)
+            float price = source.zero + source.span * ratio
             bool isNext = shown == 0
-            color levelTint = isNext and overlap ? #FFD88A : isNext ? tint : color.new(tint, 47)
-            color levelTextTint = isNext and overlap ? #FFD88A : tint
-            f_level(prefix + str.tostring(ratio * 100, "#.###") + "%", source.zero + source.span * ratio, cTime, rightT, levelTint, isNext ? (overlap ? 3 : 2) : 1, pattern, true, source.direction, levelTextTint)
+            string exactKey = "|" + name + ":" + str.tostring(ratio * 100, "#.###") + "|"
+            bool inCluster = str.contains(activeClusterKeys, exactKey)
+            if isFocusMode
+                float distAtr = math.abs(price - refPrice) / math.max(nz(stableAtr, syminfo.mintick), syminfo.mintick)
+                bool withinDay = stableAtr <= 0 or distAtr <= maxFocusAtr
+                bool showFocus = withinDay and not inCluster and ((focusChart and isNext) or (focusParent and isNext) or (showMidOffQueue and f_isMidRatio(ratio)))
+                if showFocus
+                    bool isKey = f_isKeyRatio(ratio)
+                    bool emphasize = focusChart and isNext and isKey and alignedHtf
+                    color levelTint = emphasize ? tint : color.new(tint, isNext ? (focusParent and isKey ? 18 : 42) : 55)
+                    int lw = emphasize ? 2 : 1
+                    string lp = focusParent and not isKey ? line.style_dashed : pattern
+                    f_level(prefix + str.tostring(ratio * 100, "#.###") + "%", price, cTime, rightT, levelTint, lw, lp, true, source.direction, emphasize ? tint : levelTint)
+            else
+                color levelTint = isNext and overlap ? #FFD88A : isNext ? tint : color.new(tint, 47)
+                color levelTextTint = isNext and overlap ? #FFD88A : tint
+                f_level(prefix + str.tostring(ratio * 100, "#.###") + "%", price, cTime, rightT, levelTint, isNext ? (overlap ? 3 : 2) : 1, pattern, true, source.direction, levelTextTint)
             shown += 1
             if shown >= limit
                 break
@@ -953,7 +1007,56 @@ if drawNow
             if not na(extra)
                 sources.push(extra)
                 tfs.push(scanTFs.get(i))
-    float stableAtr = barstate.isconfirmed ? chartAtr : chartAtr[1]
+    float stableAtr = barstate.isconfirmed ? chartAtr : nz(chartAtr[1], chartAtr)
+    float refPrice = barstate.isconfirmed ? close : nz(close[1], close)
+    int parentDir = useParent and not na(parent) ? parent.direction : 0
+    float cBand = f_clusterBand(stableAtr)
+    string activeClusterKeys = ""
+    if showClusters and isFocusMode
+        array<float> cPrice = array.new<float>()
+        array<string> cLabel = array.new<string>()
+        array<string> cTfs = array.new<string>()
+        array<string> cKeys = array.new<string>()
+        array<int> cDir = array.new<int>()
+        array<int> cCount = array.new<int>()
+        array<int> cTime = array.new<int>()
+        for [i, source] in sources
+            if not na(source) and source.direction != 0
+                string nm = f_tfCaption(tfs.get(i))
+                [ps, rs] = f_pendingList(source, 3)
+                for [k, p] in ps
+                    float r = rs.get(k)
+                    string part = nm + " " + str.tostring(r * 100, "#.###") + "%"
+                    string exactKey = "|" + nm + ":" + str.tostring(r * 100, "#.###") + "|"
+                    bool merged = false
+                    for [m, mp] in cPrice
+                        // Only merge targets from DISTINCT timeframes (never average two levels from the same TF).
+                        bool sameTf = str.contains("|" + cTfs.get(m) + "|", "|" + nm + "|")
+                        if cDir.get(m) == source.direction and not sameTf and math.abs(p - mp) <= cBand
+                            cPrice.set(m, (mp * cCount.get(m) + p) / (cCount.get(m) + 1))
+                            cCount.set(m, cCount.get(m) + 1)
+                            cLabel.set(m, cLabel.get(m) + " + " + part)
+                            cTfs.set(m, cTfs.get(m) + "|" + nm)
+                            cKeys.set(m, cKeys.get(m) + exactKey)
+                            cTime.set(m, math.min(cTime.get(m), source.cTime))
+                            merged := true
+                            break
+                    if not merged
+                        cPrice.push(p)
+                        cLabel.push(part)
+                        cTfs.push(nm)
+                        cKeys.push(exactKey)
+                        cDir.push(source.direction)
+                        cCount.push(1)
+                        cTime.push(source.cTime)
+        // Draw merged Multi-TF clusters (only groups with 2+ distinct TFs within maxFocusAtr).
+        for [m, cnt] in cCount
+            float mp = cPrice.get(m)
+            float distAtr = math.abs(mp - refPrice) / math.max(nz(stableAtr, syminfo.mintick), syminfo.mintick)
+            if cnt >= 2 and (stableAtr <= 0 or distAtr <= maxFocusAtr)
+                f_level("★ " + cLabel.get(m), mp, cTime.get(m), rightT, #FFD88A, 3, line.style_solid, true, cDir.get(m), #FFD88A)
+                activeClusterKeys += cKeys.get(m)
+
     int frameBudget = frameLimit
     if frameMode == "ปิด"
         frameBudget := 0
@@ -974,17 +1077,19 @@ if drawNow
             string tf = tfs.get(i)
             int sec = timeframe.in_seconds(tf)
             string name = f_tfCaption(tf)
-            color tint = i == 0 ? chartColor : i == 1 ? firstColor : i == 2 ? secondColor : INK
-            string pattern = i == 0 ? line.style_solid : sec > chartSeconds ? line.style_dashed : line.style_dotted
+            bool isChart = i == 0
+            bool isParentTf = useParent and tf == parentTF
+            color tint = isChart ? chartColor : isParentTf ? firstColor : i == 2 ? secondColor : INK
+            string pattern = isChart ? line.style_solid : sec > chartSeconds ? line.style_dashed : line.style_dotted
             int laneT = rightT + (i % 4) * barDuration * 2
             if showTargets and source.direction != 0
                 bool overlap = false
-                if showClusters
+                if showClusters and not isFocusMode
                     for [j, other] in sources
                         if i != j and not na(other) and f_overlap(source, other, stableAtr)
                             overlap := true
                             break
-                f_drawSource(source, name, tint, pattern, laneT, i < 3 or expandExtra, sec > chartSeconds, overlap)
+                f_drawSource(source, name, tint, pattern, laneT, i < 3 or expandExtra, sec > chartSeconds, overlap, isChart, isParentTf, parentDir, refPrice, stableAtr, activeClusterKeys)
             if showPendingFrame and source.frameSide != 0 and framesDrawn < frameBudget and (frameMode != "กรอบเดียว" or i == nearestFrameIndex)
                 f_drawFrame(source, name, laneT, tint, frameMode == "กรอบเดียว")
                 framesDrawn += 1
@@ -1007,7 +1112,7 @@ if drawNow
                 row += 1
 
     if showChartFibo and showTargets and f_bookActive(state.activeSet)
-        if showVacuum and f_bookPending(state.activeSet, 4.236)
+        if showVacuum and (not isFocusMode or showVacuumFocus) and f_bookPending(state.activeSet, 4.236)
             float p1 = current.zero + current.span * 2.618
             float p2 = current.zero + current.span * 4.236
             drawnBoxes.push(box.new(state.activeSet.born, math.max(p1, p2), rightT, math.min(p1, p2), xloc=xloc.bar_time, border_color=color.new(chartColor, 63), bgcolor=color.new(chartColor, 93), text=uiLabels ? "261.8–423.6%" : "", text_color=chartColor, text_size=captionSize, text_halign=text.align_right))

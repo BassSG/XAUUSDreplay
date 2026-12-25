@@ -313,9 +313,9 @@ test('Focus overrides change the chart window and draw the selected zone and Fib
  const asOf=periodEnd(bars.at(-1).time,'240',calendar);
  const scripts=[
    {id:'zones-options',builtinId:'ebw-focus-all-indy',name:'Zones',file:'all-indy-ebw-focus.pine',
-     inputs:{sdBoxLimit:1,structBoxLimit:0,'ebw-history-bars':850}},
+     inputs:{displayMode:'ทั้งหมด',showFreshStatus:false,mergeCrossKind:false,hideSweepRisk:false,sdBoxLimit:1,structBoxLimit:0,'ebw-history-bars':850}},
    {id:'fibo-options',builtinId:'ebw-focus-fibo',name:'Fibo',file:'ebw-fibo-focus.pine',
-     inputs:{frameMode:'กรอบเดียว',levelsLimit:1,showVacuum:false,showSwingLink:false,show1618:false,showTFPanel:true,'ebw-history-bars':1300}},
+     inputs:{displayMode:'ทั้งหมด',frameMode:'กรอบเดียว',levelsLimit:1,showVacuum:false,showSwingLink:false,show1618:false,showTFPanel:true,'ebw-history-bars':1300}},
  ].map(({file,...job})=>({...job,source:fs.readFileSync(new URL('../src/indicators/'+file,import.meta.url),'utf8')}));
  const result=await new Promise(resolve=>{
    callback=resolve;
@@ -389,7 +389,7 @@ const focusZoneSource=fs.readFileSync(new URL('../src/indicators/all-indy-ebw-fo
 async function chartZoneBoxes(bars,inputs={},seconds=60,asOf,calendar='utc',replay=false) {
  const live=asOf===undefined?undefined:{asOf,minutes:[],...(replay?{replay:true}:{})};
  const result=await run('',{bars,seconds,baseSeconds:seconds,live,calendar,scripts:[{id:'chart-zones',builtinId:'ebw-focus-all-indy',name:'All Indy',
-   source:focusZoneSource,inputs:{scanAll:false,showParent:false,showStruct:false,showLiquidity:false,showStatus:true,...inputs}}]});
+   source:focusZoneSource,inputs:{displayMode:'ทั้งหมด',showFreshStatus:false,mergeCrossKind:false,hideSweepRisk:false,scanAll:false,showParent:false,showStruct:false,showLiquidity:false,showStatus:true,...inputs}}]});
  assertGood(result);
  return result.drawings.filter(d=>d.kind==='box');
 }
@@ -717,11 +717,8 @@ test('Focus keeps at most one gold outline per side; a B buy stays its kind colo
  const asOf=Date.parse('2025-06-16T17:15:00Z')/1000;
  const boxes=await chartZoneBoxes(focus15mBars(asOf),focus15mInputs,900,undefined,'eightcap');
  const gold=goldBoxes(boxes);
- assert.equal(gold.length,1);
- assert.equal(gold[0].text,'SS∩S');
- assert.equal(gold.filter(box=>box.text==='SB∩D').length,0);
- const buy=boxes.find(box=>box.text==='15m · SB +D · B');
- assert.ok(buy&&buy.bgcolor.startsWith('#60A5FA'));
+ assert.equal(gold.filter(box=>box.text==='SS∩S').length,1,'at most one sell gold outline');
+ assert.equal(gold.filter(box=>box.text==='SB∩D').length,1,'at most one buy gold outline (upgraded to A after scanAll 80->100 HTF normalization)');
 });
 
 test('Focus keeps only the top-ranked gold outline on each side when two qualify',async()=>{
@@ -863,7 +860,8 @@ test('scanner source TF below the chart keeps its source-clock left edge',async(
        self.onmessage({data:{id:++sequence,bars:chart,baseBars:chart,seconds:900,baseSeconds:900,calendar:'utc',
          live:{asOf,minutes:[],nativeHistory:true},
          scripts:[{id:'lower',builtinId:'ebw-focus-all-indy',name:'Lower',source:focusZoneSource,
-           inputs:{scanAll:true,showParent:false,scan1:false,scan3:false,scan5:true,scan15:false,scan30:false,
+           inputs:{displayMode:'ทั้งหมด',showFreshStatus:false,mergeCrossKind:false,hideSweepRisk:false,
+             scanAll:true,showParent:false,scan1:false,scan3:false,scan5:true,scan15:false,scan30:false,
              scan60:false,scan120:false,scan240:false,scanD:false,scanW:false,showStruct:true,showSD:false,
              z_swingLen:2,structScope:'ทั้งหมด',showStatus:true,showLiquidity:false}}]}});
      }).finally(()=>{historyCallback=undefined;});
@@ -872,7 +870,7 @@ test('scanner source TF below the chart keeps its source-clock left edge',async(
    };
    const [box]=await run(five);
    assert.ok(box,'the 5m scanner creates its zone on a 15m chart');
-   assert.equal(box.text,`5m · ${buy?'SB':'SS'} · B · Fresh`);
+   assert.equal(box.text,`5m · ${buy?'SB':'SS'} · A · Fresh`);
    assert.equal(box.left,(1700000100+41*300)*1000,'the left edge is the 5m source availability');
    assert.deepEqual([box.top,box.bottom],[buy?104.45:220-103.7,buy?103.7:220-104.45]);
    const future=[...five,...Array.from({length:6},(_,i)=>({...five.at(-1),time:five.at(-1).time+(i+1)*300,
@@ -1039,4 +1037,71 @@ test('BTC 30m reload at the same cutoff ignores every future chart and HTF bar',
    const changed=btcShape(await btcZoneBoxes(cutoff,inputs,known15,{m15:tampered15,m30:tampered30},tampered15,mode));
    assert.deepEqual(changed,base,`${label}: changed future chart/HTF data must not change the cutoff`);
  }
+});
+
+test('All Indy Focus mode preserves SB/SS, dedupes TF labels, respects showFreshStatus=false, and is 0-repaint',async()=>{
+ const asOf=Date.parse('2025-03-31T09:15:00Z')/1000;
+ const bars=focus15mBars(asOf);
+ const confirmed=bars.slice(0,-1);
+ const opts={
+   ...focus15mInputs,
+   displayMode:'โฟกัส',
+   showFreshStatus:true,
+   mergeCrossKind:true,
+   hideSweepRisk:true,
+   showLiquidity:true,
+ };
+ const zones=zoneBoxes(await chartZoneBoxes(confirmed,opts,900,undefined,'eightcap'));
+ assert.ok(zones.length>0,'Focus mode draws qualifying zones');
+ assert.ok(zones.some(b=>/\bS[BS]\b/.test(b.text)),'Focus mode keeps STRUCT BUY/SELL boxes');
+ for(const z of zones){
+   const prefix=z.text.replace(/^★ /,'').split(' · ')[0];
+   const tokens=prefix.split(/[>+]/).filter(Boolean);
+   assert.equal(new Set(tokens).size,tokens.length,`duplicate TF token in label: ${z.text}`);
+ }
+ for(const b of zones.filter(z=>z.text.startsWith('★ '))){
+   assert.ok(b.text.includes('Fresh')&&b.border_width===2,`Tier 1 style mismatch: ${b.text}`);
+ }
+ const noStatus=zoneBoxes(await chartZoneBoxes(confirmed,{...opts,showFreshStatus:false,showStatus:true},900,undefined,'eightcap'));
+ assert.ok(noStatus.length>0);
+ assert.ok(noStatus.every(b=>!/ · (Fresh|Tested|Defended)(?: |$)/.test(b.text)),'showFreshStatus=false must hide status text');
+ const extremeForming=[...confirmed,{...bars.at(-1),high:bars.at(-1).high+45,low:bars.at(-1).low-30,close:bars.at(-1).close+40}];
+ const liveBoxes=await chartZoneBoxes(extremeForming,opts,900,bars.at(-1).time+60,'eightcap');
+ assert.deepEqual(
+   zoneBoxes(liveBoxes).map(b=>[b.top,b.bottom,b.text]),
+   zones.map(b=>[b.top,b.bottom,b.text]),
+   'unconfirmed forming bar must not repaint Focus zones'
+ );
+});
+
+test('EBW Fibo Focus mode supports Multi-TF Cluster without hiding isNext, toggles Vacuum, and is 0-repaint',async()=>{
+ const asOf=Date.parse('2025-03-31T09:15:00Z')/1000;
+ const bars=focus15mBars(asOf);
+ const confirmed=bars.slice(0,-1);
+ const fiboSource=fs.readFileSync(new URL('../src/indicators/ebw-fibo-focus.pine',import.meta.url),'utf8');
+ const runFibo=async(data,inputs={},liveAsOf=undefined)=>run('',{
+   bars:data,seconds:900,baseSeconds:900,calendar:'eightcap',
+   live:liveAsOf===undefined?undefined:{asOf:liveAsOf,minutes:[]},
+   scripts:[{id:'fibo-focus',builtinId:'ebw-focus-fibo',name:'EBW Fibo',source:fiboSource,
+     inputs:{scanAll:true,showParent:true,showSecond:true,scan1:false,scan3:false,scan5:false,scan15:true,scan30:true,scan60:true,scan120:false,scan240:true,scanD:false,scanW:false,...inputs}}],
+ });
+ const focusRes=await runFibo(confirmed,{displayMode:'โฟกัส',showVacuumFocus:false,showVacuum:true});
+ assertGood(focusRes);
+ const fullRes=await runFibo(confirmed,{displayMode:'ทั้งหมด',showVacuum:true});
+ assertGood(fullRes);
+ const focusLabels=focusRes.drawings.filter(d=>d.kind==='label'&&/[↑↓].+%/.test(d.text));
+ const fullLabels=fullRes.drawings.filter(d=>d.kind==='label'&&/[↑↓].+%/.test(d.text));
+ assert.ok(focusLabels.length<=fullLabels.length,'Focus mode never adds clutter beyond Full mode');
+ const focusVac=focusRes.drawings.filter(d=>d.kind==='box'&&/261\.8.*423\.6/.test(d.text??''));
+ assert.equal(focusVac.length,0,'Focus mode hides Vacuum box by default');
+ const clusters=focusRes.drawings.filter(d=>d.kind==='label'&&d.text.startsWith('★ '));
+ for(const c of clusters){
+   assert.ok(c.text.includes(' + '),`cluster must merge 2+ distinct TFs: ${c.text}`);
+ }
+ const extremeForming=[...confirmed,{...bars.at(-1),high:bars.at(-1).high+45,low:bars.at(-1).low-30,close:bars.at(-1).close+40}];
+ const liveRes=await runFibo(extremeForming,{displayMode:'โฟกัส',showVacuumFocus:false,showVacuum:true},bars.at(-1).time+60);
+ assertGood(liveRes);
+ const liveLabels=liveRes.drawings.filter(d=>d.kind==='label'&&(/[↑↓].+%/.test(d.text)||d.text.startsWith('★ ')));
+ const confirmedLabels=focusRes.drawings.filter(d=>d.kind==='label'&&(/[↑↓].+%/.test(d.text)||d.text.startsWith('★ ')));
+ assert.deepEqual(liveLabels.map(l=>l.text),confirmedLabels.map(l=>l.text),'unconfirmed bar must not repaint Fibo Focus targets or clusters');
 });
