@@ -1,11 +1,11 @@
 'use client';
-import {useEffect,useId,useImperativeHandle,useMemo,useRef,useState,type ReactNode,type Ref} from 'react';
+import {useEffect,useId,useImperativeHandle,useLayoutEffect,useMemo,useRef,useState,type ReactNode,type Ref} from 'react';
 import {createChart,CrosshairMode,CandlestickSeries,BarSeries,LineSeries,HistogramSeries,AreaSeries,ColorType,createSeriesMarkers,type IChartApi,type Logical,type MouseEventParams,type UTCTimestamp} from 'lightweight-charts';
 import ChartDrawings from './chart-drawings';
 import type {IPrimitivePaneRenderer} from 'lightweight-charts';
 import {PineBandLayer} from './pine-band-layer';
 import {PineBackgroundLayer, type BackgroundPoint} from './pine-background';
-import {PineBox,computePineLabelLayout,drawPineLabelsCanvas,pineDash,pineLabelMetrics,pineStroke,type PineLabelLayout} from './pine-annotations';
+import {PineBox,PineBoxText,computePineBoxText,computePineLabelLayout,drawPineLabelsCanvas,labelPriority,pineDash,pineLabelMetrics,pineStroke,resolveRightLaneLabels,resolveZoneLabelCollisions,type PineLabelLayout,type ZoneLabelCandidate} from './pine-annotations';
 import {chartLabelVisible,placeChartLabels} from '../lib/chart-label-layout';
 import {ChartAnalysisBadge, ChartAnalysisMarks, ChartAnalysisSummary, type ChartAnalysisLayer} from './chart-analysis-layer';
 import {ChartHistoryOverlayMarks, ChartHistoryPins} from './desk-history-layer';
@@ -434,32 +434,50 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
    return coordinateAtLogical(logicalAtTime(time,timeline,seconds)-barIndexOffset,barX);
   }
   const items:ReactNode[]=[], backgrounds:ReactNode[]=[], zones:ReactNode[]=[];
+  const zoneTextCandidates:{id:string;info:NonNullable<ReturnType<typeof computePineBoxText>>;cand:ZoneLabelCandidate}[]=[];
   const labelLayouts:PineLabelLayout[]=[];
   const zoneBounds:{left:number;right:number;top:number;bottom:number;study:string}[]=[];
   const clusterPath:string[]=[];
   const labelBounds = narrow ? {width:w,height:paneHeight} : undefined;
-  // TAPro tags all sit at the latest bar, so a tight price range can stack
-  // their labels on top of each other. Keep each tag at its price and, when
-  // needed, use the free side of the line before nudging it down.
+  // Right-lane collision resolution for ALL indicators (EBW Fibo, BSL/SSL, TAPro).
+  // STRICT RULE: Off-screen labels (y < 0 || y > paneHeight) are culled first on
+  // BOTH Desktop and Mobile; never clamp them to the top/bottom edge.
+  const rightLanePlacements = new Map<string,{center:number;visible:boolean;nudged:boolean}>();
   const taproTags = new Map<string,{center:number;side:'left'|'right';visible:boolean}>();
   {
    const tags:{id:string;center:number;height:number;preferredSide:'left'|'right';otherSide:'left'|'right'|null}[]=[];
+   const rightItems:{id:string;anchorY:number;height:number;priority:number}[]=[];
+   const pendingTapro:{key:string;id:string;height:number}[]=[];
    for(const d of pineDrawings){
-    if(d.kind!=='label'||d.indicatorId!=='webhook-tapro'||d.style!=='style_label_left'||!Number.isFinite(d.y))continue;
+    if(d.kind!=='label'||d.overlay===false||!showPineText||!Number.isFinite(d.y))continue;
+    const style=String(d.style??'').replace(/^style_(label_)?/,'');
+    const isRightLane=style==='left'||style==='right';
+    if(!isRightLane)continue;
     const x=pineX(d.x,d.xloc), y=r.series.priceToCoordinate(Number(d.y));
     if(x===null||y===null)continue;
+    const key=d.indicatorId+'-'+d.id;
     if(!chartLabelVisible(y,paneHeight)){
-     taproTags.set(d.id,{center:y,side:'left',visible:false});
+     rightLanePlacements.set(key,{center:y,visible:false,nudged:false});
+     if(d.indicatorId==='webhook-tapro')taproTags.set(d.id,{center:y,side:'left',visible:false});
      continue;
     }
     const metrics=pineLabelMetrics(d,labelBounds);
-    const fitsRight=!labelBounds||x+4+metrics.width<=w-3;
-    const fitsLeft=!labelBounds||x-metrics.width-4>=3;
-    const preferredSide:'left'|'right'=fitsRight?'left':'right';
-    tags.push({id:d.id,center:y,height:metrics.height,preferredSide,
-     otherSide:fitsRight&&fitsLeft?'right':null});
+    if(d.indicatorId==='webhook-tapro'&&d.style==='style_label_left'){
+     const fitsRight=!labelBounds||x+4+metrics.width<=w-3;
+     const fitsLeft=!labelBounds||x-metrics.width-4>=3;
+     tags.push({id:d.id,center:y,height:metrics.height,preferredSide:fitsRight?'left':'right',
+      otherSide:fitsRight&&fitsLeft?'right':null});
+     pendingTapro.push({key,id:d.id,height:metrics.height});
+    }else if(d.indicatorId!=='webhook-tapro'){
+     rightItems.push({id:key,anchorY:y,height:metrics.height,priority:labelPriority(d)});
+    }
    }
    for(const placement of placeChartLabels(tags,{min:3,max:paneHeight-3,gap:2}))taproTags.set(placement.id,{center:placement.center,side:placement.side,visible:placement.visible});
+   for(const item of pendingTapro){
+    const placed=taproTags.get(item.id);
+    if(placed?.visible&&placed.side==='left')rightItems.push({id:item.key,anchorY:placed.center,height:item.height,priority:10000});
+   }
+   for(const [k,v] of resolveRightLaneLabels(rightItems,paneHeight,{gap:3,maxNudge:36,edgePad:4}))rightLanePlacements.set(k,v);
   }
   for(const d of [...pineDrawings.filter(d=>d.kind==='linefill'),...pineDrawings.filter(d=>d.kind!=='linefill')]){if(d.overlay===false)continue;
    if(d.kind==='linefill'&&d.line1&&d.line2&&!d.line1._deleted&&!d.line2._deleted){const points=[d.line1,d.line2].map(line=>{let ax=pineX(line.x1,line.xloc),bx=pineX(line.x2,line.xloc),ay=r.series.priceToCoordinate(Number(line.y1)),by=r.series.priceToCoordinate(Number(line.y2));if(ax===null||bx===null||ay===null||by===null)return null;const slope=(by-ay)/(bx-ax||1);if(['l','b','left','both'].includes(String(line.extend))){ay+=slope*(0-ax);ax=0;}if(['r','b','right','both'].includes(String(line.extend))){by+=slope*(w-bx);bx=w;}return [[ax,ay],[bx,by]];});if(points.every(Boolean)){const [a,b]=points as number[][][];items.push(<polygon key={'p-f-'+d.indicatorId+'-'+d.id} points={[...a,...b.slice().reverse()].map(p=>p.join(',')).join(' ')} fill={cssColor(d.color)}/>);}}
@@ -472,7 +490,27 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
     const top=r.series.priceToCoordinate(d.top),bottom=r.series.priceToCoordinate(d.bottom);
     if(top===null||bottom===null)continue;
     const layer=d.layer==='zone'?zones:d.layer==='background'?backgrounds:items;
-    layer.push(<PineBox key={'p-b-'+d.indicatorId+'-'+d.id} d={d} left={left} right={right} top={top} bottom={bottom} paneWidth={w} showText={showPineText} compact={narrow}/>);
+    const boxKey='p-b-'+d.indicatorId+'-'+d.id;
+    layer.push(<PineBox key={boxKey} d={d} left={left} right={right} top={top} bottom={bottom} paneWidth={w} showText={false} compact={narrow}/>);
+    if(showPineText){
+     const info=computePineBoxText(d,left,right,top,bottom,w,narrow);
+     if(info){
+      zoneTextCandidates.push({
+       id:boxKey,
+       info,
+       cand:{
+        id:boxKey,
+        left:info.rectLeft,
+        right:info.rectLeft+info.rectWidth,
+        top:info.rectTop,
+        bottom:info.rectTop+info.rectHeight,
+        boxHeight:info.boxHeight,
+        visibleWidth:info.visibleWidth,
+        priority:info.priority,
+       },
+      });
+     }
+    }
     if(d.layer==='zone'&&rendererZoneCluster(d.builtinId)){
      const bounds={left:Math.max(0,Math.min(left,right)),right:Math.min(w,Math.max(left,right)),
       top:Math.max(0,Math.min(top,bottom)),bottom:Math.min(paneHeight,Math.max(top,bottom)),study:d.indicatorId};
@@ -488,13 +526,22 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
    if(d.kind==='label'&&showPineText&&Number.isFinite(d.y)){
     const x=pineX(d.x,d.xloc),y=r.series.priceToCoordinate(d.y);
     if(x!==null&&y!==null){
+      // Off-screen culling on BOTH Desktop and Mobile (never clamp to edges).
+      if(!chartLabelVisible(y,paneHeight))continue;
+      const key=d.indicatorId+'-'+d.id;
+      const rl=rightLanePlacements.get(key);
+      if(d.indicatorId!=='webhook-tapro'&&rl&&!rl.visible)continue;
       const tag=taproTags.get(d.id);
       if(tag&&!tag.visible)continue;
-      const layout=computePineLabelLayout(d,x,tag?.center??y,tag&&Math.abs(tag.center-y)>.5?y:undefined,tag?.side,labelBounds);
+      const targetY=d.indicatorId==='webhook-tapro'?tag?.center??y:(rl?rl.center:y);
+      const anchorY=d.indicatorId==='webhook-tapro'?(tag&&Math.abs(tag.center-y)>.5?y:undefined):(Math.abs(targetY-y)>.5?y:undefined);
+      const layout=computePineLabelLayout(d,x,targetY,anchorY,tag?.side,labelBounds);
       if(layout)labelLayouts.push(layout);
      }
    }
   }
+  const visibleZoneTextIds=resolveZoneLabelCollisions(zoneTextCandidates.map(z=>z.cand),{minHeight:13,minWidth:28,margin:2});
+  const zoneLabels=zoneTextCandidates.filter(z=>visibleZoneTextIds.has(z.id)).map(z=><PineBoxText key={'t-'+z.id} info={z.info}/>);
   const timeXAt=(time:number)=>scale.timeToCoordinate(time as UTCTimestamp);
   const analysisMarks = analysisLayer && <ChartAnalysisMarks layer={analysisLayer} width={w} height={paneHeight} rightInset={analysisInset}
        lastBarX={bars.length ? scale.logicalToCoordinate((bars.length - 1) as Logical) : null}
@@ -510,11 +557,11 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
    <svg className="drawing-overlay" width={w} height={h} pointerEvents="none"><defs><clipPath id={pricePaneClip}><rect width={w} height={paneHeight}/></clipPath></defs>
     <g clipPath={'url(#'+pricePaneClip+')'}>{backgrounds}{zones}{clusterPath.length>0&&<path className="pine-cluster" d={clusterPath.join(' ')} fill="#ffd166" fillOpacity={.32}/>}
      {historyMarks}
-     {analysisLayer?.watchLevels && analysisMarks}{items}{!analysisLayer?.watchLevels && analysisMarks}
+     {analysisLayer?.watchLevels && analysisMarks}{items}{zoneLabels}{!analysisLayer?.watchLevels && analysisMarks}
      {historyPins}
     </g>
    </svg>
-   <canvas ref={labelCanvasRef} className="pine-label-canvas" width={Math.max(1,w)} height={Math.max(1,paneHeight)}
+   <canvas ref={labelCanvasRef} className="pine-label-canvas"
     style={{width:w,height:paneHeight}} data-label-count={labelLayouts.length}
     data-fibo-label-count={labelLayouts.filter(l=>l.isFibo).length} aria-hidden="true"/>
    {analysisLayer && <ChartAnalysisBadge layer={analysisLayer} right={host.current.clientWidth-w+analysisInset+8}/>}
@@ -653,7 +700,7 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
     horzLine:{color:tool==='magic'?'#ba8af0':tool==='demo'?'#dbb76e':'#536278'},
   }});
  }
- useEffect(()=>{const p=pendingLabelsRef.current;if(p&&labelCanvasRef.current)drawPineLabelsCanvas(labelCanvasRef.current,p.layouts,p.w,p.h);});
+ useLayoutEffect(()=>{const p=pendingLabelsRef.current;if(p&&labelCanvasRef.current)drawPineLabelsCanvas(labelCanvasRef.current,p.layouts,p.w,p.h);});
  function restoreAutoScale(){
   const r=ref.current;
   if(!r)return;

@@ -174,7 +174,9 @@ test('TAPro chart labels keep their price anchor and use both sides of the line'
   assert.match(chart, /indicatorId!=='webhook-tapro'/);
   assert.match(chart, /chartLabelVisible\(y,paneHeight\)/);
   assert.match(chart, /if\(tag&&!tag\.visible\)continue/);
-  assert.match(chart, /computePineLabelLayout\(d,x,tag\?\.center\?\?y,tag&&Math\.abs\(tag\.center-y\)>\.5\?y:undefined,tag\?\.side,labelBounds\)/);
+  assert.match(chart, /const targetY=d\.indicatorId==='webhook-tapro'\?tag\?\.center\?\?y:\(rl\?rl\.center:y\)/);
+  assert.match(chart, /const anchorY=d\.indicatorId==='webhook-tapro'\?\(tag&&Math\.abs\(tag\.center-y\)>\.5\?y:undefined\):\(Math\.abs\(targetY-y\)>\.5\?y:undefined\)/);
+  assert.match(chart, /computePineLabelLayout\(d,x,targetY,anchorY,tag\?\.side,labelBounds\)/);
   assert.match(labelCanvas, /const visibleY = anchorY \?\? y/);
   assert.match(labelCanvas, /if \(side\) style = side/);
   assert.match(labelCanvas, /Math\.abs\(anchor - centreY\)/);

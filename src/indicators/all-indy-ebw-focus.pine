@@ -1084,7 +1084,7 @@ if drawNow
                   bgcolor=color.new(#FFD166, 100), border_color=#FFD166, border_width=2,
                   border_style=line.style_dashed, text="SB∩D",
                   text_size=size.tiny, text_color=showBoxText ? #FFD166 : color.new(#FFD166, 100),
-                  text_halign=text.align_right, force_overlay=true)
+                  text_halign=text.align_left, force_overlay=true)
         if hasSell
             int bandOrigin = math.max(nz(sellStruct.available, sellStruct.origin), nz(sellZone.available, sellZone.origin))
             float bandLo = math.max(sellStruct.lo, sellZone.lo)
@@ -1094,7 +1094,7 @@ if drawNow
                   bgcolor=color.new(#FFD166, 100), border_color=#FFD166, border_width=2,
                   border_style=line.style_dashed, text="SS∩S",
                   text_size=size.tiny, text_color=showBoxText ? #FFD166 : color.new(#FFD166, 100),
-                  text_halign=text.align_right, force_overlay=true)
+                  text_halign=text.align_left, force_overlay=true)
 
 if showLiquidity and drawNow
     line.delete(buyLiquidity)

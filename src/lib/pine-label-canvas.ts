@@ -20,7 +20,9 @@ export function pineFontSize(size: unknown) {
 export const PINE_FONT = "'Segoe UI',sans-serif";
 let measure: CanvasRenderingContext2D | null | undefined;
 export function pineTextWidth(text: string[], size: number) {
-  measure ??= document.createElement('canvas').getContext('2d');
+  if (measure === undefined) {
+    measure = typeof document !== 'undefined' ? document.createElement('canvas').getContext('2d') : null;
+  }
   if (measure) measure.font = size + 'px ' + PINE_FONT;
   return Math.ceil(Math.max(...text.map(line => measure?.measureText(line).width ?? line.length * size * .55)));
 }
@@ -35,7 +37,8 @@ export function fitPineLine(line: string, width: number, size: number) {
     if (pineTextWidth([chars.slice(0, middle).join('') + '…'], size) <= width) from = middle;
     else to = middle - 1;
   }
-  return chars.slice(0, from).join('').trimEnd() + '…';
+  const head = chars.slice(0, from).join('').trimEnd();
+  return head ? head + '…' : '';
 }
 
 export function pineLabelMetricsFrom(d: PineLabelDrawing, bounds?: {width: number; height: number}) {
@@ -97,6 +100,140 @@ export type PineLabelLayout = {
   fontWeight: number;
   title: string;
 };
+
+export type RightLaneLabelItem = {
+  id: string;
+  anchorY: number;
+  height: number;
+  priority: number;
+};
+
+export type RightLanePlacement = {
+  id: string;
+  center: number;
+  visible: boolean;
+  nudged: boolean;
+};
+
+export function labelPriority(d: PineLabelDrawing): number {
+  const txt = String(d.text ?? '').trim();
+  if (txt.startsWith('★')) return 100;
+  if (d.indicatorId === 'webhook-tapro') return 50;
+  if (/^(BSL|SSL)\b/.test(txt)) return 40;
+  if (isEbwFiboDrawing(d)) {
+    if (/^[0-9]+m\b/.test(txt) || /^[0-9]+H\b/.test(txt) || /^D\b/.test(txt) || /^1W\b/.test(txt)) {
+      return txt.includes('เดิม') ? 35 : 70;
+    }
+    return 60;
+  }
+  return 30;
+}
+
+/**
+ * Resolve vertical collisions for right-lane labels.
+ * STRICT RULE: Off-screen labels (anchorY < 0 || anchorY > paneHeight) are
+ * ALWAYS culled immediately and NEVER clamped to the top/bottom edge.
+ */
+export function resolveRightLaneLabels(
+  items: RightLaneLabelItem[],
+  paneHeight: number,
+  options: {gap?: number; maxNudge?: number; edgePad?: number} = {},
+): Map<string, RightLanePlacement> {
+  const gap = options.gap ?? 3;
+  const maxNudge = options.maxNudge ?? 36;
+  const edgePad = options.edgePad ?? 4;
+  const result = new Map<string, RightLanePlacement>();
+  const eligible: RightLaneLabelItem[] = [];
+  for (const item of items) {
+    if (!Number.isFinite(item.anchorY) || item.anchorY < 0 || item.anchorY > paneHeight) {
+      result.set(item.id, {id: item.id, center: item.anchorY, visible: false, nudged: false});
+      continue;
+    }
+    eligible.push(item);
+  }
+  eligible.sort((a, b) => b.priority - a.priority || a.anchorY - b.anchorY);
+  const placed: {top: number; bottom: number}[] = [];
+  const overlaps = (top: number, bottom: number) =>
+    placed.some(p => top < p.bottom + gap && bottom > p.top - gap);
+  for (const item of eligible) {
+    const half = item.height / 2;
+    const minC = edgePad + half;
+    const maxC = paneHeight - edgePad - half;
+    if (minC > maxC) {
+      result.set(item.id, {id: item.id, center: item.anchorY, visible: false, nudged: false});
+      continue;
+    }
+    const base = Math.max(minC, Math.min(maxC, item.anchorY));
+    let chosen: number | null = null;
+    if (!overlaps(base - half, base + half)) {
+      chosen = base;
+    } else {
+      const step = Math.max(2, Math.ceil(item.height / 4));
+      for (let d = step; d <= maxNudge; d += step) {
+        for (const dir of [1, -1]) {
+          const c = base + dir * d;
+          if (c < minC || c > maxC) continue;
+          if (!overlaps(c - half, c + half)) {
+            chosen = c;
+            break;
+          }
+        }
+        if (chosen !== null) break;
+      }
+    }
+    if (chosen === null) {
+      result.set(item.id, {id: item.id, center: item.anchorY, visible: false, nudged: false});
+    } else {
+      placed.push({top: chosen - half, bottom: chosen + half});
+      result.set(item.id, {
+        id: item.id,
+        center: chosen,
+        visible: true,
+        nudged: Math.abs(chosen - item.anchorY) > 0.5,
+      });
+    }
+  }
+  return result;
+}
+
+export type ZoneLabelCandidate = {
+  id: string;
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+  boxHeight: number;
+  visibleWidth: number;
+  priority: number;
+};
+
+export function resolveZoneLabelCollisions(
+  candidates: ZoneLabelCandidate[],
+  options: {minHeight?: number; minWidth?: number; margin?: number} = {},
+): Set<string> {
+  const minHeight = options.minHeight ?? 13;
+  const minWidth = options.minWidth ?? 28;
+  const margin = options.margin ?? 2;
+  const kept = new Set<string>();
+  const placed: {left: number; right: number; top: number; bottom: number}[] = [];
+  const eligible = candidates
+    .filter(c => c.boxHeight >= minHeight && c.visibleWidth >= minWidth)
+    .sort((a, b) => b.priority - a.priority || b.boxHeight - a.boxHeight);
+  for (const c of eligible) {
+    const hits = placed.some(
+      p =>
+        c.left < p.right + margin &&
+        c.right > p.left - margin &&
+        c.top < p.bottom + margin &&
+        c.bottom > p.top - margin,
+    );
+    if (!hits) {
+      kept.add(c.id);
+      placed.push({left: c.left, right: c.right, top: c.top, bottom: c.bottom});
+    }
+  }
+  return kept;
+}
 
 export function computePineLabelLayout(
   d: PineLabelDrawing,
