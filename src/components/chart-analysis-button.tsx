@@ -456,7 +456,12 @@ export default function ChartAnalysisButton({capture, magic, magicSource, magicA
     if (disabled || magic.busy || running.current) return;
     beforeRun?.();
     const chart = capture();
-    if (!chart) { setError('ข้อมูลกราฟยังไม่พร้อม กรุณาลองใหม่'); return; }
+    // The chart is still loading: keep the press and plan as soon as its bars arrive.
+    if (!chart) { setError(''); magic.wait(); return; }
+    startMagic(chart);
+  }
+
+  function startMagic(chart: ChartAnalysis) {
     const historyToken = beginHistoryClick(chart);
     history?.select(null);
     setHistoryOpen(false);
@@ -487,6 +492,12 @@ export default function ChartAnalysisButton({capture, magic, magicSource, magicA
     setRegisterError('');
     if (chart) void request(chart, historyToken);
   }
+
+  useEffect(() => {
+    if (!magic.waiting || disabled || magic.busy || running.current) return;
+    const chart = capture();
+    if (chart) startMagic(chart);
+  });
 
   useEffect(() => {
     magicActions.current = {run: runMagic, report: () => open(false)};
@@ -520,7 +531,8 @@ export default function ChartAnalysisButton({capture, magic, magicSource, magicA
 
   if (!local && !production) return null;
 
-  const busy = loading || magic.busy;
+  const busy = loading || magic.busy || magic.waiting;
+  const problem = registerError || (!busy && (error || (magic.missed && 'กราฟยังไม่ได้แท่งราคาสด รอสักครู่แล้วกดปุ่มวิเศษอีกครั้ง'))) || '';
   const historyContextLabel = history?.context
     ? history.context.symbol + ' · ' + timeframeLabel(history.context.timeframeSeconds) + ' · ' +
       (history.context.mode === 'live' ? 'Live' : 'Replay') + ' · ' +
@@ -536,8 +548,9 @@ export default function ChartAnalysisButton({capture, magic, magicSource, magicA
         <span className="chart-analysis-trigger-label">ปุ่มวิเศษ</span>
       </button>
       {loading && <span className="chart-analysis-loading" role="status" aria-live="polite">กำลังวิเคราะห์</span>}
-      {(registerError || (error && !loading)) && <span className="chart-analysis-load-error" role="alert"
-        data-chart-register-error={registerError || undefined}>{registerError || error}</span>}
+      {magic.waiting && !loading && <span className="chart-analysis-loading" role="status" aria-live="polite">รอแท่งราคาล่าสุด แล้วจะวางแผนให้เลย</span>}
+      {problem && <span className="chart-analysis-load-error" role="alert"
+        data-chart-register-error={registerError || undefined}>{problem}</span>}
     </span>
     {desk && history && history.context && <HistoryTrigger history={history} open={historyOpen}
       buttonRef={historyButton} onToggle={() => setHistoryOpen(openPanel => !openPanel)}/>}

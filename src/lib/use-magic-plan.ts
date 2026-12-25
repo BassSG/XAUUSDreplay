@@ -1,4 +1,4 @@
-import {useRef, useState} from 'react';
+import {useEffect, useRef, useState} from 'react';
 import type {Bar, Drawing} from './engine.ts';
 import {analysisPeriods, type AnalysisPeriod, type ChartAnalysis, type ChartAnalysisContextSource} from './chart-analysis.ts';
 import {MAGIC_LIMITS, buildMagicBasis, magicReadingSchema, magicTimeframe, systemMagicReading, type MagicBasis, type MagicInput,
@@ -9,6 +9,7 @@ const local = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
 const endpoint = local ? import.meta.env.BASE_URL + 'api/magic'
   : 'https://xauusd-replay-analysis.bass1135.workers.dev/api/magic';
 const keptScopes = 8;
+const queueMs = 15000;
 
 export type MagicContextLoader = (period: AnalysisPeriod, chart: ChartAnalysis, signal: AbortSignal, need?: number) =>
   Promise<ChartAnalysisContextSource['bars']>;
@@ -35,8 +36,21 @@ async function askMagic(input: MagicInput): Promise<MagicReading> {
   return reading.data;
 }
 
-/** One press, one plan per chart. The plan stays while Replay or the live market moves on. */
-export function useMagicPlan(scope: string, now: number) {
+/**
+ * One press, one plan per chart. The plan stays while Replay or the live market moves on.
+ * `chartKey` names the open chart whatever feed it shows, so a press made while the chart
+ * still shows backup bars survives until its live bars arrive.
+ */
+export function useMagicPlan(scope: string, now: number, chartKey = scope) {
+  const [queue, setQueue] = useState<{chartKey: string; state: 'waiting' | 'missed'}>();
+  useEffect(() => {
+    if (!queue) return;
+    if (queue.chartKey !== chartKey) { setQueue(undefined); return; }
+    if (queue.state !== 'waiting') return;
+    const timer = setTimeout(() => setQueue({chartKey, state: 'missed'}), queueMs);
+    return () => clearTimeout(timer);
+  }, [queue, chartKey]);
+  const queued = queue?.chartKey === chartKey ? queue.state : undefined;
   const [views, setViews] = useState<Record<string, MagicView>>({});
   const run = useRef(0);
   const stored = views[scope];
@@ -58,6 +72,7 @@ export function useMagicPlan(scope: string, now: number) {
 
   async function start({chart, bars, drawings, livePrice, loadContext}: MagicStart) {
     const target = scope, id = ++run.current;
+    setQueue(undefined);
     const base = magicInput(chart, bars, drawings, [], livePrice);
     setViews(current => {
       const others = Object.entries(current).filter(([key]) => key !== target).slice(1 - keptScopes);
@@ -92,6 +107,9 @@ export function useMagicPlan(scope: string, now: number) {
     view?.basis?.setups.find(item => item.id === view.reading?.[which]);
   return {
     view, now, start,
+    /** A press that came before the bars did. */
+    waiting: queued === 'waiting', missed: queued === 'missed',
+    wait: () => setQueue({chartKey, state: 'waiting'}),
     busy: view?.phase === 'frames' || view?.phase === 'thinking',
     main: setup('main'), alt: setup('alt'),
     active: view?.choice === 'alt' ? setup('alt') ?? setup('main') : setup('main'),

@@ -316,9 +316,10 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
     ? 'replay:' + replay.id + ':' + replayAsOf : market.archive ? market.key : historical.length ? 'backup' : 'live'].join(':');
   const analysis = useChartAnalysisLayer(analysisScope);
   // Unlike the report layer, a plan stays on its chart while Replay steps forward.
-  const magic = useMagicPlan([symbol, period, layoutVersion, replay.picking ? 'picking' : replaying
-    ? 'replay:' + replay.id : market.archive ? market.key : historical.length ? 'backup' : 'live'].join(':'),
-  replaying ? replayAsOf ?? 0 : market.serverNow());
+  const magicChart = [symbol, period, layoutVersion, replay.picking ? 'picking' : replaying
+    ? 'replay:' + replay.id : market.archive ? market.key : 'live'].join(':');
+  const magic = useMagicPlan(!replay.picking && !replaying && !market.archive && historical.length ? magicChart + ':backup' : magicChart,
+    replaying ? replayAsOf ?? 0 : market.serverNow(), magicChart);
   const magicActions = useRef<MagicActions | null>(null);
   const historyContext = useMemo<DeskHistoryContext | null>(() => {
     if (symbol !== 'XAUUSD') return null;
@@ -895,8 +896,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
           deskQuote={!replaying && !market.archive && !market.quoteError && quote?.ask !== undefined
             ? {bid: quote.bid, ask: quote.ask, time: quote.time, status: quote.status, source: 'Eightcap quote'} : undefined}
           marketNow={market.serverNow}
-          disabled={replay.picking || (replaying && replay.loading) || (symbol !== 'XAUUSD' &&
-            (!(replaying ? bars.length : market.studyBars.length) || (!replaying && (market.quoteError || !Number.isFinite(market.livePrice)))))}
+          disabled={replay.picking || (replaying && replay.loading)}
           beforeRun={replaying ? () => setPlaying(false) : undefined}
           loadContext={loadAnalysisContext}
           magic={magic} magicActions={magicActions}
