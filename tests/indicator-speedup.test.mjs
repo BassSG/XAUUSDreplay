@@ -259,3 +259,78 @@ test('isStaleWorkerEvent and mergeWorkerFrames guarantee deterministic state iso
   assert.deepEqual(merged.errors, ['err1', 'err2']);
   assert.deepEqual(merged.warnings, ['w1', 'w2']);
 });
+
+test('mergeWorkerFrames replaces by indicatorId and never accumulates duplicate drawings across live ticks', () => {
+  const makeLines = (indicatorId, start, count, yBase = 100) =>
+    Array.from({length: count}, (_, i) => ({indicatorId, kind: 'line', id: start + i, y1: yBase + i, y2: yBase + i}));
+  const allIndyBox = {indicatorId: 'all-indy', kind: 'box', id: 1, top: 200, bottom: 190};
+  const prevFrame = {
+    key: 'k-live', plots: [{indicatorId: 'ebw-fibo', name: 'old', data: [1]}], fills: [], shapes: [],
+    drawings: [allIndyBox, ...makeLines('ebw-fibo', 0, 16, 100)],
+    tables: [],
+    studies: [
+      {id: 'all-indy', name: 'All Indy', inputs: [], error: '', bridge: false, ms: 50},
+      {id: 'ebw-fibo', name: 'EBW Fibo', inputs: [], error: '', bridge: false, ms: 80},
+    ],
+    strategies: [], alerts: [], errors: [], warnings: [],
+  };
+
+  // 1) New IDs (16..31) replace old IDs (0..15) while All Indy survives.
+  const nextPartial = {
+    key: 'k-live', plots: [{indicatorId: 'ebw-fibo', name: 'new', data: [2]}], fills: [], shapes: [],
+    drawings: makeLines('ebw-fibo', 16, 16, 200),
+    tables: [],
+    studies: [{id: 'ebw-fibo', name: 'EBW Fibo', inputs: [], error: '', bridge: false, ms: 60}],
+    strategies: [], alerts: [], errors: [], warnings: [],
+  };
+  const replaced = mergeWorkerFrames([prevFrame, nextPartial], 'k-live', ['all-indy', 'ebw-fibo']);
+  assert.deepEqual(replaced.drawings.filter(d => d.indicatorId === 'all-indy'), [allIndyBox]);
+  const fiboReplaced = replaced.drawings.filter(d => d.indicatorId === 'ebw-fibo');
+  assert.equal(fiboReplaced.length, 16);
+  assert.deepEqual(fiboReplaced.map(d => d.id), Array.from({length: 16}, (_, i) => 16 + i));
+  assert.deepEqual(replaced.plots.map(p => p.name), ['new']);
+  assert.equal(replaced.studies.length, 2);
+
+  // 2) Overlapping IDs (0..15) produce zero duplicates and keep latest values.
+  const overlapNext = {
+    key: 'k-live', plots: [], fills: [], shapes: [],
+    drawings: makeLines('ebw-fibo', 0, 16, 500),
+    tables: [],
+    studies: [{id: 'ebw-fibo', name: 'EBW Fibo', inputs: [], error: '', bridge: false, ms: 55}],
+    strategies: [], alerts: [], errors: [], warnings: [],
+  };
+  const overlapped = mergeWorkerFrames([prevFrame, overlapNext], 'k-live', ['all-indy', 'ebw-fibo']);
+  const keys = overlapped.drawings.map(d => `${d.indicatorId}|${d.kind}|${d.id}`);
+  assert.equal(keys.length, new Set(keys).size, 'must have zero duplicate drawing keys');
+  assert.equal(overlapped.drawings.filter(d => d.indicatorId === 'ebw-fibo')[0].y1, 500);
+
+  // 3) Empty drawings with studies entry still removes old drawings for that indicator.
+  const emptyNext = {
+    key: 'k-live', plots: [], fills: [], shapes: [],
+    drawings: [],
+    tables: [],
+    studies: [{id: 'ebw-fibo', name: 'EBW Fibo', inputs: [], error: '', bridge: false, ms: 40}],
+    strategies: [], alerts: [], errors: [], warnings: [],
+  };
+  const cleared = mergeWorkerFrames([prevFrame, emptyNext], 'k-live', ['all-indy', 'ebw-fibo']);
+  assert.equal(cleared.drawings.filter(d => d.indicatorId === 'ebw-fibo').length, 0);
+  assert.deepEqual(cleared.drawings.filter(d => d.indicatorId === 'all-indy'), [allIndyBox]);
+
+  // 4) 5 consecutive live-tick merges keep counts constant with zero duplicates.
+  let acc = prevFrame;
+  for (let tick = 1; tick <= 5; tick++) {
+    const tickFrame = {
+      key: 'k-live', plots: [{indicatorId: 'ebw-fibo', name: `tick-${tick}`, data: [tick]}], fills: [], shapes: [],
+      drawings: makeLines('ebw-fibo', tick * 16, 16, 300 + tick),
+      tables: [],
+      studies: [{id: 'ebw-fibo', name: 'EBW Fibo', inputs: [], error: '', bridge: false, ms: 50}],
+      strategies: [], alerts: [], errors: [], warnings: [],
+    };
+    acc = mergeWorkerFrames([acc, tickFrame], 'k-live', ['all-indy', 'ebw-fibo']);
+    assert.equal(acc.drawings.length, 17, `tick ${tick}: drawings must stay at 17`);
+    assert.equal(acc.plots.length, 1, `tick ${tick}: plots must stay at 1`);
+    assert.equal(acc.studies.length, 2, `tick ${tick}: studies must stay at 2`);
+    const tickKeys = acc.drawings.map(d => `${d.indicatorId}|${d.kind}|${d.id}`);
+    assert.equal(tickKeys.length, new Set(tickKeys).size, `tick ${tick}: zero duplicate keys`);
+  }
+});

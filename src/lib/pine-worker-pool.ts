@@ -106,19 +106,43 @@ export function mergeWorkerFrames(
     });
   };
 
-  const plots: PineFrame['plots'] = [];
-  const fills: PineFrame['fills'] = [];
-  const shapes: PineFrame['shapes'] = [];
-  const drawings: PineFrame['drawings'] = [];
-  const tables: PineFrame['tables'] = [];
-  const studies: PineFrame['studies'] = [];
-  const strategies: PineFrame['strategies'] = [];
+  let plots: PineFrame['plots'] = [];
+  let fills: PineFrame['fills'] = [];
+  let shapes: PineFrame['shapes'] = [];
+  let drawings: PineFrame['drawings'] = [];
+  let tables: PineFrame['tables'] = [];
+  let studies: PineFrame['studies'] = [];
+  let strategies: PineFrame['strategies'] = [];
   const alertMap = new Map<string, PineAlert>();
   const errors: string[] = [];
   const warnings: string[] = [];
 
   for (const frame of laneFrames) {
     if (!frame) continue;
+    const replacedIds = new Set<string>();
+    const mark = (id?: string) => { if (id) replacedIds.add(id); };
+    for (const s of frame.studies) mark(s.id);
+    for (const p of frame.plots) mark(p.indicatorId);
+    for (const f of frame.fills) mark(f.indicatorId);
+    for (const s of frame.shapes) mark(s.indicatorId);
+    for (const d of frame.drawings) mark(d.indicatorId);
+    for (const t of frame.tables) mark(t.indicatorId);
+    for (const s of frame.strategies) mark(s.indicatorId);
+    for (const a of frame.alerts) mark(a.indicatorId);
+
+    if (replacedIds.size) {
+      plots = plots.filter(p => !p.indicatorId || !replacedIds.has(p.indicatorId));
+      fills = fills.filter(f => !f.indicatorId || !replacedIds.has(f.indicatorId));
+      shapes = shapes.filter(s => !s.indicatorId || !replacedIds.has(s.indicatorId));
+      drawings = drawings.filter(d => !d.indicatorId || !replacedIds.has(d.indicatorId));
+      tables = tables.filter(t => !t.indicatorId || !replacedIds.has(t.indicatorId));
+      studies = studies.filter(s => !replacedIds.has(s.id));
+      strategies = strategies.filter(s => !s.indicatorId || !replacedIds.has(s.indicatorId));
+      for (const [k, a] of alertMap) {
+        if (a.indicatorId && replacedIds.has(a.indicatorId)) alertMap.delete(k);
+      }
+    }
+
     plots.push(...frame.plots);
     fills.push(...frame.fills);
     shapes.push(...frame.shapes);
@@ -128,18 +152,30 @@ export function mergeWorkerFrames(
     strategies.push(...frame.strategies);
     for (const alert of frame.alerts) {
       const alertKey = `${alert.indicatorId}|${alert.time}|${alert.barIndex}|${alert.id}|${alert.message}`;
-      if (!alertMap.has(alertKey)) alertMap.set(alertKey, alert);
+      alertMap.set(alertKey, alert);
     }
     errors.push(...frame.errors);
     warnings.push(...frame.warnings);
   }
+
+  // Final defense-in-depth dedupe so duplicate React keys can never escape.
+  const drawingMap = new Map<string, PineFrame['drawings'][number]>();
+  const unkeyedDrawings: PineFrame['drawings'] = [];
+  for (const d of drawings) {
+    if (d.indicatorId != null && d.kind != null && d.id != null) {
+      drawingMap.set(`${d.indicatorId}|${d.kind}|${d.id}`, d);
+    } else {
+      unkeyedDrawings.push(d);
+    }
+  }
+  const dedupedDrawings = [...drawingMap.values(), ...unkeyedDrawings];
 
   return {
     key: requestedKey,
     plots: sortById(plots),
     fills: sortById(fills),
     shapes: sortById(shapes),
-    drawings: sortById(drawings),
+    drawings: sortById(dedupedDrawings),
     tables: sortById(tables),
     studies: sortById(studies),
     strategies: sortById(strategies),

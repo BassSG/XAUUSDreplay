@@ -479,7 +479,20 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
    }
    for(const [k,v] of resolveRightLaneLabels(rightItems,paneHeight,{gap:3,maxNudge:36,edgePad:4}))rightLanePlacements.set(k,v);
   }
-  for(const d of [...pineDrawings.filter(d=>d.kind==='linefill'),...pineDrawings.filter(d=>d.kind!=='linefill')]){if(d.overlay===false)continue;
+  // Defense-in-depth dedupe so React never receives duplicate SVG keys (prevents orphan DOM lines).
+  const uniqueDrawings = (() => {
+   const byKey = new Map<string, PineDrawing>();
+   const fallback: PineDrawing[] = [];
+   for (const d of pineDrawings) {
+    if (d.indicatorId != null && d.kind != null && d.id != null) {
+     byKey.set(`${d.indicatorId}|${d.kind}|${d.id}`, d);
+    } else {
+     fallback.push(d);
+    }
+   }
+   return [...byKey.values(), ...fallback];
+  })();
+  for(const d of [...uniqueDrawings.filter(d=>d.kind==='linefill'),...uniqueDrawings.filter(d=>d.kind!=='linefill')]){if(d.overlay===false)continue;
    if(d.kind==='linefill'&&d.line1&&d.line2&&!d.line1._deleted&&!d.line2._deleted){const points=[d.line1,d.line2].map(line=>{let ax=pineX(line.x1,line.xloc),bx=pineX(line.x2,line.xloc),ay=r.series.priceToCoordinate(Number(line.y1)),by=r.series.priceToCoordinate(Number(line.y2));if(ax===null||bx===null||ay===null||by===null)return null;const slope=(by-ay)/(bx-ax||1);if(['l','b','left','both'].includes(String(line.extend))){ay+=slope*(0-ax);ax=0;}if(['r','b','right','both'].includes(String(line.extend))){by+=slope*(w-bx);bx=w;}return [[ax,ay],[bx,by]];});if(points.every(Boolean)){const [a,b]=points as number[][][];items.push(<polygon key={'p-f-'+d.indicatorId+'-'+d.id} points={[...a,...b.slice().reverse()].map(p=>p.join(',')).join(' ')} fill={cssColor(d.color)}/>);}}
 
    if(d.kind==='line'){let x1=pineX(d.x1,d.xloc),x2=pineX(d.x2,d.xloc),y1=r.series.priceToCoordinate(Number(d.y1)),y2=r.series.priceToCoordinate(Number(d.y2));if(x1===null||x2===null||y1===null||y2===null)continue;const ax=x1,ay=y1,bx=x2,by=y2;const slope=(by-ay)/(bx-ax||1);if(['l','b','left','both'].includes(String(d.extend))){x1=0;y1=ay+slope*(x1-ax);}if(['r','b','right','both'].includes(String(d.extend))){x2=w;y2=ay+slope*(x2-ax);}items.push(<line key={'p-l-'+d.indicatorId+'-'+d.id} x1={x1} y1={y1} x2={x2} y2={y2} stroke={cssColor(d.color,'#d7b46a')} strokeWidth={Math.max(1,Number(d.width)||1)} strokeDasharray={pineDash(d.style)}/>);}
