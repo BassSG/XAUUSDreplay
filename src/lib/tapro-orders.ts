@@ -82,7 +82,7 @@ function csvRows(text: string): string[][] {
 export function parseTaproCsv(text: string): TaproOrder[] {
   const rows = csvRows(text);
   const headers = (rows.shift() ?? []).map(value => value.replace(/^\uFEFF/, '').trim());
-  if (!headers.includes('Run ID') || !headers.includes('CreatedAt')) throw Error('เนเธเธฃเธเธชเธฃเนเธฒเธ TAProSignalLog เนเธกเนเธ•เธฃเธ');
+  if (!headers.includes('Run ID') || !headers.includes('CreatedAt')) throw Error('โครงสร้าง TAProSignalLog ไม่ตรง');
   return rows.map(row => {
     const value = (name: string) => row[headers.indexOf(name)]?.trim() ?? '';
     const numeric = (name: string) => {
@@ -168,11 +168,11 @@ export function closedTaproOrders(orders: TaproOrder[], asOf: number, max = 6): 
 }
 
 function price(value: number | null): string {
-  return value === null || !Number.isFinite(value) ? 'โ€”' : value.toFixed(2);
+  return value === null || !Number.isFinite(value) ? '—' : value.toFixed(2);
 }
 function modelName(order: TaproOrder): string {
   const raw = (order.model || order.username || 'TAPro').split('/').at(-1) ?? 'TAPro';
-  return raw.length > 24 ? raw.slice(0, 23) + 'โ€ฆ' : raw;
+  return raw.length > 24 ? raw.slice(0, 23) + '…' : raw;
 }
 function eventOrder(event: TaproWebhookEvent): TaproOrder {
   const order = event.order;

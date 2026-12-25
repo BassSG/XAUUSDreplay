@@ -48,7 +48,7 @@ const rawTickDate=new Intl.DateTimeFormat('en-GB',{timeZone:'UTC',day:'2-digit',
 const ohlcFormats=new Map<number,Intl.NumberFormat>();
 function ohlcNumber(precision:number){let formatter=ohlcFormats.get(precision);if(!formatter){formatter=new Intl.NumberFormat('en-US',{minimumFractionDigits:precision,maximumFractionDigits:precision});ohlcFormats.set(precision,formatter);}return formatter;}
 const compactChartMedia='(max-width: 720px), (orientation: landscape) and (max-height: 500px) and (pointer: coarse)';
-const prices=[['open','O','เน€เธเธดเธ”'],['high','H','เธชเธนเธเธชเธธเธ”'],['low','L','เธ•เนเธณเธชเธธเธ”'],['close','C','เธเธดเธ”']] as const;
+const prices=[['open','O','เปิด'],['high','H','สูงสุด'],['low','L','ต่ำสุด'],['close','C','ปิด']] as const;
 function latestLiveRange(count:number,width:number){
  // Reserve useful space for projected Pine zones while keeping the latest
  // candle near the usual TradingView position instead of crowding it at the
@@ -581,14 +581,14 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
     {analysisLayer && <ChartAnalysisSummary layer={analysisLayer}/>}
   </>})();
  const priceAt=(clientY:number)=>{const r=ref.current;if(!r||!host.current)return null;const y=clientY-host.current.getBoundingClientRect().top;if(y<0||y>r.chart.panes()[0].getHeight())return null;const value=r.series.coordinateToPrice(y);return value===null?null:Math.round(value*100)/100;};
- const groups=[...new Set(levels.map(l=>l.tradeId||l.orderId||'draft'))];const handles=levels.filter(l=>(l.tradeId||l.orderId||'draft')===(groups.includes(focus)?focus:'draft')).map(l=>{const r=ref.current;if(!r)return null;const price=preview?.id===l.id?preview.price:l.price;const y=r.series.priceToCoordinate(price);if(y===null||y<0||y>r.chart.panes()[0].getHeight())return null;return <button key={l.id} className={'chart-price-handle '+l.kind+(l.pending?' pending-level':'')} style={{top:y-17,borderColor:l.color,color:l.color}} aria-label={l.label+' '+price.toFixed(2)+(l.editable?' เธฅเธฒเธเน€เธเธทเนเธญเธเธฃเธฑเธเธฃเธฒเธเธฒ':'')} disabled={!l.editable} onPointerDown={e=>{e.preventDefault();e.stopPropagation();levelRef.current.onDragStart?.();e.currentTarget.setPointerCapture(e.pointerId);if(ref.current?.lastRange)ref.current.dragRange={...ref.current.lastRange};activeDrag.current={level:l,price:l.price};setPreview({id:l.id,price:l.price});}} onPointerMove={e=>{if(!activeDrag.current||activeDrag.current.level.id!==l.id)return;const value=priceAt(e.clientY);if(value===null)return;activeDrag.current.price=value;setPreview({id:l.id,price:value});if(l.draft)levelRef.current.onLevelPreview?.(l,value);}} onPointerUp={e=>{if(!activeDrag.current)return;const drag=activeDrag.current;activeDrag.current=null;if(ref.current)ref.current.dragRange=null;e.currentTarget.releasePointerCapture(e.pointerId);setPreview(null);if(drag.price!==drag.level.price)levelRef.current.onLevelCommit?.(drag.level,drag.price);}} onPointerCancel={()=>{if(activeDrag.current?.level.draft)levelRef.current.onLevelPreview?.(activeDrag.current.level,activeDrag.current.level.price);activeDrag.current=null;if(ref.current)ref.current.dragRange=null;setPreview(null);}} onKeyDown={e=>{if(e.key==='Escape'){if(activeDrag.current?.level.draft)levelRef.current.onLevelPreview?.(activeDrag.current.level,activeDrag.current.level.price);activeDrag.current=null;if(ref.current)ref.current.dragRange=null;setPreview(null);}if(e.key==='ArrowUp'||e.key==='ArrowDown'){e.preventDefault();levelRef.current.onDragStart?.();levelRef.current.onLevelCommit?.(l,Math.round((l.price+(e.key==='ArrowUp'?1:-1)*(e.shiftKey?1:.01))*100)/100);}}}><span>{l.label}</span><strong>{price.toFixed(2)}</strong>{l.editable&&<span className="handle-grip">โ ฟ</span>}</button>;});
+ const groups=[...new Set(levels.map(l=>l.tradeId||l.orderId||'draft'))];const handles=levels.filter(l=>(l.tradeId||l.orderId||'draft')===(groups.includes(focus)?focus:'draft')).map(l=>{const r=ref.current;if(!r)return null;const price=preview?.id===l.id?preview.price:l.price;const y=r.series.priceToCoordinate(price);if(y===null||y<0||y>r.chart.panes()[0].getHeight())return null;return <button key={l.id} className={'chart-price-handle '+l.kind+(l.pending?' pending-level':'')} style={{top:y-17,borderColor:l.color,color:l.color}} aria-label={l.label+' '+price.toFixed(2)+(l.editable?' ลากเพื่อปรับราคา':'')} disabled={!l.editable} onPointerDown={e=>{e.preventDefault();e.stopPropagation();levelRef.current.onDragStart?.();e.currentTarget.setPointerCapture(e.pointerId);if(ref.current?.lastRange)ref.current.dragRange={...ref.current.lastRange};activeDrag.current={level:l,price:l.price};setPreview({id:l.id,price:l.price});}} onPointerMove={e=>{if(!activeDrag.current||activeDrag.current.level.id!==l.id)return;const value=priceAt(e.clientY);if(value===null)return;activeDrag.current.price=value;setPreview({id:l.id,price:value});if(l.draft)levelRef.current.onLevelPreview?.(l,value);}} onPointerUp={e=>{if(!activeDrag.current)return;const drag=activeDrag.current;activeDrag.current=null;if(ref.current)ref.current.dragRange=null;e.currentTarget.releasePointerCapture(e.pointerId);setPreview(null);if(drag.price!==drag.level.price)levelRef.current.onLevelCommit?.(drag.level,drag.price);}} onPointerCancel={()=>{if(activeDrag.current?.level.draft)levelRef.current.onLevelPreview?.(activeDrag.current.level,activeDrag.current.level.price);activeDrag.current=null;if(ref.current)ref.current.dragRange=null;setPreview(null);}} onKeyDown={e=>{if(e.key==='Escape'){if(activeDrag.current?.level.draft)levelRef.current.onLevelPreview?.(activeDrag.current.level,activeDrag.current.level.price);activeDrag.current=null;if(ref.current)ref.current.dragRange=null;setPreview(null);}if(e.key==='ArrowUp'||e.key==='ArrowDown'){e.preventDefault();levelRef.current.onDragStart?.();levelRef.current.onLevelCommit?.(l,Math.round((l.price+(e.key==='ArrowUp'?1:-1)*(e.shiftKey?1:.01))*100)/100);}}}><span>{l.label}</span><strong>{price.toFixed(2)}</strong>{l.editable&&<span className="handle-grip">⠿</span>}</button>;});
  async function chartPng(): Promise<Blob> {
   const current=ref.current;
   const container=host.current;
-  if(!current||!container||!container.clientWidth)throw Error('เธเธฃเธฒเธเธขเธฑเธเนเธกเนเธเธฃเนเธญเธกเธชเธฃเนเธฒเธเธ เธฒเธ');
+  if(!current||!container||!container.clientWidth)throw Error('กราฟยังไม่พร้อมสร้างภาพ');
   const canvas: HTMLCanvasElement=current.chart.takeScreenshot(live);
   const ctx=canvas.getContext('2d');
-  if(!ctx)throw Error('เธชเธฃเนเธฒเธเธ เธฒเธเธเธฃเธฒเธเนเธกเนเธชเธณเน€เธฃเนเธ');
+  if(!ctx)throw Error('สร้างภาพกราฟไม่สำเร็จ');
   const scale=canvas.width/container.clientWidth;
   const mark=brandMark.current;
   if(mark?.naturalWidth){
@@ -621,7 +621,7 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
   }
   return new Promise((resolve,reject)=>canvas.toBlob(blob=>{
    if(blob)resolve(blob);
-   else reject(Error('เธชเธฃเนเธฒเธเธ เธฒเธเธเธฃเธฒเธเนเธกเนเธชเธณเน€เธฃเนเธ'));
+   else reject(Error('สร้างภาพกราฟไม่สำเร็จ'));
   },'image/png'));
  }
  async function exportChart(){
@@ -636,7 +636,7 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
  async function copyChart(){
   if(!navigator.clipboard?.write||typeof ClipboardItem==='undefined'
     ||(ClipboardItem.supports&&!ClipboardItem.supports('image/png'))){
-   throw Error('เน€เธเธฃเธฒเธงเนเน€เธเธญเธฃเนเธเธตเนเธเธฑเธ”เธฅเธญเธเธฃเธนเธเนเธกเนเนเธ”เน เนเธเนเธ”เธฒเธงเธเนเนเธซเธฅเธ” PNG เนเธ”เน');
+   throw Error('เบราว์เซอร์นี้คัดลอกรูปไม่ได้ ใช้ดาวน์โหลด PNG ได้');
   }
   // Start writing inside the click so Safari retains the user gesture during PNG creation.
   const png=chartPng();
@@ -645,18 +645,18 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
    await navigator.clipboard.write([new ClipboardItem({'image/png':png})]);
   } catch(error) {
    if(error instanceof DOMException&&error.name==='NotAllowedError'){
-    throw Error('เน€เธเธฃเธฒเธงเนเน€เธเธญเธฃเนเนเธกเนเธญเธเธธเธเธฒเธ•เนเธซเนเธเธฑเธ”เธฅเธญเธเธฃเธนเธ เนเธเนเธ”เธฒเธงเธเนเนเธซเธฅเธ” PNG เนเธ”เน');
+    throw Error('เบราว์เซอร์ไม่อนุญาตให้คัดลอกรูป ใช้ดาวน์โหลด PNG ได้');
    }
-   throw Error('เธเธฑเธ”เธฅเธญเธเธฃเธนเธเนเธกเนเธชเธณเน€เธฃเนเธ เนเธเนเธ”เธฒเธงเธเนเนเธซเธฅเธ” PNG เนเธ”เน');
+   throw Error('คัดลอกรูปไม่สำเร็จ ใช้ดาวน์โหลด PNG ได้');
   }
  }
  async function replaySnapshot(action:'copy'|'download'){
-  setSnapshotMessage('เธเธณเธฅเธฑเธเธชเธฃเนเธฒเธเธ เธฒเธเธเธฃเธฒเธโ€ฆ');
+  setSnapshotMessage('กำลังสร้างภาพกราฟ…');
   try {
    await (action==='copy'?copyChart():exportChart());
-   setSnapshotMessage(action==='copy'?'เธเธฑเธ”เธฅเธญเธเธฃเธนเธเธเธฃเธฒเธเนเธฅเนเธง':'เน€เธฃเธดเนเธกเธ”เธฒเธงเธเนเนเธซเธฅเธ” PNG เนเธฅเนเธง');
+   setSnapshotMessage(action==='copy'?'คัดลอกรูปกราฟแล้ว':'เริ่มดาวน์โหลด PNG แล้ว');
   } catch(error) {
-   setSnapshotMessage(error instanceof Error?error.message:'เธชเธฃเนเธฒเธเธ เธฒเธเธเธฃเธฒเธเนเธกเนเธชเธณเน€เธฃเนเธ');
+   setSnapshotMessage(error instanceof Error?error.message:'สร้างภาพกราฟไม่สำเร็จ');
   }
  }
  useEffect(()=>{const next=levels.filter(l=>l.tradeId).at(-1)?.tradeId;if(next)setFocus(next);},[trades.filter(t=>t.remaining>0).length]);
@@ -723,7 +723,7 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
  }
  const brandMarkBottom=(ref.current?.chart.timeScale().height()||26)+brandMarkInset;
  const canvas = <>
-  <div className="chart-canvas" data-chart-utility={drawingMode?"cross":utility} ref={host} tabIndex={live?0:undefined} aria-label={'เธเธฃเธฒเธเนเธ—เนเธเน€เธ—เธตเธขเธ '+marketInfoFor(symbol).label+' เธเธฃเนเธญเธกเธญเธดเธเธ”เธดเน€เธเน€เธ•เธญเธฃเน'}/>{overlay}{drawingPanes.map(pane=><ChartDrawings key={pane.id} api={ref.current} pane={pane.id ? pane : undefined} host={host.current} controlsHost={placementHost.current} confirmPlacement={live || confirmDrawingPlacement} readOnly={Boolean(replayPicker)||readOnlyDrawings||Boolean(drawingMode&&pane.id!==activePane)} keyboardOwner={pane.id===keyboardPane} timeline={timeline} offset={barIndexOffset} seconds={seconds} drawings={drawings.filter(d=>(d.pane??'')===pane.id)} mode={pane.id===activePane ? drawingMode : null} hidden={hiddenDrawings} magnet={magnet} strongMagnet={strongMagnet} onToggleMagnet={onToggleMagnet} selected={selectedDrawing} pricePicking={pricePicking} onSelect={id=>onDrawingSelect?.(id)} onEdit={onDrawingEdit} onErase={!drawingMode && utility==='erase' ? onDrawingRemove : undefined} onCreate={d=>onDrawing?.(d)} onChange={d=>onDrawingChange?.(d)} onCancel={()=>onDrawingCancel?.()} onDelete={()=>onDrawingDelete?.()} onUndo={()=>onDrawingUndo?.()} onRedo={()=>onDrawingRedo?.()} onDragStart={()=>{onDragStart?.();if(ref.current?.lastRange)ref.current.dragRange={...ref.current.lastRange};}} onDragEnd={()=>{if(ref.current){ref.current.dragRange=null;ref.current.series.applyOptions({});}setViewTick(v=>v+1);}}/>)}{!drawingMode&&!selectedDrawing&&handles}{tables}
+  <div className="chart-canvas" data-chart-utility={drawingMode?"cross":utility} ref={host} tabIndex={live?0:undefined} aria-label={'กราฟแท่งเทียน '+marketInfoFor(symbol).label+' พร้อมอินดิเคเตอร์'}/>{overlay}{drawingPanes.map(pane=><ChartDrawings key={pane.id} api={ref.current} pane={pane.id ? pane : undefined} host={host.current} controlsHost={placementHost.current} confirmPlacement={live || confirmDrawingPlacement} readOnly={Boolean(replayPicker)||readOnlyDrawings||Boolean(drawingMode&&pane.id!==activePane)} keyboardOwner={pane.id===keyboardPane} timeline={timeline} offset={barIndexOffset} seconds={seconds} drawings={drawings.filter(d=>(d.pane??'')===pane.id)} mode={pane.id===activePane ? drawingMode : null} hidden={hiddenDrawings} magnet={magnet} strongMagnet={strongMagnet} onToggleMagnet={onToggleMagnet} selected={selectedDrawing} pricePicking={pricePicking} onSelect={id=>onDrawingSelect?.(id)} onEdit={onDrawingEdit} onErase={!drawingMode && utility==='erase' ? onDrawingRemove : undefined} onCreate={d=>onDrawing?.(d)} onChange={d=>onDrawingChange?.(d)} onCancel={()=>onDrawingCancel?.()} onDelete={()=>onDrawingDelete?.()} onUndo={()=>onDrawingUndo?.()} onRedo={()=>onDrawingRedo?.()} onDragStart={()=>{onDragStart?.();if(ref.current?.lastRange)ref.current.dragRange={...ref.current.lastRange};}} onDragEnd={()=>{if(ref.current){ref.current.dragRange=null;ref.current.series.applyOptions({});}setViewTick(v=>v+1);}}/>)}{!drawingMode&&!selectedDrawing&&handles}{tables}
   {replayPicker && replayPicker.time!==null && (() => {
     const r=ref.current;
     if(!r)return null;
@@ -731,7 +731,7 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
     const x=coordinateAtLogical(logicalAtTime(replayPicker.time,bars,seconds),slot=>scale.logicalToCoordinate(slot as Logical));
     if(x===null || x<0 || x>scale.width())return null;
     return <div className="inline-replay-marker" style={{left:x,height:r.chart.panes()[0]?.getHeight()}}>
-      <button type="button" aria-label="เน€เธฅเธทเนเธญเธเธเธธเธ”เน€เธฃเธดเนเธก Replay" title="เธฅเธฒเธเน€เธเธทเนเธญเน€เธฅเธทเนเธญเธเธเธธเธ”เน€เธฃเธดเนเธก"
+      <button type="button" aria-label="เลื่อนจุดเริ่ม Replay" title="ลากเพื่อเลื่อนจุดเริ่ม"
         onPointerDown={event=>{if(event.isPrimary&&event.button===0)event.currentTarget.setPointerCapture(event.pointerId)}}
         onPointerMove={event=>{
           if(!event.currentTarget.hasPointerCapture(event.pointerId)||!host.current)return;
@@ -744,10 +744,10 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
           const index=Math.round(logicalAtTime(replayPicker.time!,bars,seconds))+(event.key==='ArrowLeft'?-1:1);
           const bar=bars[index];
           if(bar){event.preventDefault();replayPicker.onPick(bar.time);}
-        }}>โ”</button>
+        }}>↔</button>
     </div>;
   })()}
-  {!replayPicker && !drawingMode && utility==='zoom' && <div className="chart-zoom-drag" aria-label="เธฅเธฒเธเธเธฃเธญเธเน€เธเธทเนเธญเธเธนเธกเธเธฃเธฒเธ"
+  {!replayPicker && !drawingMode && utility==='zoom' && <div className="chart-zoom-drag" aria-label="ลากกรอบเพื่อซูมกราฟ"
     style={{width:ref.current?.chart.timeScale().width(),height:ref.current?.chart.panes()[0]?.getHeight()}}
     onPointerDown={event=>{
       if (!event.isPrimary || event.button!==0)return;
@@ -803,7 +803,7 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
     {liveBid!==undefined&&liveClock&&livePriceMarker.current&&
      <LivePriceCountdown marker={livePriceMarker.current} price={liveBid} seconds={seconds} serverNow={liveClock} calendar={marketInfoFor(symbol).calendar} precision={marketInfoFor(symbol).pricePrecision}/>}
     <div className="live-chart-meta">
-     {shownBar&&<div className="live-ohlc" aria-label="เธฃเธฒเธเธฒเนเธ—เนเธเน€เธ—เธตเธขเธ" data-up={shownBar.close>=shownBar.open}>
+     {shownBar&&<div className="live-ohlc" aria-label="ราคาแท่งเทียน" data-up={shownBar.close>=shownBar.open}>
       {candleTime}{ohlcValues}
      </div>}
      {liveLegend}
@@ -814,7 +814,7 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
      return row&&(showStudyTitles||badge)&&<span className="live-pane-title" key={id}
       data-study-state={badge?.state} data-status-only={!showStudyTitles || undefined}
       role={showStudyTitles ? undefined : 'img'}
-      aria-label={badge ? (showStudyTitles ? badge.label + ' ยท ' : '') + studyStateLabel[badge.state] : undefined}
+      aria-label={badge ? (showStudyTitles ? badge.label + ' · ' : '') + studyStateLabel[badge.state] : undefined}
       style={{top:row.getBoundingClientRect().top-plotTop+5}}>
       <i className="live-study-dot" style={badge ? undefined : {backgroundColor:plot.color}} aria-hidden="true"/>
       {showStudyTitles && <>{plot.indicatorName??plot.name}
@@ -825,8 +825,8 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
    </div>
   </div>
   {drawingMode && paneStudies.length>0 && !readOnlyDrawings && <label className="drawing-pane-select">
-    <span>เธงเธฒเธ”เธเธ</span><select aria-label="เธเนเธญเธเธชเธณเธซเธฃเธฑเธเธงเธฒเธ”" value={activePane} onChange={event=>setDrawingPane(event.target.value)}>
-      <option value="">เธเธฃเธฒเธเธฃเธฒเธเธฒ</option>
+    <span>วาดบน</span><select aria-label="ช่องสำหรับวาด" value={activePane} onChange={event=>setDrawingPane(event.target.value)}>
+      <option value="">กราฟราคา</option>
       {paneStudies.map(([id,plot])=><option key={id} value={id}>{plot.indicatorName||plot.name}</option>)}
     </select>
   </label>}
@@ -836,21 +836,21 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
 
  return <div className={'chart-stage'+(drawingMode?' drawing-active':'')+(expanded?' chart-expanded':'')}>
   <div className="chart-view-tools">
-   {groups.length>0&&<select aria-label="เน€เธฅเธทเธญเธเธญเธญเน€เธ”เธญเธฃเนเธ—เธตเนเธเธฐเธฅเธฒเธเธเธเธเธฃเธฒเธ" value={groups.includes(focus)?focus:'draft'} onChange={e=>setFocus(e.target.value)}>
+   {groups.length>0&&<select aria-label="เลือกออเดอร์ที่จะลากบนกราฟ" value={groups.includes(focus)?focus:'draft'} onChange={e=>setFocus(e.target.value)}>
     {groups.map(g=><option key={g} value={g}>{g==='draft'?'Draft SL / TP':(levels.find(l=>l.tradeId===g||l.orderId===g)?.label.split(' ').slice(0,2).join(' ')||g)}</option>)}
    </select>}
-   <button onClick={()=>ref.current?.chart.timeScale().fitContent()} title="เธ”เธนเธเนเธงเธเธ—เธตเนเน€เธเธดเธ”เนเธฅเนเธงเธ—เธฑเนเธเธซเธกเธ”">Fit</button>
-   <select value={utility} aria-label="เน€เธเธญเธฃเนเน€เธเธญเธฃเนเนเธฅเธฐเธเธนเธก" onChange={event=>chooseUtility(event.target.value as ChartUtility)}>
-    <option value="cross">เธเธฒเธเธเธฒเธ—</option><option value="dot">เธเธธเธ”</option><option value="arrow">เธฅเธนเธเธจเธฃ</option>
-    <option value="demo">เธเธณเน€เธชเธเธญ</option><option value="magic">เน€เธชเนเธเน€เธเนเธเธชเธตเธกเนเธงเธ</option><option value="erase">เธขเธฒเธเธฅเธ</option><option value="zoom">เธฅเธฒเธเธเธฃเธญเธเธเธนเธก</option>
+   <button onClick={()=>ref.current?.chart.timeScale().fitContent()} title="ดูช่วงที่เปิดแล้วทั้งหมด">Fit</button>
+   <select value={utility} aria-label="เคอร์เซอร์และซูม" onChange={event=>chooseUtility(event.target.value as ChartUtility)}>
+    <option value="cross">กากบาท</option><option value="dot">จุด</option><option value="arrow">ลูกศร</option>
+    <option value="demo">นำเสนอ</option><option value="magic">เส้นเน้นสีม่วง</option><option value="erase">ยางลบ</option><option value="zoom">ลากกรอบซูม</option>
    </select>
-   <button onClick={goLatest}>เนเธ—เนเธเธฅเนเธฒเธชเธธเธ”</button>
+   <button onClick={goLatest}>แท่งล่าสุด</button>
    <button onClick={goLatest}>Reset</button>
-   <button onClick={()=>setExpanded(v=>!v)}>{expanded?'เธขเนเธญเธเธฃเธฒเธ':'เธเธขเธฒเธขเธเธฃเธฒเธ'}</button>
+   <button onClick={()=>setExpanded(v=>!v)}>{expanded?'ย่อกราฟ':'ขยายกราฟ'}</button>
    <button onClick={()=>void replaySnapshot('download')}>PNG</button>
-   <button onClick={()=>void replaySnapshot('copy')}>เธเธฑเธ”เธฅเธญเธเธฃเธนเธ</button>
+   <button onClick={()=>void replaySnapshot('copy')}>คัดลอกรูป</button>
    <span className="replay-snapshot-message" role="status">{snapshotMessage}</span>
-   <button aria-pressed={showPineText} onClick={toggleText}>เธเนเธญเธเธงเธฒเธกเธญเธดเธเธ”เธตเน</button>
+   <button aria-pressed={showPineText} onClick={toggleText}>ข้อความอินดี้</button>
    <button aria-pressed={showPineTables} onClick={toggleTables}>Dashboard</button>
   </div>
   <div className="chart-scroll-content" style={{height:Math.max(420,320+paneCount*150)}}>{canvas}</div>
