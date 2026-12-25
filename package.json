@@ -20,7 +20,7 @@
     "lightweight-charts": "^5.0.0",
     "lucide-react": "^1.31.0",
     "papaparse": "^5.5.3",
-    "pinets": "0.13.1",
+    "pinets": "0.13.2",
     "react": "19.2.6",
     "react-dom": "19.2.6",
     "zod": "^3.25.76"

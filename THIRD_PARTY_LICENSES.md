@@ -352,7 +352,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## pinets 0.11.0
+## pinets 0.13.2
 
 License: AGPL-3.0-only. Source: [pinets](https://github.com/LuxAlgo/PineTS).
 
