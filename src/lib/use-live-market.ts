@@ -48,6 +48,8 @@ export function useLiveFeed(retry: number, symbol: MarketSymbol = defaultMarketS
   });
   const minuteCache = useRef(emptyBars);
   const clock = useRef<{utc: number; receivedAt: number} | null>(null);
+  // State, not the clock ref: React may discard a render that only a ref changed, and the bar request would never start.
+  const [clockSymbol, setClockSymbol] = useState<MarketSymbol | null>(null);
   const latestTick = useRef(0);
   const feedSymbol = useRef(symbol);
   if (feedSymbol.current !== symbol) {
@@ -58,6 +60,7 @@ export function useLiveFeed(retry: number, symbol: MarketSymbol = defaultMarketS
     latestTick.current = 0;
   }
   useLayoutEffect(() => {
+    setClockSymbol(null);
     setQuote({quote: null, quoteError: false, sampled: emptyBars});
     setMinutes({rows: emptyBars, minuteError: false, minuteForming: null});
   }, [symbol]);
@@ -80,7 +83,9 @@ export function useLiveFeed(retry: number, symbol: MarketSymbol = defaultMarketS
     function syncSpotClock() {
       if (clock.current && performance.now() - clock.current.receivedAt < 60000) return Promise.resolve();
       return clockRequest ??= spotServerTime(signal).then(utc => {
-        if (!signal.aborted) clock.current = {utc, receivedAt: performance.now()};
+        if (signal.aborted) return;
+        clock.current = {utc, receivedAt: performance.now()};
+        setClockSymbol(symbol);
       }).catch(error => {
         if (!clock.current || signal.aborted) throw error;
       }).finally(() => { clockRequest = undefined; });
@@ -142,7 +147,7 @@ export function useLiveFeed(retry: number, symbol: MarketSymbol = defaultMarketS
       clearTimeout(minuteTimer);
     };
   }, [retry, serverNow, symbol]);
-  return {symbol, clockReady: !isCryptoSymbol(symbol) || clock.current !== null,
+  return {symbol, clockReady: !isCryptoSymbol(symbol) || clockSymbol === symbol,
     ...quoteState, ...minuteState, minuteCache, serverNow, historyCache};
 }
 

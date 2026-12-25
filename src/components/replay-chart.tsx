@@ -10,6 +10,10 @@ import {chartLabelVisible,placeChartLabels} from '../lib/chart-label-layout';
 import {ChartAnalysisBadge, ChartAnalysisMarks, ChartAnalysisSummary, type ChartAnalysisLayer} from './chart-analysis-layer';
 import {ChartHistoryOverlayMarks, ChartHistoryPins} from './desk-history-layer';
 import type {DeskHistoryOverlayData, DeskHistoryPinData} from '../lib/desk-history';
+import {MagicCard, MagicMarks, type MagicChartProps} from './magic-layer';
+import {magicBarsAfter, trackMagicSetup} from '../lib/magic-plan';
+import {drawingsBesidePlan} from '../lib/magic-source';
+import {candleWindow} from '../lib/live-market';
 import './mobile-chart.css';
 import type {PineBand} from '../lib/pine-bands';
 import {LivePriceCountdown,LivePriceMarker} from './live-price-marker';
@@ -84,7 +88,7 @@ export type LiveChartActions = {
  copyPng: () => Promise<void>;
 };
 
-export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=bars,seconds=60,trades,plots:studyPlots,fills:studyFills=noFills,shapes:studyShapes=noShapes,pineDrawings:studyDrawings=noPineDrawings,pineTables:studyTables=noPineTables,barIndexOffset=0,onPrice,replayPicker,follow=true,drawings=[],drawingMode=null,onDrawing,onDrawingChange,onDrawingSelect,onDrawingEdit,selectedDrawing=null,onDrawingCancel,onDrawingDelete,onDrawingRemove,onDrawingUndo,onDrawingRedo,pricePicking=false,levels=noLevels,onLevelPreview,onLevelCommit,onDragStart,calculating=false,magnet=false,strongMagnet=false,onToggleMagnet,confirmDrawingPlacement,hiddenDrawings=false,live=false,compact=false,readOnlyDrawings=false,alertLevels=noAlertLevels,liveActions,liveViewport,appearance,initialView,liveBid,liveClock,liveLegend,analysisLayer,liveStudyBadges,hiddenStudies,onToggleStudy,liveSelection,onHistoryEdge,onLeaveLatest,historyMarkers=noHistoryMarkers,historyOverlay=null,onHistorySelect}:{symbol?:MarketSymbol;bars:Bar[];timeline?:Bar[];seconds?:number;trades:Trade[];plots:PinePlot[];fills?:PineBand[];shapes?:PineShape[];pineDrawings?:PineDrawing[];pineTables?:PineTable[];barIndexOffset?:number;follow?:boolean;onPrice?:(price:number)=>void;replayPicker?:ReplayPicker;drawings?:Drawing[];drawingMode?:DrawingKind|null;onDrawing?:(drawing:Drawing)=>void;onDrawingChange?:(drawing:Drawing)=>void;onDrawingSelect?:(id:string|null)=>void;onDrawingEdit?:(id:string)=>void;selectedDrawing?:string|null;onDrawingCancel?:()=>void;onDrawingDelete?:()=>void;onDrawingRemove?:(id:string)=>void;onDrawingUndo?:()=>void;onDrawingRedo?:()=>void;pricePicking?:boolean;levels?:ChartLevel[];onLevelPreview?:(level:ChartLevel,price:number)=>void;onLevelCommit?:(level:ChartLevel,price:number)=>void;onDragStart?:()=>void;calculating?:boolean;magnet?:boolean;strongMagnet?:boolean;confirmDrawingPlacement?: boolean;onToggleMagnet?:()=>void;hiddenDrawings?:boolean;live?:boolean;compact?:boolean;readOnlyDrawings?:boolean;alertLevels?:number[];liveActions?:Ref<LiveChartActions>;liveViewport?:LiveViewport|null;appearance?:ChartAppearance;initialView?:ChartView|null;liveBid?:number;liveClock?:()=>number;liveLegend?:ReactNode;analysisLayer?:ChartAnalysisLayer;liveStudyBadges?:LiveStudyBadge[];hiddenStudies?:readonly string[];onToggleStudy?:(id:string)=>void;liveSelection?:ReactNode;onHistoryEdge?:()=>void;onLeaveLatest?:()=>void;historyMarkers?:readonly DeskHistoryPinData[];historyOverlay?:DeskHistoryOverlayData|null;onHistorySelect?:(id:string)=>void}){
+export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=bars,seconds=60,trades,plots:studyPlots,fills:studyFills=noFills,shapes:studyShapes=noShapes,pineDrawings:studyDrawings=noPineDrawings,pineTables:studyTables=noPineTables,barIndexOffset=0,onPrice,replayPicker,follow=true,drawings=[],drawingMode=null,onDrawing,onDrawingChange,onDrawingSelect,onDrawingEdit,selectedDrawing=null,onDrawingCancel,onDrawingDelete,onDrawingRemove,onDrawingUndo,onDrawingRedo,pricePicking=false,levels=noLevels,onLevelPreview,onLevelCommit,onDragStart,calculating=false,magnet=false,strongMagnet=false,onToggleMagnet,confirmDrawingPlacement,hiddenDrawings=false,live=false,compact=false,readOnlyDrawings=false,alertLevels=noAlertLevels,liveActions,liveViewport,appearance,initialView,liveBid,liveClock,liveLegend,analysisLayer,magic,liveStudyBadges,hiddenStudies,onToggleStudy,liveSelection,onHistoryEdge,onLeaveLatest,historyMarkers=noHistoryMarkers,historyOverlay=null,onHistorySelect}:{symbol?:MarketSymbol;bars:Bar[];timeline?:Bar[];seconds?:number;trades:Trade[];plots:PinePlot[];fills?:PineBand[];shapes?:PineShape[];pineDrawings?:PineDrawing[];pineTables?:PineTable[];barIndexOffset?:number;follow?:boolean;onPrice?:(price:number)=>void;replayPicker?:ReplayPicker;drawings?:Drawing[];drawingMode?:DrawingKind|null;onDrawing?:(drawing:Drawing)=>void;onDrawingChange?:(drawing:Drawing)=>void;onDrawingSelect?:(id:string|null)=>void;onDrawingEdit?:(id:string)=>void;selectedDrawing?:string|null;onDrawingCancel?:()=>void;onDrawingDelete?:()=>void;onDrawingRemove?:(id:string)=>void;onDrawingUndo?:()=>void;onDrawingRedo?:()=>void;pricePicking?:boolean;levels?:ChartLevel[];onLevelPreview?:(level:ChartLevel,price:number)=>void;onLevelCommit?:(level:ChartLevel,price:number)=>void;onDragStart?:()=>void;calculating?:boolean;magnet?:boolean;strongMagnet?:boolean;confirmDrawingPlacement?: boolean;onToggleMagnet?:()=>void;hiddenDrawings?:boolean;live?:boolean;compact?:boolean;readOnlyDrawings?:boolean;alertLevels?:number[];liveActions?:Ref<LiveChartActions>;liveViewport?:LiveViewport|null;appearance?:ChartAppearance;initialView?:ChartView|null;liveBid?:number;liveClock?:()=>number;liveLegend?:ReactNode;analysisLayer?:ChartAnalysisLayer;magic?:MagicChartProps;liveStudyBadges?:LiveStudyBadge[];hiddenStudies?:readonly string[];onToggleStudy?:(id:string)=>void;liveSelection?:ReactNode;onHistoryEdge?:()=>void;onLeaveLatest?:()=>void;historyMarkers?:readonly DeskHistoryPinData[];historyOverlay?:DeskHistoryOverlayData|null;onHistorySelect?:(id:string)=>void}){
  const hiddenStudyIds=useMemo(()=>new Set(hiddenStudies),[hiddenStudies]);
  const instrument=marketInfoFor(symbol);
  const [priceExpanded,setPriceExpanded]=useState(false);
@@ -141,9 +145,24 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
  const showPineText=appearance?.pineText??replayText,showPineTables=appearance?.pineTables??replayTables;
  function toggleText(){setShowPineText(v=>{try{localStorage.setItem('xau-pine-text',String(!v));}catch{}return !v;});}
  function toggleTables(){setShowPineTables(v=>{try{localStorage.setItem('xau-pine-tables',String(!v));}catch{}return !v;});}
+ const magicView=magic?.plan.view, magicSetup=magicView?.phase==='ready'?magic?.plan.active:undefined;
+ const magicNow=magic?.plan.now;
+ const magicProgress=useMemo(()=>{
+  if(!magicSetup||!magicView?.basis||magicNow===undefined)return undefined;
+  const after=magicBarsAfter(bars,magicView.basis,magicNow);
+  const progress=trackMagicSetup(magicSetup,after);
+  // With no candle after the press, the price at the press already tells if it is inside.
+  return progress.state==='waiting'&&!after.length&&magicSetup.kind==='pullback'&&magicSetup.distanceAtr===0?{state:'in-zone' as const}:progress;
+ },[magicSetup,magicView?.basis,bars,magicNow]);
+ const magicPinned=Boolean(magicSetup&&drawings.some(drawing=>drawing.group===magicView?.pinned[magicSetup.id]));
+ // Very distant levels must not squash the candles.
+ const shownDrawings=magicView&&!magicView.hidden?drawingsBesidePlan(drawings,magicView.pinned):drawings;
+ const magicPrices=magicSetup&&magicView?.basis&&!magicView.hidden
+  ?[magicSetup.stop,magicSetup.entry,magicSetup.tp1,magicSetup.tp2].filter(price=>price!==undefined&&Math.abs(price-magicView.basis!.price)<=magicView.basis!.atr*9).join(','):'';
+ const magicMargin=magicView&&live&&window.matchMedia(compactChartMedia).matches?150:0;
  const [preview,setPreview]=useState<{id:string;price:number}|null>(null);const [autoScaled,setAutoScaled]=useState(true);const labelCanvasRef=useRef<HTMLCanvasElement>(null);const pendingLabelsRef=useRef<{layouts:PineLabelLayout[];w:number;h:number}|null>(null);const activeDrag=useRef<{level:ChartLevel;price:number}|null>(null);const levelRef=useRef({levels,onLevelPreview,onLevelCommit,onDragStart,magnet});levelRef.current={levels,onLevelPreview,onLevelCommit,onDragStart,magnet};
  const pickRef=useRef(replayPicker);pickRef.current=replayPicker;
- const host=useRef<HTMLDivElement>(null);const placementHost=useRef<HTMLDivElement>(null);const ref=useRef<any>(null);const onPriceRef=useRef(onPrice);onPriceRef.current=onPrice;const drawingsRef=useRef({user:drawings,pine:pineDrawings});drawingsRef.current={user:drawings,pine:pineDrawings};const modeRef=useRef(drawingMode);modeRef.current=drawingMode;const overlayActiveRef=useRef(false);overlayActiveRef.current=Boolean(analysisLayer||historyMarkers.length||historyOverlay);const redrawFrame=useRef<number|undefined>(undefined);const [,setViewTick]=useState(0);
+ const host=useRef<HTMLDivElement>(null);const placementHost=useRef<HTMLDivElement>(null);const ref=useRef<any>(null);const onPriceRef=useRef(onPrice);onPriceRef.current=onPrice;const drawingsRef=useRef({user:drawings,pine:pineDrawings});drawingsRef.current={user:drawings,pine:pineDrawings};const modeRef=useRef(drawingMode);modeRef.current=drawingMode;const overlayActiveRef=useRef(false);overlayActiveRef.current=Boolean(analysisLayer||magic?.plan.view||historyMarkers.length||historyOverlay);const redrawFrame=useRef<number|undefined>(undefined);const [,setViewTick]=useState(0);
  useEffect(()=>{
   if(!host.current)return;
   const chart=createChart(host.current,{autoSize:true,layout:{attributionLogo:false,background:{type:ColorType.Solid,color:live?'#0d141e':'#10151d'},textColor:live?'#93a4ba':'#8f9caf',fontSize:12,fontFamily:"'Segoe UI',sans-serif",panes:{separatorColor:'#2b3442',separatorHoverColor:'#46546a',enableResize:true}},grid:{vertLines:{color:live?'#1a2635':'#19212c'},horzLines:{color:live?'#1a2635':'#19212c'}},crosshair:{mode:0,vertLine:{color:'#778495',labelBackgroundColor:'#344155'},horzLine:{color:'#778495',labelBackgroundColor:'#344155'}},timeScale:{timeVisible:true,secondsVisible:false,tickMarkFormatter:(t:any,type:number)=>{const d=typeof t==='number'?new Date(t*1000):new Date(Date.UTC(t.year,t.month-1,t.day));return type>=3?(isMt5FeedSymbol(symbol)?rawTickTime:tickTime).format(d):(isMt5FeedSymbol(symbol)?rawTickDate:tickDate).format(d)},borderColor:'#293241',rightOffset:35,barSpacing:7,minBarSpacing:live?.001:.5,shiftVisibleRangeOnNewBar:false,allowShiftVisibleRangeOnWhitespaceReplacement:false},rightPriceScale:{minimumWidth:live?66:0,borderColor:'#293241',scaleMargins:{top:.12,bottom:.1}},localization:{priceFormatter:(v:number)=>formatMarketPrice(symbol,v),timeFormatter:(t:any)=>(isMt5FeedSymbol(symbol)?rawDateFmt:dateFmt).format(new Date(Number(t)*1000))}});
@@ -257,7 +276,24 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
   }
   r.data=colored;r.count=bars.length;r.offset=barIndexOffset;setViewTick(v=>v+1);
  },[colored,barColors,follow,barIndexOffset,live,liveViewport,seconds]);
- useEffect(()=>{const r=ref.current;if(!r)return;r.series.applyOptions({autoscaleInfoProvider:(base:Function)=>{const info=base();if(!info)return info;if(r.dragRange)return {...info,priceRange:r.dragRange};const selected=levels.some(l=>(l.tradeId||l.orderId||'draft')===focus)?focus:'draft';const prices=levels.filter(l=>(l.tradeId||l.orderId||'draft')===selected).map(l=>l.price).filter(p=>Number.isFinite(p)&&p>0);const range={minValue:Math.min(info.priceRange.minValue,...prices),maxValue:Math.max(info.priceRange.maxValue,...prices)};r.lastRange=range;return {...info,priceRange:range};}});setViewTick(v=>v+1)},[levels,focus]);
+ useEffect(()=>{const r=ref.current;if(!r)return;r.series.applyOptions({autoscaleInfoProvider:(base:Function)=>{const info=base();if(!info)return info;if(r.dragRange)return {...info,priceRange:r.dragRange};const selected=levels.some(l=>(l.tradeId||l.orderId||'draft')===focus)?focus:'draft';const prices=levels.filter(l=>(l.tradeId||l.orderId||'draft')===selected).map(l=>l.price).filter(p=>Number.isFinite(p)&&p>0);if(magicPrices)prices.push(...magicPrices.split(',').map(Number));const range={minValue:Math.min(info.priceRange.minValue,...prices),maxValue:Math.max(info.priceRange.maxValue,...prices)};r.lastRange=range;return {...info,priceRange:range,...(magicMargin?{margins:{above:0,below:magicMargin}}:{})};}});setViewTick(v=>v+1)},[levels,focus,magicPrices,magicMargin]);
+ useEffect(()=>{
+  const current=ref.current;
+  if(!current||!magicSetup||magicView?.hidden||magicPinned)return;
+  const lines=([[magicSetup.entry,'#8a6f35'],[magicSetup.stop,'#a83a4a'],[magicSetup.tp1,'#1e8573'],[magicSetup.tp2,'#1e8573']] as const)
+   .flatMap(([price,color])=>price===undefined?[]:[current.series.createPriceLine({price,color,lineVisible:false,axisLabelVisible:true,title:''})]);
+  return()=>{if(ref.current===current)for(const line of lines)current.series.removePriceLine(line)};
+ },[magicSetup,magicView?.hidden,magicPinned]);
+ // Frame the plan once: recent candles beside the card and room ahead for the path.
+ const magicFocus=magicView?.basis?magicView.id:0;
+ useEffect(()=>{
+  const r=ref.current,width=host.current?.clientWidth;
+  if(!r||!magicFocus||!width||!bars.length)return;
+  const last=bars.length-1,wide=width>=720;
+  const bar=wide?(width-346)/125:width/63;
+  r.chart.timeScale().setVisibleLogicalRange(wide?{from:last-90-346/bar,to:last+35}:{from:last-45,to:last+18});
+  restoreAutoScale();
+ },[magicFocus]);
  const alertPrices=alertLevels.join(',');
  useEffect(()=>{
   const current=ref.current;
@@ -414,7 +450,7 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
  },[pineDrawings,timeline,seconds,barIndexOffset]);
  const overlay=(()=>{
   const r=ref.current;
-  if(!r||!host.current||(!pineDrawings.length&&!analysisLayer&&!historyMarkers.length&&!historyOverlay))return null;
+  if(!r||!host.current||(!pineDrawings.length&&!analysisLayer&&!magicView&&!historyMarkers.length&&!historyOverlay))return null;
   const scale=(r.chart as IChartApi).timeScale();
   const w=scale.width(),h=host.current.clientHeight;
   const narrow = live && window.matchMedia(compactChartMedia).matches;
@@ -564,6 +600,12 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
        rightInset={analysisInset} yAt={price=>r.series.priceToCoordinate(price)}/>;
   const historyPins = historyMarkers.length ? <ChartHistoryPins pins={historyMarkers} selectedId={historyOverlay?.id}
        width={w} height={paneHeight} rightInset={analysisInset} xAt={timeXAt} onSelect={onHistorySelect}/> : null;
+  const magicWide=w>=640;
+  const magicMarks=magic&&magicView&&!magicView.hidden&&magicView.phase!=='failed'&&<MagicMarks plan={magic.plan} setup={magicSetup} progress={magicProgress}
+       pinned={magicPinned} width={w} height={paneHeight} leftInset={magicWide&&!magicView.collapsed?338:0} rightInset={analysisInset} narrow={!magicWide}
+       lastX={bars.length?scale.logicalToCoordinate((bars.length-1) as Logical):null} lastPrice={bars.at(-1)?.close??0} barWidth={scale.options().barSpacing}
+       xAt={time=>scale.timeToCoordinate(time as UTCTimestamp)??coordinateAtLogical(logicalAtTime(time,timeline,seconds)-barIndexOffset,barX)}
+       yAt={price=>r.series.priceToCoordinate(price)}/>;
   pendingLabelsRef.current={layouts:labelLayouts,w,h:paneHeight};
   if(labelCanvasRef.current)drawPineLabelsCanvas(labelCanvasRef.current,labelLayouts,w,paneHeight);
   return <>
@@ -577,6 +619,7 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
    <canvas ref={labelCanvasRef} className="pine-label-canvas"
     style={{width:w,height:paneHeight}} data-label-count={labelLayouts.length}
     data-fibo-label-count={labelLayouts.filter(l=>l.isFibo).length} aria-hidden="true"/>
+   {magicMarks}
    {analysisLayer && <ChartAnalysisBadge layer={analysisLayer} right={host.current.clientWidth-w+analysisInset+8}/>}
     {analysisLayer && <ChartAnalysisSummary layer={analysisLayer}/>}
   </>})();
@@ -723,7 +766,7 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
  }
  const brandMarkBottom=(ref.current?.chart.timeScale().height()||26)+brandMarkInset;
  const canvas = <>
-  <div className="chart-canvas" data-chart-utility={drawingMode?"cross":utility} ref={host} tabIndex={live?0:undefined} aria-label={'กราฟแท่งเทียน '+marketInfoFor(symbol).label+' พร้อมอินดิเคเตอร์'}/>{overlay}{drawingPanes.map(pane=><ChartDrawings key={pane.id} api={ref.current} pane={pane.id ? pane : undefined} host={host.current} controlsHost={placementHost.current} confirmPlacement={live || confirmDrawingPlacement} readOnly={Boolean(replayPicker)||readOnlyDrawings||Boolean(drawingMode&&pane.id!==activePane)} keyboardOwner={pane.id===keyboardPane} timeline={timeline} offset={barIndexOffset} seconds={seconds} drawings={drawings.filter(d=>(d.pane??'')===pane.id)} mode={pane.id===activePane ? drawingMode : null} hidden={hiddenDrawings} magnet={magnet} strongMagnet={strongMagnet} onToggleMagnet={onToggleMagnet} selected={selectedDrawing} pricePicking={pricePicking} onSelect={id=>onDrawingSelect?.(id)} onEdit={onDrawingEdit} onErase={!drawingMode && utility==='erase' ? onDrawingRemove : undefined} onCreate={d=>onDrawing?.(d)} onChange={d=>onDrawingChange?.(d)} onCancel={()=>onDrawingCancel?.()} onDelete={()=>onDrawingDelete?.()} onUndo={()=>onDrawingUndo?.()} onRedo={()=>onDrawingRedo?.()} onDragStart={()=>{onDragStart?.();if(ref.current?.lastRange)ref.current.dragRange={...ref.current.lastRange};}} onDragEnd={()=>{if(ref.current){ref.current.dragRange=null;ref.current.series.applyOptions({});}setViewTick(v=>v+1);}}/>)}{!drawingMode&&!selectedDrawing&&handles}{tables}
+  <div className="chart-canvas" data-chart-utility={drawingMode?"cross":utility} ref={host} tabIndex={live?0:undefined} aria-label={'กราฟแท่งเทียน '+marketInfoFor(symbol).label+' พร้อมอินดิเคเตอร์'}/>{overlay}{drawingPanes.map(pane=><ChartDrawings key={pane.id} api={ref.current} pane={pane.id ? pane : undefined} host={host.current} controlsHost={placementHost.current} confirmPlacement={live || confirmDrawingPlacement} readOnly={Boolean(replayPicker)||readOnlyDrawings||Boolean(drawingMode&&pane.id!==activePane)} keyboardOwner={pane.id===keyboardPane} timeline={timeline} offset={barIndexOffset} seconds={seconds} drawings={shownDrawings.filter(d=>(d.pane??'')===pane.id)} mode={pane.id===activePane ? drawingMode : null} hidden={hiddenDrawings} magnet={magnet} strongMagnet={strongMagnet} onToggleMagnet={onToggleMagnet} selected={selectedDrawing} pricePicking={pricePicking} onSelect={id=>onDrawingSelect?.(id)} onEdit={onDrawingEdit} onErase={!drawingMode && utility==='erase' ? onDrawingRemove : undefined} onCreate={d=>onDrawing?.(d)} onChange={d=>onDrawingChange?.(d)} onCancel={()=>onDrawingCancel?.()} onDelete={()=>onDrawingDelete?.()} onUndo={()=>onDrawingUndo?.()} onRedo={()=>onDrawingRedo?.()} onDragStart={()=>{onDragStart?.();if(ref.current?.lastRange)ref.current.dragRange={...ref.current.lastRange};}} onDragEnd={()=>{if(ref.current){ref.current.dragRange=null;ref.current.series.applyOptions({});}setViewTick(v=>v+1);}}/>)}{!drawingMode&&!selectedDrawing&&handles}{tables}
   {replayPicker && replayPicker.time!==null && (() => {
     const r=ref.current;
     if(!r)return null;
@@ -786,6 +829,16 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
    aria-label="ปรับแกนราคาอัตโนมัติ (Auto)" aria-pressed={autoScaled} data-auto-scale={autoScaled?'true':'false'}
    title={autoScaled?'แกนราคาอัตโนมัติเปิดอยู่':'แตะเพื่อคืนค่าแกนราคาอัตโนมัติ'}
    onClick={restoreAutoScale}>Auto</button>
+  {magic&&magicView&&(()=>{
+   const r=ref.current;
+   if(!r||!host.current)return null;
+   const plotWidth=r.chart.timeScale().width(),pane=r.chart.panes()[0].getHeight(),narrow=plotWidth<640;
+   const top=live?60:12;
+   return <MagicCard magic={magic} progress={magicProgress} pinned={magicPinned} narrow={narrow} label={instrument.label}
+    time={'แท่งปิดล่าสุด '+(magicView.mode==='replay'&&isMt5FeedSymbol(symbol)?rawDateFmt:dateFmt).format(Math.min(magicView.asOf,candleWindow(magicView.lastBarTime,seconds,instrument.calendar).close)*1000)}
+    style={narrow?{left:6,width:plotWidth-12,bottom:host.current.clientHeight-pane+6,maxHeight:Math.min(pane-50,pane*.72)}
+     :{left:10,top,width:320,maxHeight:Math.max(220,host.current.clientHeight-top-40)}}/>;
+  })()}
  </>;
 
  const ohlcValues=shownBar&&<div>{prices.map(([key,label,description])=><span key={key} aria-label={description} data-price={key}>

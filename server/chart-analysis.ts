@@ -1,6 +1,7 @@
 import type {Connect, Plugin} from 'vite';
 import {Buffer} from 'node:buffer';
 import {MAX_CHART_ANALYSIS_BODY_BYTES} from './chart-analysis-limits.ts';
+import {OPENROUTER_MODEL, OPENROUTER_URL} from './magic-plan.ts';
 import {analysisPlanSchema, chartAnalysisSchema, CHART_ANALYSIS_TIMEOUTS, analysisPeriods, chartAnalysisContextPeriods, resolveChartAnalysisPath, reviewAnalysisPlan, verifyChartAnalysisRefs, type ChartAnalysis, type ChartAnalysisResult} from '../src/lib/chart-analysis.ts';
 import {selectAnalysisRules, selectRuleRefs} from './analysis-rules.ts';
 import {chartDeskSections, isTradingDesk} from '../src/lib/chart-analysis-desk.ts';
@@ -9,6 +10,7 @@ import {deriveDeskStructure} from '../src/lib/desk-chart-structure.ts';
 const providers = {
   go: {url: 'https://opencode.ai/inference/go/openai/v1/chat/completions', model: 'deepseek-v4.1-flash'},
   free: {url: 'https://opencode.ai/inference/openai/v1/chat/completions', model: 'deepseek-v4.1-flash-free'},
+  openrouter: {url: OPENROUTER_URL, model: OPENROUTER_MODEL},
 } as const;
 type Provider = keyof typeof providers;
 
@@ -140,7 +142,7 @@ export type ChartAnalysisPhase = 'headers' | 'body' | 'done';
 export type ChartAnalysisFailure = 'none' | 'http' | 'parse' | 'empty' | 'transport' |
   'headers-timeout' | 'body-timeout' | 'aborted' | 'unknown';
 export type ChartAnalysisTiming = {
-  provider: 'go' | 'free';
+  provider: Provider;
   /** null until response headers arrive. */
   status: number | null;
   /** Phase reached before success/failure; 'done' only for a parsed plan. */
@@ -203,12 +205,13 @@ export async function analyzeChart(chart: ChartAnalysis, key: string, primary: P
   ];
   async function request(provider: Provider) {
     const {url, model} = providers[provider];
-    const body = JSON.stringify({model, messages, max_tokens: desk ? 3000 : 1800, reasoning_effort: 'none', stream: false,
+    const body = JSON.stringify({model, messages, max_tokens: desk ? 3000 : 1800, stream: false,
+      ...(provider === 'openrouter' ? {reasoning: {enabled: false}} : {reasoning_effort: 'none'}),
       response_format: {type: 'json_object'}});
     const requestBytes = new TextEncoder().encode(body).byteLength;
     const started = performance.now();
-    const timeoutSignal = AbortSignal.timeout(options.timeoutMs ?? (provider === 'go'
-      ? CHART_ANALYSIS_TIMEOUTS.goMs : CHART_ANALYSIS_TIMEOUTS.freeMs));
+    const timeoutSignal = AbortSignal.timeout(options.timeoutMs ?? (provider === 'free'
+      ? CHART_ANALYSIS_TIMEOUTS.freeMs : CHART_ANALYSIS_TIMEOUTS.goMs));
     let timeoutFired = false;
     timeoutSignal.addEventListener('abort', () => { timeoutFired = true; }, {once: true});
     let status: number | null = null;
@@ -222,7 +225,8 @@ export async function analyzeChart(chart: ChartAnalysis, key: string, primary: P
       const response = await send(url, {
         method: 'POST', redirect: 'manual', signal: timeoutSignal,
         headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + key,
-          'User-Agent': 'XAUUSDreplay-chart-analysis/1.0', 'x-opencode-session': session},
+          'User-Agent': 'XAUUSDreplay-chart-analysis/1.0',
+          ...(provider === 'openrouter' ? {} : {'x-opencode-session': session})},
         body,
       });
       status = response.status;
@@ -315,6 +319,18 @@ export async function analyzeChart(chart: ChartAnalysis, key: string, primary: P
     }
   }
 
+  if (primary === 'openrouter') {
+    try { return await request('openrouter'); }
+    catch (error) {
+      const status = error instanceof Error && typeof error.cause === 'number' ? error.cause : 0;
+      if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError'))
+        throw new Error('OpenRouter ใช้เวลานานเกินไป กรุณาลองใหม่');
+      throw new Error(status === 401 || status === 403 ? 'คีย์ OpenRouter ใช้ไม่ได้ กรุณาตรวจคีย์'
+        : status === 402 ? 'เครดิต OpenRouter หมด กรุณาเติมเครดิต'
+          : status === 429 ? 'OpenRouter จำกัดการเรียกใช้ชั่วคราว กรุณาลองใหม่'
+            : 'OpenRouter ไม่พร้อมใช้งาน กรุณาลองใหม่');
+    }
+  }
   if (primary === 'go') {
     try {
       // Go is the configured provider. Never hide a Go entitlement or quota

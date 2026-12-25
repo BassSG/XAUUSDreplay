@@ -2,6 +2,7 @@ import {build, defineConfig, loadEnv, type Plugin} from 'vite';
 import react from '@vitejs/plugin-react';
 import {liveBridge} from './server/live-bridge';
 import {chartAnalysisBridge} from './server/chart-analysis';
+import {magicBridge} from './server/magic-plan';
 import {deskCalendarBridge} from './server/desk-calendar';
 import {taproWebhookBridge} from './server/tapro-webhook';
 // The opaque-origin Pine worker takes a standalone bundle in development too.
@@ -22,13 +23,14 @@ function livePineDevBundle(): Plugin {
 }
 export default defineConfig(({mode}) => {
   const env = loadEnv(mode, process.cwd(), 'XAU_CHART_ANALYSIS_');
+  const openRouterKey = loadEnv(mode, process.cwd(), 'OPENROUTER_').OPENROUTER_API_KEY?.trim() ?? '';
   const taproEnv = loadEnv(mode, process.cwd(), 'TAPRO_');
   return {
     base: '/XAUUSDreplay/',
     plugins: [react(), liveBridge(), livePineDevBundle(), deskCalendarBridge(),
-      taproWebhookBridge({token: taproEnv.TAPRO_WEBHOOK_TOKEN?.trim() ?? ''}), chartAnalysisBridge({
-      key: env.XAU_CHART_ANALYSIS_KEY?.trim() ?? '',
-      primary: env.XAU_CHART_ANALYSIS_PRIMARY === 'go' ? 'go' : 'free',
+      taproWebhookBridge({token: taproEnv.TAPRO_WEBHOOK_TOKEN?.trim() ?? ''}), magicBridge(openRouterKey), chartAnalysisBridge({
+      key: openRouterKey || (env.XAU_CHART_ANALYSIS_KEY?.trim() ?? ''),
+      primary: openRouterKey ? 'openrouter' : env.XAU_CHART_ANALYSIS_PRIMARY === 'go' ? 'go' : 'free',
     })],
     worker: {format: 'iife'},
     build: {target: 'es2022', sourcemap: false},

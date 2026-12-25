@@ -1,11 +1,13 @@
 import {analyzeChart} from './chart-analysis.ts';
 import {handleDeskCalendarRequest} from './desk-calendar.ts';
+import {answerMagic} from './magic-plan.ts';
 import {MAX_CHART_ANALYSIS_BODY_BYTES} from './chart-analysis-limits.ts';
 import {chartAnalysisSchema} from '../src/lib/chart-analysis.ts';
 
 type Env = {
   XAU_CHART_ANALYSIS_KEY?: string;
   ANALYSIS_PRIMARY?: string;
+  OPENROUTER_API_KEY?: string;
   ANALYSIS_LIMIT: {limit: (options: {key: string}) => Promise<{success: boolean}>};
 };
 
@@ -39,14 +41,20 @@ export async function handleChartAnalysis(request: Request, env: Env, send: type
     'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Cache-Control': 'no-store', Vary: 'Origin',
   };
   const reply = (status: number, body: object) => Response.json(body, {status, headers});
-  if (new URL(request.url).pathname !== '/api/chart-analysis') return new Response(null, {status: 404});
+  const magic = new URL(request.url).pathname === '/api/magic';
+  if (!magic && new URL(request.url).pathname !== '/api/chart-analysis') return new Response(null, {status: 404});
   if (request.headers.get('Origin') !== webOrigin) return new Response(null, {status: 403});
   if (request.method === 'OPTIONS') return new Response(null, {status: 204, headers});
   if (request.method !== 'POST' || request.headers.get('Content-Type')?.split(';')[0].trim() !== 'application/json')
     return reply(405, {error: 'คำขอวิเคราะห์ไม่ถูกต้อง'});
   const limit = await env.ANALYSIS_LIMIT.limit({key: request.headers.get('CF-Connecting-IP') || 'unknown'});
   if (!limit.success) return reply(429, {error: 'ส่งคำขอถี่เกินไป กรุณารอสักครู่'});
-  if (!env.XAU_CHART_ANALYSIS_KEY)
+  if (magic) {
+    const raw = await readBounded(request.body).catch(() => '');
+    if (raw === null) return reply(413, {error: 'ข้อมูลกราฟใหญ่เกินไป'});
+    return reply(...await answerMagic(raw, env.OPENROUTER_API_KEY, send));
+  }
+  if (!env.OPENROUTER_API_KEY && !env.XAU_CHART_ANALYSIS_KEY)
     return reply(503, {error: 'บริการวิเคราะห์ยังไม่พร้อมใช้งาน'});
   let chart;
   try {
@@ -69,8 +77,10 @@ export async function handleChartAnalysis(request: Request, env: Env, send: type
         throw error;
       }
     };
-    const result = await analyzeChart(chart.data, env.XAU_CHART_ANALYSIS_KEY,
-      env.ANALYSIS_PRIMARY === 'go' ? 'go' : 'free', upstream);
+    const result = env.OPENROUTER_API_KEY
+      ? await analyzeChart(chart.data, env.OPENROUTER_API_KEY, 'openrouter', upstream)
+      : await analyzeChart(chart.data, env.XAU_CHART_ANALYSIS_KEY!,
+        env.ANALYSIS_PRIMARY === 'go' ? 'go' : 'free', upstream);
     return reply(200, result);
   } catch (error) {
     return reply(503, {error: (error as Error).message});

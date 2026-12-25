@@ -333,7 +333,7 @@ export const deskPlanSchema = z.object({
 export type DeskPlan = z.infer<typeof deskPlanSchema>;
 
 export const chartAnalysisResultSchema = analysisPlanSchema.extend({
-  provider: z.enum(['go', 'free']),
+  provider: z.enum(['go', 'free', 'openrouter']),
   modelId: z.string().trim().min(1).max(80).optional().catch(undefined),
   promptHash: z.string().regex(/^[a-f0-9]{64}$/).optional().catch(undefined),
   rules: z.array(z.object({id: z.string(), title: z.string(), source: z.string(), page: z.string()})).max(8).optional(),

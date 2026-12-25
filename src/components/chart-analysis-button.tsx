@@ -1,4 +1,4 @@
-import {useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties} from 'react';
+import {useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject} from 'react';
 import {Loader2, Sparkles, X} from 'lucide-react';
 import type {ChartAnalysisLayerContent} from './chart-analysis-layer';
 import {
@@ -26,6 +26,7 @@ import {deskEntryPlan, type DeskEntryResult} from '../lib/desk-entry-plan';
 import {deskWatchBrief} from '../lib/desk-watch-brief';
 import {buildDeskHistoryBasis, buildDeskHistorySnapshot, type DeskHistoryContext} from '../lib/desk-history';
 import type {DeskHistoryController} from '../lib/use-desk-history';
+import type {MagicPlan, MagicStart} from '../lib/use-magic-plan';
 import {ChartAnalysisRegister} from './chart-analysis-register';
 import {DeskAnalysisReport} from './chart-analysis-desk-panel';
 import {DeskHistoryDialog, DeskHistoryPanel, HistoryTrigger} from './chart-analysis-history';
@@ -73,8 +74,16 @@ const endpoint = local ? import.meta.env.BASE_URL + 'api/chart-analysis'
   : 'https://xauusd-replay-analysis.bass1135.workers.dev/api/chart-analysis';
 const biasNames = {long: 'ให้น้ำหนักฝั่ง Long', short: 'ให้น้ำหนักฝั่ง Short', wait: 'รอดู'};
 
-export default function ChartAnalysisButton({capture, loadContext, desk, deskQuote, marketNow, disabled, beforeRun, onBegin, onPublish, history}: {
+export type MagicActions = {run: () => void; report: () => void};
+const modelNames = {openrouter: 'DeepSeek V4.1 Flash · OpenRouter', free: 'DeepSeek V4.1 Flash Free', go: 'DeepSeek V4.1 Flash · Go'};
+
+export default function ChartAnalysisButton({capture, magic, magicSource, magicActions, loadContext, desk, deskQuote, marketNow, disabled, beforeRun, onBegin, onPublish, history}: {
   capture: () => ChartAnalysis | null; disabled?: boolean; beforeRun?: () => void;
+  magic: MagicPlan;
+  /** Everything on the open chart that the captured snapshot does not carry. */
+  magicSource: (chart: ChartAnalysis) => Pick<MagicStart, 'bars' | 'drawings' | 'livePrice'>;
+  /** Lets the plan card on the chart use the same actions as this button. */
+  magicActions: RefObject<MagicActions | null>;
   desk?: boolean;
   deskQuote?: ChartAnalysis['bidAsk'];
   marketNow?: () => number;
@@ -278,6 +287,38 @@ export default function ChartAnalysisButton({capture, loadContext, desk, deskQuo
     });
   }
 
+  /** The plan card needs no report, but the press must still reach the desk history. */
+  async function rememberPress(captured: ChartAnalysis, token: ReturnType<typeof beginHistoryClick>) {
+    if (!token || !history) return;
+    const controller = new AbortController();
+    activeRequest.current = controller;
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(7500)]);
+    const sources = await loadSources(captured, signal);
+    if (controller.signal.aborted) return;
+    const chart = sources.length ? withChartAnalysisContext(captured, sources) : captured;
+    const result = deskEntryPlan(chart, chart.mode === 'live'
+      ? {now: marketNow?.() ?? chart.asOf, quote: chart.bidAsk} : undefined);
+    const watch = deskWatchBrief(chart, result);
+    const anchorBarTime = chart.lastClosedTime ?? chart.bars.at(-1)?.time;
+    if (!anchorBarTime) return;
+    void history.save({
+      id: token.id, context: token.context, anchorBarTime,
+      ...(chart.lastClosedAt !== undefined ? {anchorBarCloseAt: chart.lastClosedAt} : {}),
+      asOf: chart.asOf, clickedAt: token.clickedAt,
+      snapshot: buildDeskHistorySnapshot(watch), basis: buildDeskHistoryBasis(watch, chart.pricePrecision ?? 2),
+    });
+  }
+
+  async function loadSources(captured: ChartAnalysis, signal: AbortSignal): Promise<ChartAnalysisContextSource[]> {
+    if (!loadContext) return [];
+    const deadline = new Promise<ChartAnalysisContextSource['bars']>(resolve =>
+      signal.addEventListener('abort', () => resolve([]), {once: true}));
+    return Promise.all(chartAnalysisContextPeriods(captured).map(async period => ({
+      timeframeSeconds: analysisPeriods[period],
+      bars: await Promise.race([loadContext(period, captured, signal).catch(() => []), deadline]),
+    })));
+  }
+
   async function request(captured: ChartAnalysis, historyToken?: ReturnType<typeof beginHistoryClick>) {
     if (running.current) return;
     running.current = true;
@@ -297,14 +338,8 @@ export default function ChartAnalysisButton({capture, loadContext, desk, deskQuo
       let chart = captured;
       const contextPeriods = chartAnalysisContextPeriods(captured);
       if (loadContext && contextPeriods.length) {
-        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(7500)]);
-        const deadline = new Promise<ChartAnalysisContextSource['bars']>(resolve =>
-          signal.addEventListener('abort', () => resolve([]), {once: true}));
-        const sources = await Promise.all(contextPeriods.map(async period => ({
-          timeframeSeconds: analysisPeriods[period],
-          bars: await Promise.race([loadContext(period, captured, signal).catch(() => []), deadline]),
-        })));
-        chart = withChartAnalysisContext(captured, sources);
+        chart = withChartAnalysisContext(captured, await loadSources(captured,
+          AbortSignal.any([controller.signal, AbortSignal.timeout(7500)])));
       }
       if (controller.signal.aborted) return;
       let finalChart = chart;
@@ -412,12 +447,27 @@ export default function ChartAnalysisButton({capture, loadContext, desk, deskQuo
     }
   }
 
-  function open() {
+  function runMagic() {
+    if (disabled || magic.busy || running.current) return;
+    beforeRun?.();
+    const chart = capture();
+    if (!chart) { setError('ข้อมูลกราฟยังไม่พร้อม กรุณาลองใหม่'); return; }
+    const historyToken = beginHistoryClick(chart);
+    history?.select(null);
+    setHistoryOpen(false);
+    setError('');
+    onBegin();
+    activeRequest.current?.abort();
+    void magic.start({chart, ...magicSource(chart), loadContext});
+    void rememberPress(chart, historyToken).catch(() => {});
+  }
+
+  function open(remember = true) {
     if (running.current || loading) return;
     beforeRun?.();
     const chart = capture();
     if (!chart && !desk) { setError('ข้อมูลกราฟยังไม่พร้อม กรุณาลองใหม่'); return; }
-    const historyToken = beginHistoryClick(chart);
+    const historyToken = remember ? beginHistoryClick(chart) : null;
     history?.select(null);
     setHistoryOpen(false);
     showReport();
@@ -432,6 +482,10 @@ export default function ChartAnalysisButton({capture, loadContext, desk, deskQuo
     setRegisterError('');
     if (chart) void request(chart, historyToken);
   }
+
+  useEffect(() => {
+    magicActions.current = {run: runMagic, report: () => open(false)};
+  });
 
   const chartContext = snapshot && <>
       <p className="muted">{snapshot.label ?? snapshot.symbol ?? 'สินทรัพย์'} · {snapshot.mode === 'live' ? 'Live' : 'Replay'} · TF&nbsp;
@@ -461,6 +515,7 @@ export default function ChartAnalysisButton({capture, loadContext, desk, deskQuo
 
   if (!local && !production) return null;
 
+  const busy = loading || magic.busy;
   const historyContextLabel = history?.context
     ? history.context.symbol + ' · ' + timeframeLabel(history.context.timeframeSeconds) + ' · ' +
       (history.context.mode === 'live' ? 'Live' : 'Replay') + ' · ' +
@@ -468,12 +523,12 @@ export default function ChartAnalysisButton({capture, loadContext, desk, deskQuo
     : '';
 
   return <>
-    <span className={'chart-analysis-trigger' + (desk ? ' chart-analysis-trigger-desk' : '')} data-loading={loading || undefined}>
-      <button type="button" className="chart-analysis-icon" aria-label={loading ? 'กำลังวิเคราะห์กราฟ' : 'ปุ่มวิเศษ · วิเคราะห์กราฟ'}
-        aria-busy={loading} title={loading ? 'กำลังวิเคราะห์' : 'ปุ่มวิเศษ · วิเคราะห์กราฟ'}
-        disabled={disabled || loading} onClick={open}>
-        {loading ? <Loader2 className="chart-analysis-spinner" size={20} aria-hidden="true"/> : <Sparkles size={20} aria-hidden="true"/>}
-        {desk && <span className="chart-analysis-trigger-label">ปุ่มวิเศษ</span>}
+    <span className="chart-analysis-trigger chart-analysis-trigger-desk" data-loading={busy || undefined}>
+      <button type="button" className="chart-analysis-icon" aria-label={busy ? 'กำลังวางแผนบนกราฟ' : 'ปุ่มวิเศษ · วางแผนบนกราฟ'}
+        aria-busy={busy} title={busy ? 'กำลังวางแผน' : 'ปุ่มวิเศษ · กดครั้งเดียว วางแผนให้บนกราฟนี้'}
+        disabled={disabled || busy} onClick={runMagic}>
+        {busy ? <Loader2 className="chart-analysis-spinner" size={20} aria-hidden="true"/> : <Sparkles size={20} aria-hidden="true"/>}
+        <span className="chart-analysis-trigger-label">ปุ่มวิเศษ</span>
       </button>
       {loading && <span className="chart-analysis-loading" role="status" aria-live="polite">กำลังวิเคราะห์</span>}
       {(registerError || (error && !loading)) && <span className="chart-analysis-load-error" role="alert"
@@ -490,10 +545,13 @@ export default function ChartAnalysisButton({capture, loadContext, desk, deskQuo
       <header className="modal-head">
         <h2>{desk ? 'Trading Desk' : 'ปุ่มวิเศษ'}</h2>
         <div className="desk-dialog-actions">
-          {desk && <button type="button" onClick={open} disabled={loading} className="desk-refresh">วิเคราะห์ใหม่</button>}
+          {desk && <button type="button" onClick={() => open()} disabled={loading} className="desk-refresh">วิเคราะห์ใหม่</button>}
           <form method="dialog"><button type="submit" className="icon-button" aria-label="ปิด"><X size={20}/></button></form>
         </div>
       </header>
+      {magic.view?.phase === 'ready' && <p className="magic-report-note">
+        รายงานนี้ใช้กติกาเฝ้า M15 รอ M5 แยกจากแผนวิเศษบนกราฟ ทิศและราคาจึงต่างกันได้ · ถ้าสองแผนสวนกัน ให้ถือว่ายังไม่ชัดและรอก่อน
+      </p>}
       {desk && snapshot && outlook && entry && brief && <DeskAnalysisReport chart={snapshot} answer={answer}
         outlook={outlook} entry={entry} brief={brief} collection={collection}/>}
       {desk && !snapshot && !loading && <div className="desk-executive" data-desk-phase="unavailable">
@@ -506,8 +564,7 @@ export default function ChartAnalysisButton({capture, loadContext, desk, deskQuo
         {entry && 'รายงานเสริม · '}{error}</p>}
       {snapshot && (desk ? <details className="desk-diagnostics chart-analysis-context">
         <summary>รายละเอียดข้อมูลกราฟและโมเดล</summary>
-        {answer && <p className="chart-analysis-model">{answer.provider === 'free'
-          ? 'DeepSeek V4.1 Flash Free' : 'DeepSeek V4.1 Flash · Go'}</p>}
+        {answer && <p className="chart-analysis-model">{modelNames[answer.provider]}</p>}
         {answer?.blocked && <p className="muted" data-desk-ai-blocked>
           AI เสนอแผนไม่ผ่านการตรวจเส้น: {answer.blocked} · รายงานหลักใช้แท่ง OHLC
         </p>}
@@ -519,7 +576,7 @@ export default function ChartAnalysisButton({capture, loadContext, desk, deskQuo
         const visibleAnswer = answer;
         const steps = analysisSteps(visibleAnswer, marks, snapshot.pricePrecision ?? 2, path);
         return <section aria-live="polite">
-          <p className="chart-analysis-model">{answer.provider === 'free' ? 'DeepSeek V4.1 Flash Free' : 'DeepSeek V4.1 Flash · Go'}</p>
+          <p className="chart-analysis-model">{modelNames[answer.provider]}</p>
           <strong className="chart-analysis-bias" data-bias={answer.bias}>Bias · {biasNames[answer.bias]}</strong>
           {visibleAnswer.overview && <p><strong>ภาพรวม</strong> {visibleAnswer.overview}</p>}
           {answer.blocked ? <>

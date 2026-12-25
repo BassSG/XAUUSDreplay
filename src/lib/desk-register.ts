@@ -44,7 +44,7 @@ export type DeskForecast = {
     retest?: {price?: number; low?: number; high?: number}};
   evidenceHash: string;
   evidence: DeskChartEvidence;
-  model: {provider: 'go' | 'free'; modelId: string; promptVersion: string; promptHash: string;
+  model: {provider: 'go' | 'free' | 'openrouter'; modelId: string; promptVersion: string; promptHash: string;
     schemaVersion: number; ruleVersion: string};
   validation: {status: 'passed' | 'blocked' | 'insufficient'; blocked?: string;
     notes: string[]; markerCount: number; pathPoints: number};
@@ -171,7 +171,7 @@ const forecastSchema = z.object({
     retest: z.object({price: z.number().finite().positive().optional(),
       low: z.number().finite().positive().optional(), high: z.number().finite().positive().optional()}).optional()}),
   evidenceHash: hexHash, evidence: evidenceSchema,
-  model: z.object({provider: z.enum(['go', 'free']), modelId: z.string().min(1).max(80),
+  model: z.object({provider: z.enum(['go', 'free', 'openrouter']), modelId: z.string().min(1).max(80),
     promptVersion: z.string().max(40), promptHash: hexHash, schemaVersion: z.number().int().positive(),
     ruleVersion: z.string().max(16)}),
   validation: z.object({status: z.enum(['passed', 'blocked', 'insufficient']),

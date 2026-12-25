@@ -3,7 +3,9 @@ import {prepareFocusedIndicators} from '../lib/focused-defaults';
 import {focusHistoryTarget} from '../lib/focused-indicators';
 import InlineReplayControls from './inline-replay-controls';
 import {useInlineReplay} from '../lib/use-inline-replay';
-import ChartAnalysisButton from './chart-analysis-button';
+import ChartAnalysisButton, {type MagicActions} from './chart-analysis-button';
+import {useMagicPlan} from '../lib/use-magic-plan';
+import {magicDrawings} from '../lib/magic-source';
 import AppUpdateNotice from './app-update-notice';
 import {useChartAnalysisLayer} from './chart-analysis-layer';
 import {useDeskHistory} from '../lib/use-desk-history';
@@ -313,6 +315,11 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
   const analysisScope = [symbol, period, layoutVersion, replay.picking ? 'picking' : replaying
     ? 'replay:' + replay.id + ':' + replayAsOf : market.archive ? market.key : historical.length ? 'backup' : 'live'].join(':');
   const analysis = useChartAnalysisLayer(analysisScope);
+  // Unlike the report layer, a plan stays on its chart while Replay steps forward.
+  const magic = useMagicPlan([symbol, period, layoutVersion, replay.picking ? 'picking' : replaying
+    ? 'replay:' + replay.id : market.archive ? market.key : historical.length ? 'backup' : 'live'].join(':'),
+  replaying ? replayAsOf ?? 0 : market.serverNow());
+  const magicActions = useRef<MagicActions | null>(null);
   const historyContext = useMemo<DeskHistoryContext | null>(() => {
     if (symbol !== 'XAUUSD') return null;
     const calendar = replaying ? 'eightcap' : market.calendar;
@@ -577,6 +584,28 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
       })};
     });
   }
+  function pinMagicPlan() {
+    const {view, active} = magic;
+    if (!view?.basis || !active) return;
+    const pinned = magicDrawings(view.basis, active, view.lastBarTime, view.mode === 'replay', {scope: 'chart', chartPeriod: period});
+    if (drawings.length + pinned.length > 500) {
+      setSnapshot({busy: false, error: true, message: 'กราฟมีวัตถุครบ 500 ชิ้นแล้ว ลบที่ไม่ใช้ก่อน'});
+      return;
+    }
+    saveDrawings([...drawings, ...pinned]);
+    setWorkspace(value => ({...value, hiddenDrawings: false}));
+    magic.markPinned(active.id, pinned[0].group!);
+  }
+  function settledAnalysisBars(asOf: number) {
+    const sourceBars = replaying ? replay.frames[period]?.bars ?? [] : market.studyBars;
+    const calendar = replaying ? 'eightcap' : market.calendar;
+    const revealed = replay.frames[period]?.revealed ?? [];
+    const firstRevealed = revealed[0]?.time;
+    return replaying && firstRevealed !== undefined ? [
+      ...sourceBars.filter(bar => candleWindow(bar.time, periods[period], calendar).close <= firstRevealed),
+      ...replayAnalysisBars(revealed, periods[replay.base ?? period], periods[period], asOf, calendar),
+    ] : sourceBars;
+  }
   function saveDrawings(next: Drawing[]) {
     undo.current = [...undo.current.slice(-99), drawings];
     redo.current = [];
@@ -785,7 +814,8 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
 
   const primaryChart = bars.length
     ? <ChartBoundary resetKey={viewportKey}>
-      <ReplayChart live symbol={symbol} compact={sixCharts} key={viewportKey} liveActions={chart} analysisLayer={analysis.layer}
+      <ReplayChart live symbol={symbol} compact={sixCharts} key={viewportKey} liveActions={chart} analysisLayer={magic.view ? undefined : analysis.layer}
+        magic={{plan: magic, onPin: pinMagicPlan, onReport: () => magicActions.current?.report(), onRun: () => magicActions.current?.run()}}
         historyMarkers={history.pins} historyOverlay={history.overlay} onHistorySelect={history.select}
         alertLevels={replaying?[]:[...new Set(armedAlerts.filter(rule=>!rule.drawing).map(rule => rule.level))]}
         replayPicker={replayPicker}
@@ -860,6 +890,9 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
             (!(replaying ? bars.length : market.studyBars.length) || (!replaying && (market.quoteError || !Number.isFinite(market.livePrice)))))}
           beforeRun={replaying ? () => setPlaying(false) : undefined}
           loadContext={loadAnalysisContext}
+          magic={magic} magicActions={magicActions}
+          magicSource={chart => ({bars: settledAnalysisBars(chart.asOf), drawings: hiddenDrawings ? [] : visibleDrawings,
+            livePrice: replaying || market.archive ? undefined : market.livePrice})}
           capture={() => {
             const sourceBars = replaying ? replay.frames[period]?.bars ?? [] : market.studyBars;
             const last = sourceBars.at(-1);
@@ -875,12 +908,6 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
             if (!asOf || asOf <= last.time) return null;
             const settledThrough = !replaying && !market.archive && minuteBased && market.minuteTime
               ? Math.min(asOf, market.minuteTime + 60) : asOf;
-            const revealed = replay.frames[period]?.revealed ?? [];
-            const firstRevealed = revealed[0]?.time;
-            const settledBars = replaying && firstRevealed !== undefined ? [
-              ...sourceBars.filter(bar => candleWindow(bar.time, periods[period], calendar).close <= firstRevealed),
-              ...replayAnalysisBars(revealed, periods[replay.base ?? period], periods[period], asOf, calendar),
-            ] : sourceBars;
             const livePrice = !replaying && !market.archive && !market.quoteError && quote && quote.time <= asOf && Number.isFinite(quote.bid)
               ? {value: quote.bid, time: quote.time, kind: 'bid' as const, status: quote.status} : undefined;
             const bidAsk = !replaying && !market.archive && !market.quoteError && quote && quote.time <= asOf &&
@@ -890,7 +917,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
               source: instrument.source, symbol, label: instrument.label,
               market: symbol === 'XAUUSD' ? 'metal' : marketIndex ? 'other' : forex ? 'forex' : 'crypto',
               currency: instrument.currency, pricePrecision: instrument.pricePrecision,
-              timeframeSeconds: periods[period], asOf, calendar, livePrice, bidAsk, settledThrough}, settledBars, jobs, {
+              timeframeSeconds: periods[period], asOf, calendar, livePrice, bidAsk, settledThrough}, settledAnalysisBars(asOf), jobs, {
               drawings: pine.completed.drawings, tables: pine.completed.tables,
               studies: pine.completed.studies, current: pine.completed.key === pine.requestedKey,
             });
