@@ -3,7 +3,7 @@ import {nextBackground} from '../src/lib/live-study-schedule.ts';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  barsQuery, candleWindow, candlesFromMinutes, candlesWithBid, recordBidMinute, liveTailUpdate, mergeClosedBars, olderBarsEnd, prependOlderBars, readBars, readHistoryPages, readOlderBars, readQuote,
+  barsQuery, candleWindow, candlesFromMinutes, candlesWithBid, joinClosedBars, recordBidMinute, liveTailUpdate, mergeClosedBars, olderBarsEnd, prependOlderBars, readBars, readHistoryPages, readOlderBars, readQuote,
 } from '../src/lib/live-market.ts';
 import {livePlots, studyLabel} from '../src/lib/live-indicators.ts';
 import {readSpotKlines, spotSnapshot} from '../src/lib/binance-spot.ts';
@@ -123,6 +123,15 @@ test('rolling broker requests preserve earlier candles until the workspace hits 
   assert.equal(mergeClosedBars(before, [{...last}]), before);
   assert.deepEqual(mergeClosedBars(before, [last, newest]), [first, second, last, newest]);
   assert.deepEqual(mergeClosedBars(before, [last, newest], 3), [second, last, newest]);
+});
+
+test('a short chart joins a longer feed page that is one candle behind it', () => {
+  const [last] = readBars([candle], 60, now);
+  const at = steps => ({...last, time: minute - 60 * steps});
+  const chart = [at(1), at(0)], feed = [at(4), at(3), at(2), at(1)];
+  assert.equal(mergeClosedBars(chart, feed, Infinity), chart, 'a rolling merge keeps the short chart');
+  assert.deepEqual(joinClosedBars(chart, feed), [at(4), at(3), at(2), at(1), at(0)]);
+  assert.deepEqual(joinClosedBars(feed, chart), [at(4), at(3), at(2), at(1), at(0)]);
 });
 
 test('history query ends before the first candle in broker time through summer and winter', () => {

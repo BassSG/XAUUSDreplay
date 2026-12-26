@@ -112,6 +112,11 @@ export function prependOlderBars(current: Bar[], older: Bar[]) {
   return rows.length ? [...rows, ...current] : current;
 }
 
+/** Every candle that either list has. The feed can be one candle behind the chart, and the chart shorter than the feed. */
+export function joinClosedBars(chart: Bar[], feed: Bar[]) {
+  return [...new Map([...chart, ...feed].map(bar => [bar.time, bar])).values()].sort((a, b) => a.time - b.time);
+}
+
 export function liveTailUpdate(previous: Bar[], next: Bar[]) {
   if (next === previous) return true;
   if (!previous.length || next.length < previous.length || next.length > previous.length + 1) return false;
