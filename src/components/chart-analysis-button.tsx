@@ -1,5 +1,5 @@
 import {useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject} from 'react';
-import {Loader2, Sparkles, X} from 'lucide-react';
+import {FileText, Loader2, Sparkles, X} from 'lucide-react';
 import type {ChartAnalysisLayerContent} from './chart-analysis-layer';
 import {
   analysisPeriods,
@@ -74,7 +74,7 @@ const endpoint = local ? import.meta.env.BASE_URL + 'api/chart-analysis'
   : 'https://xauusd-replay-analysis.bass1135.workers.dev/api/chart-analysis';
 const biasNames = {long: 'ให้น้ำหนักฝั่ง Long', short: 'ให้น้ำหนักฝั่ง Short', wait: 'รอดู'};
 
-export type MagicActions = {run: () => void; report: () => void; paper: () => void | Promise<void>};
+export type MagicActions = {run: () => void; paper: () => void | Promise<void>};
 const modelNames = {openrouter: 'DeepSeek V4.1 Flash · OpenRouter', free: 'DeepSeek V4.1 Flash Free', go: 'DeepSeek V4.1 Flash · Go'};
 
 export default function ChartAnalysisButton({capture, magic, magicSource, magicActions, loadContext, desk, deskQuote, marketNow, disabled, beforeRun, onBegin, onPublish, history}: {
@@ -508,7 +508,7 @@ export default function ChartAnalysisButton({capture, magic, magicSource, magicA
   });
 
   useEffect(() => {
-    magicActions.current = {run: runMagic, report: () => open(false), paper: runPaper};
+    magicActions.current = {run: runMagic, paper: runPaper};
   });
   useEffect(()=>{
     if(!magic.paper)return;
@@ -565,6 +565,10 @@ export default function ChartAnalysisButton({capture, magic, magicSource, magicA
       {problem && <span className="chart-analysis-load-error" role="alert"
         data-chart-register-error={registerError || undefined}>{problem}</span>}
     </span>
+    {/* The older report stays reachable. Gold opens it from the history panel; other charts have no panel. */}
+    {!(desk && history?.context) && <button type="button" className="chart-analysis-report-entry" data-old-report
+      aria-label="รายงานแบบเดิม · ใช้ AI ตัวอื่น ไม่ใช่ Codex" title="รายงานแบบเดิม · ใช้ AI ตัวอื่น ไม่ใช่ Codex"
+      disabled={disabled || busy} onClick={() => open(false)}><FileText size={16} aria-hidden="true"/><small>AI อื่น</small></button>}
     {desk && history && history.context && <HistoryTrigger history={history} open={historyOpen}
       buttonRef={historyButton} onToggle={() => setHistoryOpen(openPanel => !openPanel)}/>}
     {desk && history && history.storage.write.state === 'error' && !historyOpen &&
@@ -635,7 +639,8 @@ export default function ChartAnalysisButton({capture, magic, magicSource, magicA
       </details>}
     </dialog>
     {desk && history && history.context && historyOpen && <DeskHistoryPanel history={history} style={historyStyle}
-      panelRef={historyPanel} onClose={() => setHistoryOpen(false)} contextLabel={historyContextLabel}/>}
+      panelRef={historyPanel} onClose={() => setHistoryOpen(false)} contextLabel={historyContextLabel}
+      onReport={() => open(false)} reportDisabled={disabled || busy}/>}
     {desk && history && <DeskHistoryDialog history={history} dialogRef={historyDialog}/>}
   </>;
 }

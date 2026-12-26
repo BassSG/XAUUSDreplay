@@ -101,3 +101,12 @@ test('a denied permission means blocked only for a page on the internet', async 
     Object.defineProperty(globalThis, 'navigator', before);
   }
 });
+
+test('the magic cards offer no other AI; the older report opens from outside them and says so', () => {
+  const read = file => readFileSync(new URL('../src/components/' + file, import.meta.url), 'utf8');
+  for (const file of ['magic-layer.tsx', 'magic-edge-layer.tsx']) assert.doesNotMatch(read(file), /onReport|รายงาน<\/button>/, file);
+  for (const file of ['chart-analysis-button.tsx', 'chart-analysis-history.tsx']) {
+    assert.match(read(file), /data-old-report/, file);
+    assert.match(read(file), /ใช้ AI ตัวอื่น ไม่ใช่ Codex/, file);
+  }
+});

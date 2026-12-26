@@ -1,5 +1,5 @@
 import type {CSSProperties} from 'react';
-import {Check, ChevronDown, ChevronUp, Circle, Eye, EyeOff, FileText, Layers, Loader2, Pin, Sparkles, X} from 'lucide-react';
+import {Check, ChevronDown, ChevronUp, Circle, Eye, EyeOff, Layers, Loader2, Pin, Sparkles, X} from 'lucide-react';
 import {MAGIC_EDGE, magicEdgeRecord, type MagicEdge} from '../lib/magic-edge';
 import {spread, type MagicChartProps} from './magic-layer';
 import {CodexAnswerView, CodexProblem, CodexWaiting, codexWaitingText} from './magic-codex';
@@ -130,12 +130,11 @@ export function MagicEdgeCard({magic, pinned, narrow, time, style}: {
         <p className="magic-edge-record">แบคเทส {magicEdgeRecord.years} · {magicEdgeRecord.trades} ไม้ ชนะ {magicEdgeRecord.win}% เฉลี่ย +{magicEdgeRecord.averageR}R หลังหักต้นทุน
           <small>เคยแพ้ติดกัน {magicEdgeRecord.losses} ไม้ · ไม่การันตีอนาคต</small></p>
       </details>}
-      <footer className="magic-actions magic-edge-actions" data-pin={canPin || undefined}>
+      <footer className="magic-actions magic-edge-actions">
         {canPin && <button type="button" className="magic-pin" disabled={pinned} onClick={magic.onPin}>{pinned ? <Check size={15}/> : <Pin size={15}/>}{pinned ? 'ตรึงแล้ว' : 'ตรึง'}</button>}
-        <button type="button" onClick={magic.onReport}><FileText size={15}/>รายงาน</button>
         {zones}
       </footer>
     </>}
-    {!plan && view.phase === 'ready' && !collapsed && <footer className="magic-actions magic-edge-actions" style={{gridTemplateColumns: '1fr'}}>{zones}</footer>}
+    {!plan && view.phase === 'ready' && !collapsed && <footer className="magic-actions magic-edge-actions">{zones}</footer>}
   </section>;
 }

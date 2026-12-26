@@ -1,11 +1,11 @@
 import {useId, type CSSProperties} from 'react';
-import {ArrowDown, ArrowUp, Check, ChevronDown, ChevronUp, Eye, EyeOff, FileText, Loader2, Pin, RotateCcw, Sparkles, TriangleAlert, X} from 'lucide-react';
+import {ArrowDown, ArrowUp, Check, ChevronDown, ChevronUp, Eye, EyeOff, Loader2, Pin, RotateCcw, Sparkles, TriangleAlert, X} from 'lucide-react';
 import {magicGoodText, magicNoTrade, magicPrice, magicSetupName, magicVisibleZones, magicWaitText, scoreMagicSetup, type MagicProgress, type MagicSetup} from '../lib/magic-plan';
 import type {MagicPlan, MagicView} from '../lib/use-magic-plan';
 import './magic.css';
 import {CodexAnswerView, CodexProblem, codexWaitingText} from './magic-codex';
 
-export type MagicChartProps = {plan: MagicPlan; onPin: () => void; onReport: () => void; onRun: () => void};
+export type MagicChartProps = {plan: MagicPlan; onPin: () => void; onRun: () => void};
 
 const colors = {entry: '#f3d082', stop: '#ff9aa2', target: '#80dfd5'};
 const waitingStates: MagicProgress['state'][] = ['waiting', 'broken', 'in-zone'];
@@ -266,7 +266,6 @@ export function MagicCard({magic, progress, pinned, narrow, time, label, style}:
         </div>
         <footer className="magic-actions">
           <button type="button" className="magic-pin" disabled={pinned} onClick={magic.onPin}>{pinned ? <Check size={15}/> : <Pin size={15}/>}{pinned ? 'อยู่บนกราฟแล้ว' : 'ตรึงลงกราฟ'}</button>
-          <button type="button" onClick={magic.onReport}><FileText size={15}/>รายงาน</button>
           <button type="button" onClick={magic.onRun} aria-label="วิเคราะห์ใหม่" title={'วิเคราะห์ใหม่ · ' + magicWaitText(basis, setup)}><RotateCcw size={15}/></button>
         </footer>
       </>}

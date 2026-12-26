@@ -73,7 +73,7 @@
 .magic-brief [data-kind='minus'] {color: #ffc9a3;}
 .magic-brief > small {color: #93a4ba; font-size: 11.5px; line-height: 1.45;}
 .magic-card .magic-brief button {min-height: 26px; font-size: 12px;}
-.magic-actions {position: sticky; bottom: -10px; flex: none; margin: 0 -10px -10px; padding: 4px 10px 10px; background: #121a26; display: grid; grid-template-columns: 1.3fr 1fr 40px; gap: 6px;}
+.magic-actions {position: sticky; bottom: -10px; flex: none; margin: 0 -10px -10px; padding: 4px 10px 10px; background: #121a26; display: grid; grid-template-columns: minmax(0, 1fr) 40px; gap: 6px;}
 .magic-card .magic-actions button {padding: 0 6px; white-space: nowrap;}
 .magic-card .magic-pin {border-color: #a78d58; background: #e5c688; color: #1a1608; font-weight: 700;}
 .magic-card .magic-pin:hover:not(:disabled) {background: #f3d79c;}
@@ -156,8 +156,8 @@
 .magic-edge-levels[data-estimate] dd {opacity: .8;}
 .magic-edge-record {color: #b8c8dd; font-size: 12px; line-height: 1.5;}
 .magic-edge-record small {display: block; color: #93a4ba; font-size: 11.5px;}
-.magic-actions.magic-edge-actions {grid-template-columns: 1fr 1fr;}
-.magic-actions.magic-edge-actions[data-pin] {grid-template-columns: 1fr 1fr 1.25fr;}
+/* One or two buttons, always sharing the full width. */
+.magic-actions.magic-edge-actions {grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);}
 .magic-tag[data-wait] line {stroke-dasharray: 6 5;}
 @media (prefers-reduced-motion: reduce) {.magic-edge-spin {animation: none;}}
 
