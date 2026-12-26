@@ -407,6 +407,58 @@ export function magicNoTrade(basis: Pick<MagicBasis, 'precision' | 'timeframe'>,
   }
 }
 
+export type MagicScore = {score: number; cuts: {points: number; text: string}[]};
+
+/** How complete a gold plan is: 100 minus what the chart lacks at the press. The weights were fixed on
+ * 2021-2024 candles. On 2025-2026 a high score only broke even after costs, so it is not a win rate or a signal. */
+export function scoreMagicSetup(setup: MagicSetup, basis: MagicBasis, input: Pick<MagicInput, 'symbol' | 'bars'>): MagicScore | null {
+  const zone = basis.zones.find(item => item.id === setup.zoneId);
+  if (input.symbol !== 'XAUUSD' || !zone) return null;
+  const cuts: MagicScore['cuts'] = [];
+  const cut = (points: number, text: string) => { cuts.push({points, text}); };
+  if (zone.holds < 2) cut(22, zone.holds ? 'โซนเพิ่งรับ/ต้านอยู่ครั้งเดียว' : 'โซนยังไม่เคยพิสูจน์');
+  else if (zone.holds >= 4) cut(17, 'โซนโดนทดสอบ ' + zone.holds + ' ครั้ง เริ่มช้ำ');
+  const largest = basis.trends.at(-1)!;
+  if (largest.dir !== (setup.side === 'long' ? 'up' : 'down'))
+    cut(18, largest.timeframe + (largest.dir === 'side' ? ' ยังไม่เลือกทาง' : ' สวนทาง'));
+  if (zone.sources.length < 2) cut(18, 'โซนมีหลักฐานเดียว');
+  // $0.30 a round trip, as in the backtest.
+  const cost = .3 / Math.abs(setup.entry - setup.stop);
+  if (cost > .05) cut(cost > .12 ? 32 : cost > .08 ? 22 : 9, 'SL แคบ สเปรดกินกำไร');
+  if (input.bars.length >= 199) {
+    const bars = input.bars.map(([time, open, high, low, close]) => ({time, open, high, low, close}));
+    if (basis.atr / averageRange(bars, 199) < .9) cut(7, 'ตลาดแกว่งแคบ');
+  }
+  return {score: 100 - cuts.reduce((sum, item) => sum + item.points, 0), cuts: cuts.sort((a, b) => b.points - a.points)};
+}
+
+/** What supports the plan, in one short line. */
+export function magicGoodText(setup: MagicSetup, basis: MagicBasis) {
+  const want = setup.side === 'long' ? 'up' : 'down', zone = basis.zones.find(item => item.id === setup.zoneId);
+  const frames = basis.trends.filter(trend => trend.dir === want).map(trend => trend.timeframe);
+  return [
+    ...(frames.length ? [frames.join(' ') + ' หนุน ' + sideName[setup.side]] : []),
+    ...(zone && zone.holds >= 2 && zone.holds < 4 ? ['โซนเอาอยู่มาแล้ว ' + zone.holds + ' ครั้ง'] : []),
+    ...(zone && zone.sources.length >= 2 ? ['หลักฐานซ้อน ' + zone.sources.length + ' แหล่ง'] : []),
+  ].slice(0, 2).join(' · ');
+}
+
+/** Pressing again on the same candles must not swap sides: keep the AI's choice while both of its plans still stand. */
+export function repeatMagicReading(before: {input?: MagicInput; basis?: MagicBasis; reading?: MagicReading} | undefined,
+  input: MagicInput, basis: MagicBasis): MagicReading | null {
+  const {reading} = before ?? {};
+  if (!before?.input || !before.basis || reading?.source !== 'ai' || !reading.main) return null;
+  const data = ({symbol, timeframeSeconds, bars, frames, marks}: MagicInput) => JSON.stringify([symbol, timeframeSeconds, bars, frames, marks]);
+  if (data(before.input) !== data(input)) return null;
+  const key = (setup: MagicSetup) => [setup.side, setup.kind, setup.entry, setup.stop, setup.tp1].join();
+  const find = (id?: string) => {
+    const old = before.basis!.setups.find(setup => setup.id === id);
+    return old && basis.setups.find(setup => key(setup) === key(old))?.id;
+  };
+  const main = find(reading.main), alt = find(reading.alt);
+  return main && (alt || !reading.alt) ? {...reading, main, alt} : null;
+}
+
 /** Candles that can prove something after the press. The candle that was forming then
  * may hold a high or low from before the plan, so only its later close counts. */
 export function magicBarsAfter(bars: readonly MagicBar[], basis: Pick<MagicBasis, 'asOf' | 'price' | 'timeframeSeconds'>, now: number) {

@@ -1,7 +1,7 @@
 import {useEffect, useRef, useState} from 'react';
 import type {Bar, Drawing} from './engine.ts';
 import {analysisPeriods, type AnalysisPeriod, type ChartAnalysis, type ChartAnalysisContextSource} from './chart-analysis.ts';
-import {MAGIC_LIMITS, buildMagicBasis, magicReadingSchema, magicTimeframe, systemMagicReading, type MagicBasis, type MagicInput,
+import {MAGIC_LIMITS, buildMagicBasis, magicReadingSchema, magicTimeframe, repeatMagicReading, systemMagicReading, type MagicBasis, type MagicInput,
   type MagicReading, type MagicSetup} from './magic-plan.ts';
 import {magicFramePeriods, magicInput} from './magic-source.ts';
 
@@ -18,7 +18,7 @@ export type MagicStart = {chart: ChartAnalysis; bars: readonly Bar[]; drawings: 
 export type MagicView = {
   id: number; asOf: number; mode: ChartAnalysis['mode']; lastBarTime: number;
   phase: 'frames' | 'thinking' | 'ready' | 'failed';
-  barCount: number; frames: string[]; missing: string[]; input?: MagicInput; basis?: MagicBasis; reading?: MagicReading; error?: string;
+  barCount: number; frames: string[]; missing: string[]; input?: MagicInput; basis?: MagicBasis; reading?: MagicReading; repeated?: boolean; error?: string;
   choice: 'main' | 'alt'; hidden: boolean; collapsed: boolean;
   /** Drawing group per plan, so undo on the chart also undoes the pinned state. */
   pinned: Record<string, string>;
@@ -71,7 +71,7 @@ export function useMagicPlan(scope: string, now: number, chartKey = scope) {
   }
 
   async function start({chart, bars, drawings, livePrice, loadContext}: MagicStart) {
-    const target = scope, id = ++run.current;
+    const target = scope, id = ++run.current, before = view;
     setQueue(undefined);
     const base = magicInput(chart, bars, drawings, [], livePrice);
     setViews(current => {
@@ -100,7 +100,9 @@ export function useMagicPlan(scope: string, now: number, chartKey = scope) {
     const shown = input.frames.map(frame => magicTimeframe(frame.timeframeSeconds));
     change(target, id, {input, basis, frames: shown,
       missing: frames.map(frame => magicTimeframe(frame.timeframeSeconds)).filter(name => !shown.includes(name))});
-    await read(target, id, input, basis);
+    const same = repeatMagicReading(before, input, basis);
+    if (same) change(target, id, {phase: 'ready', reading: same, repeated: true});
+    else await read(target, id, input, basis);
   }
 
   const setup = (which: 'main' | 'alt'): MagicSetup | undefined =>

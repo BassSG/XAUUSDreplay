@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {buildMagicBasis, magicBarsAfter, magicInputSchema, magicNoTrade, magicReadingSchema, magicSetupNow, systemMagicReading, trackMagicSetup,
+import {buildMagicBasis, magicBarsAfter, magicGoodText, magicInputSchema, magicNoTrade, magicReadingSchema, magicSetupNow, repeatMagicReading, scoreMagicSetup, systemMagicReading, trackMagicSetup,
   verifiedMagicText, verifyMagicAnswer} from '../src/lib/magic-plan.ts';
 import {drawingsBesidePlan, magicDrawings, magicFramePeriods, magicInput, magicMarks} from '../src/lib/magic-source.ts';
 import {OPENROUTER_MODEL, OPENROUTER_URL, answerMagic, magicMessages, readMagic} from '../server/magic-plan.ts';
@@ -105,6 +105,36 @@ test('no trade always names where to wait until the entry is confirmed', () => {
   assert.equal(magicNoTrade(at, sell, 'broken'), 'ไปรอ Sell ที่ 1,980.00–1,985.00');
   for (const state of ['active', 'tp1']) assert.equal(magicNoTrade(at, buy, state), null);
   for (const state of ['tp2', 'stopped', 'cancelled', 'missed']) assert.match(magicNoTrade(at, buy, state), /จบแล้ว/);
+});
+
+test('a gold plan starts at 100 and loses the tested points for each gap', () => {
+  const candles = Array.from({length: 199}, (_, i) => [start + i * step, 2000, 2005, 1995, 2000]);
+  const plan = {side: 'long', zoneId: 'z1', entry: 2000, stop: 1990}, chart = {symbol: 'XAUUSD', bars: candles};
+  const at = (zone, dir = 'up', atr = 10) => ({atr, trends: [{timeframe: 'M15', dir: 'up'}, {timeframe: 'D1', dir}],
+    zones: [{id: 'z1', holds: 2, sources: ['a', 'b'], ...zone}]});
+  assert.deepEqual(scoreMagicSetup(plan, at(), chart), {score: 100, cuts: []});
+  assert.equal(scoreMagicSetup(plan, at({holds: 1}), chart).score, 78);
+  assert.equal(scoreMagicSetup(plan, at({holds: 4}), chart).score, 83);
+  assert.equal(scoreMagicSetup(plan, at({sources: ['a']}, 'side'), chart).score, 64);
+  assert.deepEqual([1995, 1997, 1998].map(stop => scoreMagicSetup({...plan, stop}, at(), chart).score), [91, 78, 68]);
+  assert.equal(scoreMagicSetup(plan, at({}, 'up', 8.9), chart).score, 93);
+  assert.equal(scoreMagicSetup({...plan, stop: 1998}, at({holds: 0, sources: ['a']}, 'down', 5), chart).score, 3);
+  // Weights and cost come from gold only.
+  assert.equal(scoreMagicSetup(plan, at(), {...chart, symbol: 'EURUSD'}), null);
+  assert.equal(magicGoodText(plan, at({}, 'down')), 'M15 หนุน Buy · โซนเอาอยู่มาแล้ว 2 ครั้ง');
+});
+
+test('pressing again on the same candles keeps the AI choice; new candles ask again', () => {
+  const before = {input: input(), basis, reading: verifyMagicAnswer(good(), basis, 'm')};
+  assert.ok(before.reading?.alt);
+  const again = input({asOf: input().asOf + 5, price: input().price + .01}), next = buildMagicBasis(again);
+  const kept = repeatMagicReading(before, again, next);
+  const same = (id, other) => assert.equal(next.setups.find(item => item.id === id).entry, basis.setups.find(item => item.id === other).entry);
+  same(kept.main, before.reading.main);
+  same(kept.alt, before.reading.alt);
+  assert.equal(repeatMagicReading(before, input({bars: input().bars.slice(1)}), basis), null);
+  assert.equal(repeatMagicReading({...before, reading: systemMagicReading(basis)}, input(), basis), null);
+  assert.equal(repeatMagicReading(undefined, input(), basis), null);
 });
 
 test('a wick from before the press cannot trigger the plan', () => {

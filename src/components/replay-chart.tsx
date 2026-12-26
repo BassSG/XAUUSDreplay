@@ -604,7 +604,7 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
        width={w} height={paneHeight} rightInset={analysisInset} xAt={timeXAt} onSelect={onHistorySelect}/> : null;
   const magicWide=w>=640&&!window.matchMedia(compactChartMedia).matches;
   const magicMarks=magicShown&&<MagicMarks plan={magic.plan} setup={magicSetup} progress={magicProgress}
-       pinned={magicPinned} width={w} height={paneHeight} leftInset={magicWide&&!magicView.collapsed?338:0} rightInset={analysisInset} narrow={!magicWide}
+       pinned={magicPinned} width={w} height={paneHeight} leftInset={magicWide&&!magicView.collapsed?308:0} rightInset={analysisInset} narrow={!magicWide}
        lastX={bars.length?scale.logicalToCoordinate((bars.length-1) as Logical):null} lastPrice={bars.at(-1)?.close??0} barWidth={scale.options().barSpacing}
        xAt={time=>scale.timeToCoordinate(time as UTCTimestamp)??coordinateAtLogical(logicalAtTime(time,timeline,seconds)-barIndexOffset,barX)}
        yAt={price=>r.series.priceToCoordinate(price)}/>;
@@ -839,7 +839,7 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
    return <MagicCard magic={magic} progress={magicProgress} pinned={magicPinned} narrow={narrow} label={instrument.label}
     time={'แท่งปิดล่าสุด '+(magicView.mode==='replay'&&isMt5FeedSymbol(symbol)?rawDateFmt:dateFmt).format(Math.min(magicView.asOf,candleWindow(magicView.lastBarTime,seconds,instrument.calendar).close)*1000)}
     style={narrow?{left:6,width:Math.min(plotWidth-12,420),bottom:host.current.clientHeight-pane+6,maxHeight:Math.min(pane-50,pane*.72)}
-     :{left:10,top,width:320,maxHeight:Math.max(220,host.current.clientHeight-top-40)}}/>;
+     :{left:10,top,width:290,maxHeight:Math.max(220,host.current.clientHeight-top-40)}}/>;
   })()}
  </>;
 

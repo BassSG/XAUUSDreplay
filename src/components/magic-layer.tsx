@@ -1,6 +1,6 @@
 import {useId, type CSSProperties} from 'react';
-import {ArrowDown, ArrowRight, ArrowUp, Check, ChevronDown, ChevronUp, Eye, EyeOff, FileText, Loader2, Pin, RotateCcw, Sparkles, X} from 'lucide-react';
-import {magicNoTrade, magicPrice, magicSetupName, magicVisibleZones, magicWaitText, type MagicProgress, type MagicSetup} from '../lib/magic-plan';
+import {ArrowDown, ArrowUp, Check, ChevronDown, ChevronUp, Eye, EyeOff, FileText, Loader2, Pin, RotateCcw, Sparkles, TriangleAlert, X} from 'lucide-react';
+import {magicGoodText, magicNoTrade, magicPrice, magicSetupName, magicVisibleZones, magicWaitText, scoreMagicSetup, type MagicProgress, type MagicSetup} from '../lib/magic-plan';
 import type {MagicPlan, MagicView} from '../lib/use-magic-plan';
 import './magic.css';
 
@@ -8,7 +8,7 @@ export type MagicChartProps = {plan: MagicPlan; onPin: () => void; onReport: () 
 
 const colors = {entry: '#f3d082', stop: '#ff9aa2', target: '#80dfd5'};
 const waitingStates: MagicProgress['state'][] = ['waiting', 'broken', 'in-zone'];
-const stanceText = {ready: 'ราคาถึงโซน', wait: 'รอจังหวะ', avoid: 'ยังไม่น่าเล่น'};
+const weakScore = 50;
 
 export function magicProgressText(setup: MagicSetup, state: MagicProgress['state']) {
   switch (state) {
@@ -100,7 +100,7 @@ export function MagicMarks({plan, setup, progress, pinned, width, height, leftIn
     const y = tag.price === undefined ? null : yAt(tag.price);
     return y === null || y < 0 || y > height ? [] : [{y, color: tag.color,
       // The price axis beside a phone tag already carries the number.
-      text: tag.text + (narrow && !pinned ? '' : ' ' + p(tag.price!)) + ('rr' in tag && tag.rr !== undefined ? ' · ' + tag.rr.toFixed(1) + 'R' : '')}];
+      text: tag.text + (narrow && !pinned ? '' : ' ' + p(tag.price!)) + ('rr' in tag && tag.rr !== undefined ? ' · ≤' + tag.rr.toFixed(1) + 'R' : '')}];
   }), 22) : [];
 
   return <svg className="magic-overlay" key={view.id} width={width} height={height} aria-hidden="true" data-magic-phase={view.phase}>
@@ -150,9 +150,6 @@ export function MagicMarks({plan, setup, progress, pinned, width, height, leftIn
   </svg>;
 }
 
-const trendIcon = {up: ArrowUp, down: ArrowDown, side: ArrowRight};
-const trendName = {up: 'ขึ้น', down: 'ลง', side: 'ออกข้าง'};
-
 function Scanning({view}: {view: MagicView}) {
   const basis = view.basis;
   const steps = [
@@ -179,9 +176,14 @@ export function MagicCard({magic, progress, pinned, narrow, time, label, style}:
     <button type="button" aria-label="ปิดแผน" title="ปิดแผน" onClick={plan.close}><X size={16}/></button>
   </div>;
   const p = (value: number) => magicPrice(value, basis?.precision ?? 2);
-  const over = setup?.side === 'long' ? 'เหนือ ' : 'ใต้ ';
   const noTrade = basis && setup && progress ? magicNoTrade(basis, setup, progress.state) : null;
-  const done = setup?.checks.filter(check => check.ok).length ?? 0;
+  // The score was tested with every larger frame present.
+  const scoreOf = (item?: MagicSetup) => basis && item && view.input && !view.missing.length ? scoreMagicSetup(item, basis, view.input) : null;
+  const rating = scoreOf(setup), weak = rating ? rating.score < weakScore : view.choice === 'main' && reading?.stance === 'avoid';
+  const good = basis && setup ? magicGoodText(setup, basis) : '';
+  const minus = rating ? rating.cuts.slice(0, 3).map(cut => cut.text + ' −' + cut.points)
+    : setup?.checks.filter(check => !check.ok).slice(0, 2).map(check => check.label) ?? [];
+  const badge = rating && <span className="magic-score" data-weak={weak || undefined} title="ความครบของแผน ไม่ใช่โอกาสชนะ">{rating.score}<small>/100</small></span>;
 
   if (narrow && view.collapsed) {
     const over = !progress || ['tp2', 'stopped', 'cancelled', 'missed'].includes(progress.state);
@@ -195,12 +197,12 @@ export function MagicCard({magic, progress, pinned, narrow, time, label, style}:
           {([['main', 'แผนหลัก', plan.main], ['alt', 'แผนสำรอง', plan.alt]] as const).map(([key, name, item]) => {
             if (!item) return null;
             const chosen = item === setup, side = item.side === 'long' ? 'Buy' : 'Sell';
-            const lean = key === 'main' && reading.source === 'ai' && reading.stance !== 'avoid' && !(chosen && over);
-            const now = chosen ? key === 'main' && reading.stance === 'avoid' && progress.state === 'waiting' ? 'ยังไม่น่าเล่น'
+            const lean = key === 'main' && reading.source === 'ai' && reading.stance !== 'avoid' && !(chosen && over) && (scoreOf(item)?.score ?? 100) >= weakScore;
+            const now = chosen ? weak && progress.state === 'waiting' ? 'ยังไม่น่าเล่น'
               : magicShortState(item, progress.state) : '';
             return <button key={key} type="button" data-plan={key} data-side={item.side} aria-pressed={chosen} onClick={() => plan.choose(key)}>
               <b>{item.side === 'long' ? <ArrowUp size={16} aria-hidden="true"/> : <ArrowDown size={16} aria-hidden="true"/>}{lean ? 'เชียร์ ' : ''}{side}</b>
-              <small>{key === 'main' && reading.source === 'system' ? 'แผนระบบ' : now && key === 'alt' ? 'สำรอง' : name}{now && ' · ' + now}</small></button>;
+              <small>{chosen && rating ? rating.score + '/100' : key === 'main' && reading.source === 'system' ? 'แผนระบบ' : now && key === 'alt' ? 'สำรอง' : name}{now && ' · ' + now}</small></button>;
           })}
         </div>
         <button type="button" className="magic-dock-tool" aria-label="ดูรายละเอียดแผน" title="ดูรายละเอียดแผน" aria-expanded={false}
@@ -213,66 +215,43 @@ export function MagicCard({magic, progress, pinned, narrow, time, label, style}:
   return <section className="magic-card" aria-label="แผนจากปุ่มวิเศษ" data-narrow={narrow || undefined} data-collapsed={view.collapsed || undefined}
     data-side={setup?.side} style={style}>
     <header className="magic-card-head">
-      <span className="magic-card-title"><Sparkles size={15} aria-hidden="true"/><b>แผนวิเศษ</b>
-        <small>{label}{basis ? ' ' + basis.timeframe : ''}</small></span>
+      {plan.alt ? <div className="magic-tabs" role="group" aria-label="เลือกแผน">
+        {([['main', 'หลัก', plan.main], ['alt', 'สำรอง', plan.alt]] as const).map(([key, name, item]) =>
+          item && <button key={key} type="button" aria-pressed={view.choice === key} data-side={item.side} onClick={() => plan.choose(key)}>
+            {name}<b>{item.side === 'long' ? 'Buy' : 'Sell'}</b></button>)}
+        </div>
+        : <span className="magic-card-title"><Sparkles size={15} aria-hidden="true"/><b>แผนวิเศษ</b>
+        <small title={label}>{basis?.timeframe ?? label}</small></span>}
       {tools}
     </header>
     {plan.busy && (view.collapsed ? <p className="magic-card-status" role="status">กำลังอ่านกราฟ…</p> : <Scanning view={view}/>)}
     {view.phase === 'failed' && <div className="magic-card-failed" role="alert"><p>{view.error}</p>
       <button type="button" onClick={magic.onRun}><RotateCcw size={15}/>ลองใหม่</button></div>}
     {view.phase === 'ready' && basis && reading && setup && progress && <>
-      <div className="magic-card-lead">
-        <div className="magic-lead-top"><span className="magic-stance" data-stance={reading.stance}>{stanceText[reading.stance]}</span><small>{time}</small></div>
-        {noTrade && <div className="magic-where" role="status"><b>No trade</b><span>{noTrade}</span></div>}
-        <h3>{view.choice === 'alt' ? magicSetupName(setup) : reading.headline}</h3>
-        <p className="magic-card-status" role="status" data-state={progress.state}><i aria-hidden="true"/>{magicProgressText(setup, progress.state)}</p>
-      </div>
-      <dl className="magic-levels">
-        <div data-kind="entry"><dt>เข้า</dt><dd>{p(setup.entry)}</dd></div>
-        <div data-kind="stop"><dt>SL</dt><dd>{p(setup.stop)}</dd></div>
-        <div data-kind="target"><dt>TP1 <small>{setup.rr1.toFixed(1)}R</small></dt><dd>{p(setup.tp1)}</dd></div>
-        {setup.tp2 !== undefined && <div data-kind="target"><dt>TP2 <small>{setup.rr2!.toFixed(1)}R</small></dt><dd>{p(setup.tp2)}</dd></div>}
-      </dl>
-      {!view.collapsed && <div className="magic-card-body">
-        {plan.alt && <div className="magic-tabs" role="group" aria-label="เลือกแผน">
-          {([['main', 'แผนหลัก', plan.main], ['alt', 'แผนสำรอง', plan.alt]] as const).map(([key, name, item]) =>
-            item && <button key={key} type="button" aria-pressed={view.choice === key} data-side={item.side} onClick={() => plan.choose(key)}>
-              {name}<b>{item.side === 'long' ? 'Buy' : 'Sell'}</b></button>)}
-        </div>}
-        <ol className="magic-steps">
-          {setup.kind === 'pullback' ? <>
-            <li>รอราคาเข้าโซน {p(setup.entryLow)}–{p(setup.entryHigh)}</li>
-            <li>เข้าเมื่อแท่ง {basis.timeframe} ปิด{over}{p(setup.entry)}</li>
-          </> : <>
-            <li>รอแท่ง {basis.timeframe} ปิด{over}{p(setup.entry)}</li>
-            <li>รอย้อนทดสอบ {p(setup.entryLow)}–{p(setup.entryHigh)} แล้วปิด{over}โซนอีกครั้ง</li>
-          </>}
-          <li>เก็บที่ {p(setup.tp1)}{setup.tp2 !== undefined && ' แล้วต่อ ' + p(setup.tp2)}</li>
-          <li className="magic-steps-stop">เลิกแผนทันทีเมื่อถึง {p(setup.stop)}</li>
-        </ol>
-        <div className="magic-trends" aria-label="ทิศแต่ละกรอบเวลา">{basis.trends.map(trend => {
-          const Icon = trendIcon[trend.dir];
-          return <span key={trend.timeframe} data-dir={trend.dir} title={trend.timeframe + ' ' + trendName[trend.dir]}>
-            {trend.timeframe}<Icon size={13} aria-hidden="true"/><em>{trendName[trend.dir]}</em></span>;
-        })}</div>
-        {view.missing.length > 0 && <p className="magic-note">รอบนี้โหลด {view.missing.join(' · ')} ไม่ทัน แผนจึงยังไม่ได้เทียบกรอบนี้ กดปุ่มวิเศษอีกครั้งเพื่อเทียบให้ครบ</p>}
-        {view.choice === 'main' && <div className="magic-story"><p>{reading.story}</p>
-          {reading.source === 'ai' && reading.why.length > 0 && <ul>{reading.why.map(item => <li key={item}>{item}</li>)}</ul>}
-          {reading.source === 'ai' && reading.caution && <p className="magic-caution">ระวัง: {reading.caution}</p>}</div>}
-        <details className="magic-checks" open={reading.source === 'system' || view.choice === 'alt' || undefined}>
-          <summary>เช็กลิสต์ผ่าน {done}/{setup.checks.length}<span aria-hidden="true">{setup.checks.map((check, i) => <i key={i} data-ok={check.ok}/>)}</span></summary>
-          <ul>{setup.checks.map(check => <li key={check.label} data-ok={check.ok}>{check.ok ? <Check size={14}/> : <X size={14}/>}{check.label}</li>)}
-            <li className="magic-source">เป้าแรก: {setup.tp1Source}</li></ul>
-        </details>
-        <p className="magic-note">เส้นประคือทางที่แผนรอ ไม่ใช่คำทำนาย · R คิดจากขอบเข้าที่เสียเปรียบสุดของโซน แท่งปิดยืนยันไกลกว่านี้ R จะลดลง และยังไม่รวมสเปรด</p>
-        <p className="magic-model">{reading.source === 'ai' ? 'DeepSeek V4.1 Flash · OpenRouter'
-          : <>แผนจากระบบ · {view.error ?? 'AI ไม่พร้อม'} <button type="button" onClick={plan.retry}>ให้ AI อ่านอีกครั้ง</button></>}</p>
+      {noTrade ? <div className="magic-where" role="status"><b>No trade</b><span>{noTrade}</span></div>
+        : <p className="magic-card-status" role="status" data-state={progress.state}><i aria-hidden="true"/>{magicProgressText(setup, progress.state)}</p>}
+      {!view.collapsed && <>
+        <dl className="magic-levels">
+          <div data-kind="entry"><dt>เข้า</dt><dd>{p(setup.entry)}</dd></div>
+          <div data-kind="stop"><dt>SL</dt><dd>{p(setup.stop)}</dd></div>
+          <div data-kind="target"><dt>TP1 <small title="แท่งยืนยันยิ่งปิดไกลโซน R ยิ่งลด">≤{setup.rr1.toFixed(1)}R</small></dt><dd>{p(setup.tp1)}</dd></div>
+          {setup.tp2 !== undefined && <div data-kind="target"><dt>TP2 <small>≤{setup.rr2!.toFixed(1)}R</small></dt><dd>{p(setup.tp2)}</dd></div>}
+        </dl>
+        <div className="magic-brief">
+          {rating ? <p className="magic-brief-score"><b>ความครบของแผน</b>{badge}{weak && <em>แผนอ่อน ควรข้าม</em>}</p>
+            : weak && <p className="magic-brief-score"><em>ยังไม่น่าเล่น</em></p>}
+          {good && <p data-kind="good"><Check size={14} aria-label="ข้อดี"/>{good}</p>}
+          {minus.length > 0 && <p data-kind="minus"><TriangleAlert size={14} aria-label="ข้อเสีย"/><span>{minus.join(' · ')}</span></p>}
+          <small>{!narrow && time + ' · '}{view.repeated && 'แท่งเดิม แผนเดิม · '}{rating && 'คะแนนไม่ใช่โอกาสชนะ แบคเทสคะแนนสูงยังแค่เสมอตัว'}
+            {view.missing.length > 0 && 'โหลด ' + view.missing.join(' ') + ' ไม่ทัน ' + 'กดใหม่เพื่อเทียบให้ครบ'}
+            {reading.source === 'system' && <> แผนจากระบบ {view.error ?? 'AI ไม่พร้อม'} <button type="button" onClick={plan.retry}>ให้ AI อ่าน</button></>}</small>
+        </div>
         <footer className="magic-actions">
           <button type="button" className="magic-pin" disabled={pinned} onClick={magic.onPin}>{pinned ? <Check size={15}/> : <Pin size={15}/>}{pinned ? 'อยู่บนกราฟแล้ว' : 'ตรึงลงกราฟ'}</button>
-          <button type="button" onClick={magic.onReport}><FileText size={15}/>รายงานละเอียด</button>
+          <button type="button" onClick={magic.onReport}><FileText size={15}/>รายงาน</button>
           <button type="button" onClick={magic.onRun} aria-label="วิเคราะห์ใหม่" title={'วิเคราะห์ใหม่ · ' + magicWaitText(basis, setup)}><RotateCcw size={15}/></button>
         </footer>
-      </div>}
+      </>}
     </>}
   </section>;
 }

@@ -23,8 +23,8 @@
 .magic-tag text {fill: currentColor; font-size: 11.5px; font-weight: 700; text-anchor: middle; font-variant-numeric: tabular-nums;}
 
 .magic-card {
-  position: absolute; z-index: 8; box-sizing: border-box; display: flex; flex-direction: column; gap: 10px;
-  padding: 10px 12px 12px; border: 1px solid #4a4433; border-radius: 10px; background: #121a26f5; color: #dfe7f1;
+  position: absolute; z-index: 8; box-sizing: border-box; display: flex; flex-direction: column; gap: 8px;
+  padding: 8px 10px 10px; border: 1px solid #4a4433; border-radius: 10px; background: #121a26f5; color: #dfe7f1;
   box-shadow: 0 10px 30px #0008; font-size: 14px; line-height: 1.5; overflow: hidden auto; overscroll-behavior: contain;
   scrollbar-width: thin; scrollbar-color: #465469 transparent; animation: magic-appear .25s both;
 }
@@ -45,13 +45,6 @@
 .magic-card-tools {display: flex; flex: none; gap: 2px;}
 .magic-card .magic-card-tools button {width: 32px; min-height: 32px; padding: 0; border-color: transparent; background: none; color: #a9b8ca;}
 .magic-card .magic-card-tools button:hover {background: #243044; color: #fff;}
-.magic-card-lead {display: grid; justify-items: start; gap: 5px;}
-.magic-card h3 {color: #fff; font-size: 18px; font-weight: 700; line-height: 1.4; text-wrap: pretty;}
-.magic-lead-top {display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%;}
-.magic-lead-top small {color: #9fb0c5; font-size: 12px;}
-.magic-stance {flex: none; padding: 1px 8px; border-radius: 5px; background: #3a3118; color: #f3d082; font-size: 12px; font-weight: 700;}
-.magic-stance[data-stance='ready'] {background: #133a35; color: #80dfd5;}
-.magic-stance[data-stance='avoid'] {background: #43232b; color: #ffb3b9;}
 .magic-card-status {display: flex; align-items: baseline; gap: 7px; color: #b9c7d8; font-size: 13px;}
 .magic-card-status i {flex: none; width: 8px; height: 8px; border-radius: 50%; background: #f3d082;}
 .magic-card-status:is([data-state='active'], [data-state='tp1'], [data-state='tp2']) i {background: #3bd1ad;}
@@ -64,40 +57,23 @@
 .magic-levels [data-kind='entry'] dd {color: #f3d082;}
 .magic-levels [data-kind='stop'] dd {color: #ff9aa2;}
 .magic-levels [data-kind='target'] dd {color: #80dfd5;}
-.magic-card-body {display: grid; grid-template-columns: minmax(0, 1fr); gap: 11px;}
-.magic-tabs {display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px;}
+.magic-tabs {display: grid; flex: 1; min-width: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px;}
 .magic-card .magic-tabs button b {color: #80dfd5;}
 .magic-card .magic-tabs button[data-side='short'] b {color: #ff9aa2;}
 .magic-card .magic-tabs button[aria-pressed='true'] {border-color: #a78d58; background: #2b281d;}
-.magic-steps {display: grid; gap: 6px; counter-reset: magic;}
-.magic-card .magic-steps li {position: relative; padding-left: 28px; font-variant-numeric: tabular-nums;}
-.magic-steps li::before {
-  counter-increment: magic; content: counter(magic); position: absolute; left: 0; top: 1px; width: 18px; height: 18px;
-  border: 1px solid #d9bd7c; border-radius: 50%; color: #f3d082; font-size: 11px; font-weight: 700; line-height: 18px; text-align: center;
-}
-.magic-steps .magic-steps-stop {color: #ffb3b9;}
-.magic-steps .magic-steps-stop::before {content: '×'; border-color: #ef6b79; color: #ff9aa2; font-size: 14px;}
-.magic-trends {display: flex; flex-wrap: wrap; gap: 5px;}
-.magic-trends span {display: inline-flex; align-items: center; gap: 3px; padding: 1px 7px; border-radius: 5px; background: #202c3c; font-size: 12px;}
-.magic-trends em {font-style: normal;}
-.magic-trends [data-dir='up'] {color: #80dfd5;}
-.magic-trends [data-dir='down'] {color: #ffa8af;}
-.magic-story {display: grid; gap: 7px;}
-.magic-card .magic-story ul {display: grid; gap: 3px; color: #c3cfde; font-size: 13px;}
-.magic-card .magic-story li {position: relative; padding-left: 14px;}
-.magic-story li::before {content: ''; position: absolute; left: 2px; top: .62em; width: 5px; height: 5px; border-radius: 50%; background: #d9bd7c;}
-.magic-caution {color: #ffc9a3; font-size: 13px;}
-.magic-checks summary {display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 30px; cursor: pointer; font-size: 13px;}
-.magic-checks summary span {display: flex; gap: 3px;}
-.magic-checks summary i {width: 15px; height: 6px; border-radius: 2px; background: #46546a;}
-.magic-checks summary i[data-ok='true'] {background: #3bd1ad;}
-.magic-card .magic-checks ul {display: grid; gap: 4px; padding-top: 5px; font-size: 13px;}
-.magic-checks li {display: flex; align-items: flex-start; gap: 6px; color: #9fb0c5;}
-.magic-checks li svg {flex: none; margin-top: 3px;}
-.magic-checks li[data-ok='true'] {color: #cdeee6;}
-.magic-note, .magic-model {color: #93a4ba; font-size: 12px;}
-.magic-card .magic-model button {min-height: 28px; margin-left: 4px; font-size: 12px;}
-.magic-actions {position: sticky; bottom: -12px; margin: 0 -12px -12px; padding: 8px 12px 12px; background: #121a26; display: grid; grid-template-columns: 1fr 1fr 40px; gap: 6px;}
+.magic-score {flex: none; color: #80dfd5; font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums;}
+.magic-score[data-weak] {color: #ff9aa2;}
+.magic-score small {color: #9fb0c5; font-size: 11px; font-weight: 400;}
+.magic-brief {display: grid; gap: 3px; font-size: 13px;}
+.magic-brief p {display: flex; align-items: flex-start; gap: 6px;}
+.magic-brief p svg {flex: none; margin-top: 3px;}
+.magic-brief .magic-brief-score {align-items: baseline;}
+.magic-brief em {color: #ffb3b9; font-style: normal; font-weight: 700;}
+.magic-brief [data-kind='good'] {color: #b9ece2;}
+.magic-brief [data-kind='minus'] {color: #ffc9a3;}
+.magic-brief > small {color: #93a4ba; font-size: 11.5px; line-height: 1.45;}
+.magic-card .magic-brief button {min-height: 26px; font-size: 12px;}
+.magic-actions {position: sticky; bottom: -10px; flex: none; margin: 0 -10px -10px; padding: 4px 10px 10px; background: #121a26; display: grid; grid-template-columns: 1.3fr 1fr 40px; gap: 6px;}
 .magic-card .magic-actions button {padding: 0 6px; white-space: nowrap;}
 .magic-card .magic-pin {border-color: #a78d58; background: #e5c688; color: #1a1608; font-weight: 700;}
 .magic-card .magic-pin:hover:not(:disabled) {background: #f3d79c;}
@@ -110,10 +86,14 @@
 .magic-scan-steps [data-state='now'] svg {animation: magic-spin .9s linear infinite;}
 .magic-card-failed {display: grid; gap: 8px; justify-items: start;}
 .magic-card[data-narrow] {padding: 7px 10px 9px; gap: 7px;}
-.magic-card[data-narrow] .magic-card-tools button {width: 40px; min-height: 36px;}
-.magic-card[data-narrow] .magic-card-body button {min-height: 42px;}
-.magic-card[data-narrow] .magic-levels div {display: block; padding: 5px 8px;}
-.magic-card[data-narrow] .magic-actions {grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 40px;}
+.magic-card[data-narrow] .magic-actions {margin-bottom: -9px; padding-bottom: 9px;}
+.magic-card .magic-tabs button {padding: 0 4px; white-space: nowrap;}
+.magic-card[data-narrow] .magic-card-tools button {width: 36px; min-height: 38px;}
+.magic-card[data-narrow] :is(.magic-tabs, .magic-actions) button {min-height: 40px;}
+.magic-card[data-narrow] .magic-levels {grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);}
+.magic-card[data-narrow] .magic-levels div {display: block; padding: 4px 5px;}
+.magic-card[data-narrow] .magic-levels dd {font-size: 13px;}
+.magic-card[data-narrow] .magic-levels dt {font-size: 11px;}
 .magic-card[data-narrow] .magic-actions button:not(:last-child) svg {display: none;}
 
 /* Phone: one slim bar under the candles. The recommended side is filled, the backup is outlined. */
@@ -132,7 +112,7 @@
 .magic-where {display: flex; align-items: center; gap: 8px; box-sizing: border-box; width: 100%; color: #f3d082; font-size: 14px; font-weight: 700; line-height: 1.4; font-variant-numeric: tabular-nums;}
 .magic-where b {flex: none; padding: 1px 7px; border-radius: 5px; background: #43232b; color: #ffb3b9; font-size: 12px;}
 .magic-where span {min-width: 0;}
-.magic-card .magic-where {padding: 7px 9px; border: 1px solid #5b4d2c; border-radius: 8px; background: #221f18;}
+.magic-card .magic-where {gap: 5px; padding: 5px 6px; font-size: 12.5px; letter-spacing: -.01em; border: 1px solid #5b4d2c; border-radius: 8px; background: #221f18;}
 .magic-dock:has(.magic-where) {flex-wrap: wrap;}
 .magic-dock .magic-where {flex: 0 0 100%; min-height: 24px; padding: 2px 5px 0; font-size: 13px;}
 .magic-picks {display: flex; flex: 1; gap: 5px; min-width: 0;}
