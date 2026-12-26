@@ -3,6 +3,8 @@ import type {Bar, Drawing} from './engine.ts';
 import type {ChartAnalysis} from './chart-analysis.ts';
 import type {MagicBar} from './magic-plan.ts';
 import type {MagicStart, PaperFeed} from './use-magic-plan.ts';
+import {goldQuestion} from './codex-helper.ts';
+import {useCodexOpinion} from './use-codex-opinion.ts';
 import {MAGIC_EDGE, evaluateMagicEdge, magicEdgeBars, magicEdgeDrawings, magicEdgeGroup, magicEdgeOverdue, magicEdgeTooEarly, type MagicEdgeSource} from './magic-edge.ts';
 
 const keptScopes = 8, loadMs = 10000, minute = 60000;
@@ -84,9 +86,13 @@ export function useMagicEdge(scope: string, now: number, bars: readonly Bar[], f
     }); });
   }, [owed, view, scope, lastH4, clock, again]);
 
+  const question = view?.phase === 'ready' && plan && plan.state !== 'data' && known
+    ? goldQuestion(plan, known, view.mode === 'replay' ? clock : undefined) : undefined;
+  const codex = useCodexOpinion(scope, view?.id, question);
+
   const levels = plan && ['go', 'open'].includes(plan.state) ? plan.levels : undefined;
   return {
-    view, plan, start, busy: view?.phase === 'loading',
+    view, plan, start, codex, busy: view?.phase === 'loading' || codex.busy,
     /** The group of the pinned objects, so undo on the chart also undoes the pinned state. */
     group: levels && magicEdgeGroup(levels),
     drawings: (scoped?: Partial<Pick<Drawing, 'scope' | 'chartPeriod'>>) => view && levels && bars.length

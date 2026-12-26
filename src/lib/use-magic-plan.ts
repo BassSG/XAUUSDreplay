@@ -1,15 +1,13 @@
 import {useEffect, useMemo, useRef, useState} from 'react';
 import type {Bar, Drawing} from './engine.ts';
 import {analysisPeriods, type AnalysisPeriod, type ChartAnalysis, type ChartAnalysisContextSource} from './chart-analysis.ts';
-import {MAGIC_LIMITS, buildMagicBasis, magicReadingSchema, magicTimeframe, repeatMagicReading, systemMagicReading, type MagicBasis, type MagicInput,
+import {MAGIC_LIMITS, buildMagicBasis, magicTimeframe, repeatMagicReading, systemMagicReading, type MagicBasis, type MagicInput,
   type MagicReading, type MagicSetup} from './magic-plan.ts';
 import {magicFramePeriods, magicInput} from './magic-source.ts';
 import {useMagicEdge} from './use-magic-edge.ts';
+import {CodexError, askZone, needsHelperIntro} from './codex-helper.ts';
 import {advancePaper, paperClosedH4, paperH4Aligned, paperNeedsD1, startPaper, type PaperState} from './paper-trade.ts';
 
-const local = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
-const endpoint = local ? import.meta.env.BASE_URL + 'api/magic'
-  : 'https://xauusd-replay-analysis.bass1135.workers.dev/api/magic';
 const keptScopes = 8;
 const queueMs = 15000;
 const paperRetryMs = 600000;
@@ -32,22 +30,13 @@ export type MagicView = {
   id: number; asOf: number; mode: ChartAnalysis['mode']; lastBarTime: number;
   phase: 'frames' | 'thinking' | 'ready' | 'failed';
   barCount: number; frames: string[]; missing: string[]; input?: MagicInput; basis?: MagicBasis; reading?: MagicReading; repeated?: boolean; error?: string;
+  /** Codex has not answered: the card asks to connect, or says why, until the trader asks for the rule plan. */
+  codex?: 'intro' | 'failed'; showRules?: boolean; seconds?: number;
   choice: 'main' | 'alt'; hidden: boolean; collapsed: boolean;
   /** Drawing group per plan, so undo on the chart also undoes the pinned state. */
   pinned: Record<string, string>;
 };
 export type MagicPlan = ReturnType<typeof useMagicPlan>;
-
-async function askMagic(input: MagicInput): Promise<MagicReading> {
-  const response = await fetch(endpoint, {method: 'POST', headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify(input), signal: AbortSignal.timeout(28000), redirect: 'error'})
-    .catch(() => { throw Error('ติดต่อ AI ไม่ได้'); });
-  const data = await response.json().catch(() => null);
-  if (!response.ok) throw Error(typeof data?.error === 'string' ? data.error : 'AI ไม่พร้อมใช้งานชั่วคราว');
-  const reading = magicReadingSchema.safeParse(data);
-  if (!reading.success) throw Error('อ่านคำตอบ AI ไม่ได้');
-  return reading.data;
-}
 
 /**
  * One press, one plan per chart. The plan stays while Replay or the live market moves on.
@@ -160,12 +149,17 @@ export function useMagicPlan(scope: string, now: number, bars: readonly Bar[], c
     }).catch(()=>{setPaperError('โหลดข้อมูล D1 ใหม่ไม่ได้ · จะลองอีกครั้ง');});
   },[bars,now,paperStored,paperKey,paperLive,feed?.settledThrough]);
 
-  async function read(target: string, id: number, input: MagicInput, basis: MagicBasis) {
-    change(target, id, {phase: 'thinking', error: undefined});
+  async function read(target: string, id: number, input: MagicInput, basis: MagicBasis, connect = false) {
+    change(target, id, {phase: 'thinking', error: undefined, codex: undefined, showRules: false});
+    // Without Codex only the rule plan exists, and it is never shown as an AI answer.
+    const rules = (codex: 'intro' | 'failed', error?: string) =>
+      change(target, id, {phase: 'ready', reading: systemMagicReading(basis), codex, error});
     try {
-      change(target, id, {phase: 'ready', reading: await askMagic(input)});
+      if (!connect && await needsHelperIntro()) return rules('intro');
+      const answer = await askZone(input);
+      change(target, id, {phase: 'ready', reading: answer.value, seconds: answer.seconds});
     } catch (error) {
-      change(target, id, {phase: 'ready', reading: systemMagicReading(basis), error: (error as Error).message});
+      rules('failed', error instanceof CodexError ? error.message : 'Codex ตอบไม่สำเร็จ');
     }
   }
 
@@ -225,7 +219,8 @@ export function useMagicPlan(scope: string, now: number, bars: readonly Bar[], c
     busy: edge.busy || view?.phase === 'frames' || view?.phase === 'thinking',
     main: setup('main'), alt: setup('alt'),
     active: view?.choice === 'alt' ? setup('alt') ?? setup('main') : setup('main'),
-    retry: () => { if (view?.input && view.basis) void read(scope, view.id, view.input, view.basis); },
+    retry: () => { if (view?.input && view.basis) void read(scope, view.id, view.input, view.basis, true); },
+    showRules: () => update({showRules: true}),
     choose: (choice: MagicView['choice']) => update({choice, hidden: false}),
     toggleHidden: () => update({hidden: !view?.hidden}),
     toggleCollapsed: () => update({collapsed: !view?.collapsed}),

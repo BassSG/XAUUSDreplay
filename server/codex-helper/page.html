@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="th">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>XAUUSD.TV · ตัวช่วย Codex</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;min-height:100vh;display:grid;place-items:center;padding:20px;background:#0b111b;color:#e8edf5;font:16px/1.6 "Segoe UI","Leelawadee UI",Tahoma,sans-serif}
+main{width:min(460px,100%);background:#121a26;border:1px solid #263448;border-radius:18px;padding:24px;display:grid;gap:16px}
+h1{font-size:20px;margin:0}p{margin:0;color:#a9b6c8}h1 b{color:#f3d082}
+.state{display:flex;gap:10px;align-items:center;font-weight:600;color:#e8edf5}.state::before{content:"";width:10px;height:10px;border-radius:50%;background:#f3d082}.state.on::before{background:#80dfd5}
+button,select{font:inherit;min-height:44px;border-radius:11px;border:1px solid #34445c;background:#1a2535;color:#e8edf5;padding:8px 16px;width:100%}
+button{cursor:pointer;font-weight:600}button:hover{border-color:#80dfd5}button:focus-visible,select:focus-visible,a:focus-visible{outline:2px solid #80dfd5;outline-offset:2px}button:disabled{opacity:.55;cursor:wait}
+#signin,#consent{background:#000;border-color:#4a5568}a{color:#80dfd5}
+.row{display:flex;justify-content:space-between;gap:12px;font-size:14px}
+#answer{border-top:1px solid #263448;padding-top:14px;display:grid;gap:8px}#answer strong{color:#f3d082}#answer ul{margin:0;padding-left:20px}
+#note{color:#ff9aa2}
+dialog{max-width:360px;background:#121a26;color:#e8edf5;border:1px solid #34445c;border-radius:16px;padding:22px}dialog::backdrop{background:#000a}dialog p{margin-bottom:12px}dialog b{color:#f3d082}
+</style>
+<main>
+  <h1><b>XAUUSD.TV</b> · ตัวช่วย Codex</h1>
+  <p class="state" id="state" role="status">กำลังเช็ก…</p>
+  <p id="note" role="alert" hidden></p>
+  <button id="signin" hidden>Continue with ChatGPT</button>
+  <button id="consent" hidden>อนุญาตให้ใช้แพ็กเกจ ChatGPT</button>
+  <div id="plan" hidden>
+    <div class="row"><span>Using ChatGPT plan</span><a href="https://chatgpt.com/settings/usage" target="_blank" rel="noreferrer">Manage usage</a></div>
+    <select id="model" aria-label="โมเดล"></select>
+  </div>
+  <button id="ask" hidden>ทดสอบด้วยแผนตัวอย่าง</button>
+  <section id="answer" aria-live="polite" hidden></section>
+  <button id="signout" hidden>ออกจากระบบ</button>
+</main>
+<dialog id="welcome" aria-labelledby="welcome-title"><p id="welcome-title"><b>You're using your ChatGPT plan</b></p><p>ความเห็นจาก Codex ใช้โควตาในแพ็กเกจ ChatGPT ของบัญชีนี้</p><form method="dialog"><button>Got it</button></form></dialog>
+<script>
+const $ = id => document.getElementById(id);
+const show = (id, on) => { $(id).hidden = !on; };
+const note = text => { $('note').textContent = text || ''; show('note', !!text); };
+async function call(path, body) {
+  const response = await fetch('/api/codex/' + path, body ? {method: 'POST', headers: {'Content-Type': 'application/json', 'X-XAUUSD-Helper': '1'}, body: JSON.stringify(body)} : {});
+  const data = await response.json();
+  if (!response.ok) throw Error(data.message);
+  return data;
+}
+async function refresh() {
+  const s = await call('status'), ready = s.mode === 'mock' || s.ready;
+  $('state').textContent = s.mode === 'codex' ? (s.ready ? 'พร้อมใช้ Codex ด้วยบัญชี ChatGPT · ' + s.model : s.message) : s.mode === 'mock' ? 'โหมดจำลอง ยังไม่ต่อ ChatGPT' : s.planUsage ? 'ต่อ ChatGPT แล้ว' + (s.email ? ' · ' + s.email : '') : s.signedIn ? 'ล็อกอินแล้ว แต่ยังไม่อนุญาตให้ใช้แพ็กเกจ' : 'ยังไม่ได้ล็อกอิน';
+  $('state').classList.toggle('on', s.planUsage || s.mode === 'codex' && s.ready);
+  show('signin', s.mode === 'live' && !s.signedIn); show('consent', s.mode === 'live' && s.signedIn && !s.planUsage);
+  show('plan', s.planUsage); show('ask', ready); show('signout', s.mode === 'live' && s.signedIn);
+  if (s.planUsage) {
+    const {models} = await call('models');
+    $('model').replaceChildren(...models.map(m => new Option(m.name, m.slug, false, m.slug === s.model)));
+  }
+}
+const run = (id, work) => $(id).addEventListener(id === 'model' ? 'change' : 'click', async () => {
+  note(); $(id).disabled = true;
+  try { await work(); } catch (error) { note(error.message); } finally { $(id).disabled = false; }
+});
+run('signin', async () => { location.href = (await call('signin', {})).url; });
+run('consent', async () => { location.href = (await call('signin', {consent: true})).url; });
+run('model', () => call('model', {model: $('model').value}));
+run('signout', async () => { const {revoked} = await call('signout', {}); await refresh(); if (!revoked) note('ออกจากเครื่องนี้แล้ว แต่ OpenAI ยังไม่ยืนยัน ตัดการเชื่อมต่อเพิ่มได้ใน ChatGPT Settings'); });
+run('ask', async () => {
+  // Made-up prices, only to see that the whole path works.
+  const {opinion: o, model} = await call('ask', {plan: {state: 'wait', votes: 3, trigger: 2000, lastClosedAt: 1766700000, estimate: true, levels: {entry: 2000, stop: 1980, target: 2040}}});
+  const add = (tag, text) => { const el = document.createElement(tag); el.textContent = text; return el; };
+  const list = items => { const ul = document.createElement('ul'); ul.append(...items.map(item => add('li', item))); return ul; };
+  $('answer').replaceChildren(add('strong', o.headline), add('span', o.summary), list([...o.reasons, ...o.watch]), add('p', o.caution), add('p', 'ตัวเลขตัวอย่าง ไม่ใช่ราคาจริง · ' + model));
+  show('answer', true);
+});
+const result = new URLSearchParams(location.search).get('signin');
+if (result) { history.replaceState(null, '', '/'); if (result === 'ok' && !localStorage.welcomed) { localStorage.welcomed = '1'; $('welcome').showModal(); } if (result !== 'ok') note(result === 'access_denied' ? 'ยังไม่ได้อนุญาต แผนจากกฎยังใช้ได้ตามปกติ' : 'ล็อกอินไม่สำเร็จ ลองใหม่อีกครั้ง'); }
+refresh().catch(error => note(error.message));
+</script>
+</html>

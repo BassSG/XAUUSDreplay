@@ -3,6 +3,7 @@ import {ArrowDown, ArrowUp, Check, ChevronDown, ChevronUp, Eye, EyeOff, FileText
 import {magicGoodText, magicNoTrade, magicPrice, magicSetupName, magicVisibleZones, magicWaitText, scoreMagicSetup, type MagicProgress, type MagicSetup} from '../lib/magic-plan';
 import type {MagicPlan, MagicView} from '../lib/use-magic-plan';
 import './magic.css';
+import {CodexAnswerView, CodexProblem, codexWaitingText} from './magic-codex';
 
 export type MagicChartProps = {plan: MagicPlan; onPin: () => void; onReport: () => void; onRun: () => void};
 
@@ -156,7 +157,7 @@ function Scanning({view}: {view: MagicView}) {
     {done: true, text: 'อ่านแท่งปิดบนกราฟ ' + view.barCount + ' แท่ง'},
     {done: Boolean(basis), text: basis ? (view.frames.length ? 'เทียบกรอบใหญ่ ' + view.frames.join(' · ') : 'ไม่มีข้อมูลกรอบใหญ่ ใช้กราฟที่เปิด') : 'เทียบกรอบใหญ่'},
     {done: Boolean(basis), text: basis ? 'เจอโซน ' + basis.zones.length + ' จุด คัดได้ ' + basis.setups.length + ' แผน' : 'หาโซนและจุดเข้า'},
-    {done: false, text: 'AI เลือกแผนที่น่ารอที่สุด'},
+    {done: false, text: codexWaitingText},
   ];
   const current = steps.findIndex(step => !step.done);
   return <ol className="magic-scan-steps" role="status" aria-live="polite">{steps.map((step, i) =>
@@ -185,13 +186,24 @@ export function MagicCard({magic, progress, pinned, narrow, time, label, style}:
     : setup?.checks.filter(check => !check.ok).slice(0, 2).map(check => check.label) ?? [];
   const badge = rating && <span className="magic-score" data-weak={weak || undefined} title="ความครบของแผน ไม่ใช่โอกาสชนะ">{rating.score}<small>/100</small></span>;
 
-  if (narrow && view.collapsed) {
+  // Until Codex answers, the rule plan shows only when the trader asks for it.
+  const held = view.codex && !view.showRules ? view.codex : undefined;
+  const ai = reading?.source === 'ai' ? reading : undefined;
+  const stale = Boolean(ai && setup && progress && (view.mode === 'replay' && plan.now !== view.asOf
+    || progress.state !== (setup.kind === 'pullback' && setup.distanceAtr === 0 ? 'in-zone' : 'waiting')));
+  const askAgain = () => { plan.edge.preferZones(); magic.onRun(); };
+  const problem = view.phase === 'ready' && held && <CodexProblem intro={held === 'intro'} message={view.error} onAsk={plan.retry} onRules={plan.showRules}/>;
+
+  if (narrow && view.collapsed && held !== 'intro') {
     const over = !progress || ['tp2', 'stopped', 'cancelled', 'missed'].includes(progress.state);
     return <section className="magic-dock" aria-label="แผนจากปุ่มวิเศษ" style={{left: style.left, bottom: style.bottom, width: style.width}}>
       {plan.busy && <p role="status"><Loader2 size={16} aria-hidden="true"/>กำลังอ่านกราฟ…</p>}
       {view.phase === 'failed' && <><p role="alert">{view.error}</p>
         <button type="button" onClick={magic.onRun}><RotateCcw size={15}/>ลองใหม่</button></>}
-      {view.phase === 'ready' && reading && setup && progress && <>
+      {view.phase === 'ready' && held && <><p role="alert">{view.error}</p>
+        <button type="button" onClick={plan.retry}>ลองใหม่</button>
+        <button type="button" onClick={plan.showRules}>ดูกฎ</button></>}
+      {view.phase === 'ready' && !held && reading && setup && progress && <>
         {noTrade && <div className="magic-where" role="status"><b>No trade</b><span>{noTrade}</span></div>}
         <div className="magic-picks" role="group" aria-label="เลือกแผน">
           {([['main', 'แผนหลัก', plan.main], ['alt', 'แผนสำรอง', plan.alt]] as const).map(([key, name, item]) => {
@@ -227,10 +239,15 @@ export function MagicCard({magic, progress, pinned, narrow, time, label, style}:
     {plan.busy && (view.collapsed ? <p className="magic-card-status" role="status">กำลังอ่านกราฟ…</p> : <Scanning view={view}/>)}
     {view.phase === 'failed' && <div className="magic-card-failed" role="alert"><p>{view.error}</p>
       <button type="button" onClick={magic.onRun}><RotateCcw size={15}/>ลองใหม่</button></div>}
-    {view.phase === 'ready' && basis && reading && setup && progress && <>
+    {problem}
+    {view.phase === 'ready' && !held && ai && !setup && <CodexAnswerView headline={ai.headline} summary={ai.story} watchTitle="เหตุผล" watch={ai.why}
+      caution={ai.caution} model={ai.model} seconds={view.seconds} stale={false} onAsk={askAgain}/>}
+    {view.phase === 'ready' && !held && basis && reading && setup && progress && <>
       {noTrade ? <div className="magic-where" role="status"><b>No trade</b><span>{noTrade}</span></div>
         : <p className="magic-card-status" role="status" data-state={progress.state}><i aria-hidden="true"/>{magicProgressText(setup, progress.state)}</p>}
       {!view.collapsed && <>
+        {ai && <CodexAnswerView headline={ai.headline} summary={ai.story} watchTitle="ทำไมเลือกแผนนี้" watch={ai.why} caution={ai.caution}
+          model={ai.model} seconds={view.seconds} stale={stale} onAsk={askAgain}/>}
         <dl className="magic-levels">
           <div data-kind="entry"><dt>เข้า</dt><dd>{p(setup.entry)}</dd></div>
           <div data-kind="stop"><dt>SL</dt><dd>{p(setup.stop)}</dd></div>
@@ -245,7 +262,7 @@ export function MagicCard({magic, progress, pinned, narrow, time, label, style}:
           <small>{!narrow && time + ' · '}{view.repeated && 'แท่งเดิม แผนเดิม · '}{rating && 'คะแนนไม่ใช่โอกาสชนะ แบคเทสคะแนนสูงยังแค่เสมอตัว'}
             {view.input?.symbol === 'XAUUSD' && ' แผนโซนของทองแบคเทสยังขาดทุน ' + (view.missing.length ? '· ' : 'กดปุ่มวิเศษเพื่อกลับแผนหลัก')}
             {view.missing.length > 0 && 'โหลด ' + view.missing.join(' ') + ' ไม่ทัน ' + 'กดใหม่เพื่อเทียบให้ครบ'}
-            {reading.source === 'system' && <> แผนจากระบบ {view.error ?? 'AI ไม่พร้อม'} <button type="button" onClick={plan.retry}>ให้ AI อ่าน</button></>}</small>
+            {ai ? ' · เข้า/SL/TP คำนวณจากกฎ Codex เปลี่ยนไม่ได้' : <> · แผนจากกฎ ไม่ใช่คำตอบ Codex{view.error && ' (' + view.error + ')'} <button type="button" onClick={plan.retry}>ถาม Codex</button></>}</small>
         </div>
         <footer className="magic-actions">
           <button type="button" className="magic-pin" disabled={pinned} onClick={magic.onPin}>{pinned ? <Check size={15}/> : <Pin size={15}/>}{pinned ? 'อยู่บนกราฟแล้ว' : 'ตรึงลงกราฟ'}</button>

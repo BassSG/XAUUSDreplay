@@ -160,3 +160,32 @@
 .magic-actions.magic-edge-actions[data-pin] {grid-template-columns: 1fr 1fr 1.25fr;}
 .magic-tag[data-wait] line {stroke-dasharray: 6 5;}
 @media (prefers-reduced-motion: reduce) {.magic-edge-spin {animation: none;}}
+
+/* Codex's answer is the body of the card; the rule levels sit under it. */
+.magic-codex {display: grid; flex: none; gap: 6px; padding: 8px 9px; border: 1px solid #5b4d2c; border-radius: 8px; background: #1a1c22; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere;}
+.magic-codex[data-stale] {border-style: dashed;}
+.magic-codex[data-stale] > :not(.magic-codex-stale) {opacity: .7;}
+.magic-codex-title {color: #f3d082; font-size: 14px; font-weight: 700;}
+.magic-codex h3 {color: #9fb0c5; font-size: 12px; font-weight: 600;}
+.magic-card .magic-codex ul {display: grid; gap: 2px; padding-left: 16px; list-style: disc;}
+.magic-codex-caution {display: flex; align-items: flex-start; gap: 6px; color: #ffc9a3;}
+.magic-codex-caution svg {flex: none; margin-top: 3px;}
+.magic-codex > small, .magic-rule-note {color: #93a4ba; font-size: 11.5px; line-height: 1.45;}
+.magic-codex-wait {display: flex; align-items: center; gap: 8px; color: #f3d082;}
+.magic-codex-wait svg {flex: none; animation: magic-spin .9s linear infinite;}
+.magic-codex-wait small {display: block; color: #93a4ba; font-size: 11.5px;}
+.magic-codex-stale {display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px;}
+.magic-codex-stale b {padding: 1px 7px; border-radius: 5px; background: #4a3d1c; color: #f3d082;}
+.magic-codex-stale button {margin-left: auto;}
+.magic-codex-buttons {display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px;}
+.magic-card .magic-codex-buttons .magic-pin {padding: 0 14px;}
+.magic-card button.magic-link {padding: 0 2px; border: 0; background: none; color: #a9b8ca; font-size: 12px; text-decoration: underline; text-underline-offset: 3px;}
+.magic-card button.magic-link:hover {background: none; color: #fff;}
+.magic-more {flex: none; font-size: 12.5px;}
+.magic-more summary {padding: 4px 0; color: #a9b8ca; cursor: pointer;}
+.magic-more[open] {display: grid; gap: 7px;}
+.magic-dock .magic-dock-codex {flex: 0 0 100%; justify-content: space-between; min-height: 28px; padding: 2px 5px;}
+.magic-dock-codex span {overflow: hidden; min-width: 0; text-overflow: ellipsis; white-space: nowrap;}
+.magic-dock .magic-dock-codex svg {animation: magic-spin .9s linear infinite;}
+.magic-dock:has(.magic-dock-codex) {flex-wrap: wrap;}
+@media (prefers-reduced-motion: reduce) {.magic-codex-wait svg {animation: none;}}
