@@ -4,6 +4,7 @@ import {analysisPeriods, type AnalysisPeriod, type ChartAnalysis, type ChartAnal
 import {MAGIC_LIMITS, buildMagicBasis, magicReadingSchema, magicTimeframe, repeatMagicReading, systemMagicReading, type MagicBasis, type MagicInput,
   type MagicReading, type MagicSetup} from './magic-plan.ts';
 import {magicFramePeriods, magicInput} from './magic-source.ts';
+import {useMagicEdge} from './use-magic-edge.ts';
 import {advancePaper, paperClosedH4, paperH4Aligned, paperNeedsD1, startPaper, type PaperState} from './paper-trade.ts';
 
 const local = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
@@ -69,6 +70,7 @@ export function useMagicPlan(scope: string, now: number, bars: readonly Bar[], c
   const paperRefresh=useRef({id:'',at:0});
   const paperRequest=useRef(0);
   const savePaper=(state:PaperState)=>{setPaper(state);try{localStorage.setItem(paperKey,JSON.stringify(state));}catch{setPaperError('บันทึกสถานะ Paper Trade ในเครื่องไม่ได้');}};
+  const edge = useMagicEdge(scope, now, bars, feed);
   const [queue, setQueue] = useState<{chartKey: string; state: 'waiting' | 'missed'}>();
   useEffect(()=>{if(paperEntry.key!==paperKey){setPaperError('');setPaperEntry({key:paperKey,value:readPaper(paperKey)});}},[paperKey,paperEntry.key]);
   useEffect(() => {
@@ -165,9 +167,17 @@ export function useMagicPlan(scope: string, now: number, bars: readonly Bar[], c
     }
   }
 
-  async function start({chart, bars, drawings, livePrice, loadContext}: MagicStart) {
+  const closeZones = (target = scope) => setViews(current => {
+    const {[target]: _closed, ...rest} = current;
+    return rest;
+  });
+
+  async function start(press: MagicStart) {
+    const {chart, bars, drawings, livePrice, loadContext} = press;
     const target = scope, id = ++run.current, before = view;
     setQueue(undefined);
+    // Gold uses the plan that held up in the backtest; zones remain for other symbols and short histories.
+    if (await edge.start(press)) { closeZones(target); return; }
     const base = magicInput(chart, bars, drawings, [], livePrice);
     setViews(current => {
       const others = Object.entries(current).filter(([key]) => key !== target).slice(1 - keptScopes);
@@ -203,14 +213,14 @@ export function useMagicPlan(scope: string, now: number, bars: readonly Bar[], c
   const setup = (which: 'main' | 'alt'): MagicSetup | undefined =>
     view?.basis?.setups.find(item => item.id === view.reading?.[which]);
   return {
-    view, now, start,
+    view: edge.view ? undefined : view, now, start, edge,
     paper: paperSymbol ? paperShown : undefined, paperError: paperSymbol ? paperError : '', beginPaper, stopPaper, registerPaperSource,
     paperPaused: !paperLive ? 'พักไว้ · เปิดกราฟ XAUUSD H4 ของรอบนี้เพื่อเดินต่อ' : paperEarly ? 'Replay อยู่ก่อนจุดเริ่มจำลอง · เลื่อนไปข้างหน้าเพื่อเดินต่อ' : '',
     paperNeedsSource: Boolean(paperStored) && paperSource.current?.key !== paperKey,
     /** A press that came before the bars did. */
     waiting: queued === 'waiting', missed: queued === 'missed',
     wait: () => setQueue({chartKey, state: 'waiting'}),
-    busy: view?.phase === 'frames' || view?.phase === 'thinking',
+    busy: edge.busy || view?.phase === 'frames' || view?.phase === 'thinking',
     main: setup('main'), alt: setup('alt'),
     active: view?.choice === 'alt' ? setup('alt') ?? setup('main') : setup('main'),
     retry: () => { if (view?.input && view.basis) void read(scope, view.id, view.input, view.basis); },
@@ -218,9 +228,6 @@ export function useMagicPlan(scope: string, now: number, bars: readonly Bar[], c
     toggleHidden: () => update({hidden: !view?.hidden}),
     toggleCollapsed: () => update({collapsed: !view?.collapsed}),
     markPinned: (id: string, group: string) => update({pinned: {...view?.pinned, [id]: group}}),
-    close: () => setViews(current => {
-      const {[scope]: _closed, ...rest} = current;
-      return rest;
-    }),
+    close: () => closeZones(),
   };
 }

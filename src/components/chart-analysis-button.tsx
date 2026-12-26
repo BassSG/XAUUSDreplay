@@ -580,7 +580,7 @@ export default function ChartAnalysisButton({capture, magic, magicSource, magicA
           <form method="dialog"><button type="submit" className="icon-button" aria-label="ปิด"><X size={20}/></button></form>
         </div>
       </header>
-      {magic.view?.phase === 'ready' && <p className="magic-report-note">
+      {(magic.view ?? magic.edge.view)?.phase === 'ready' && <p className="magic-report-note">
         รายงานนี้ใช้กติกาเฝ้า M15 รอ M5 แยกจากแผนวิเศษบนกราฟ ทิศและราคาจึงต่างกันได้ · ถ้าสองแผนสวนกัน ให้ถือว่ายังไม่ชัดและรอก่อน
       </p>}
       {desk && snapshot && outlook && entry && brief && <DeskAnalysisReport chart={snapshot} answer={answer}

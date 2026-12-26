@@ -1,0 +1,92 @@
+import {useEffect, useMemo, useRef, useState} from 'react';
+import type {Bar, Drawing} from './engine.ts';
+import type {ChartAnalysis} from './chart-analysis.ts';
+import type {MagicBar} from './magic-plan.ts';
+import type {MagicStart, PaperFeed} from './use-magic-plan.ts';
+import {MAGIC_EDGE, evaluateMagicEdge, magicEdgeBars, magicEdgeDrawings, magicEdgeGroup, magicEdgeOverdue, type MagicEdgeSource} from './magic-edge.ts';
+
+const keptScopes = 8, loadMs = 7000, minute = 60000;
+const compact = '(max-width: 720px), (orientation: landscape) and (max-height: 500px) and (pointer: coarse)';
+export type MagicEdgeView = {id: number; asOf: number; mode: ChartAnalysis['mode']; phase: 'loading' | 'ready';
+  hidden: boolean; collapsed: boolean; source?: MagicEdgeSource};
+type Load = {id: number; chart: ChartAnalysis; loadContext: NonNullable<MagicStart['loadContext']>};
+
+async function loadSource({chart, loadContext}: Omit<Load, 'id'>, asOf: number): Promise<MagicEdgeSource> {
+  const signal = AbortSignal.timeout(loadMs), at = {...chart, asOf};
+  const late = new Promise<MagicBar[]>(resolve => signal.addEventListener('abort', () => resolve([]), {once: true}));
+  const [h4, d1] = await Promise.all((['4h', '1d'] as const).map(period =>
+    Promise.race([loadContext(period, at, signal, MAGIC_EDGE[period === '4h' ? 'h4' : 'd1']).catch(() => []), late])));
+  // Enough warm-up for every round still open; more only slows each price update.
+  return {h4: h4.slice(-MAGIC_EDGE.h4), d1: d1.slice(-MAGIC_EDGE.d1)};
+}
+const merge = (before: readonly MagicBar[], next: readonly MagicBar[]) =>
+  [...new Map([...before, ...next].map(bar => [bar.time, bar])).values()].sort((a, b) => a.time - b.time);
+
+/** The gold plan of the magic button: the same H4 + D1 answer on every timeframe, and it moves on with the chart. */
+export function useMagicEdge(scope: string, now: number, bars: readonly Bar[], feed?: PaperFeed) {
+  const [views, setViews] = useState<Record<string, MagicEdgeView>>({});
+  const run = useRef(0), skip = useRef(false), loads = useRef<Record<string, Load>>({});
+  const retry = useRef({key: '', at: 0, tries: 0, busy: false});
+  const stored = views[scope];
+  // Rewinding Replay before the press must not show a plan from the future.
+  const view = stored && now >= stored.asOf ? stored : undefined;
+  const live = view?.mode === 'live', clock = live ? Math.floor(now / 5) * 5 : now;
+  const seconds = feed?.timeframeSeconds ?? 0, usable = feed?.active !== false && feed?.calendar !== 'utc' && seconds > 0;
+  const settled = feed?.settledThrough;
+  const known = useMemo(() => view?.source && magicEdgeBars(view.source, clock, usable ? {bars, seconds, settled, live} : undefined),
+    [view?.source, bars, clock, usable, seconds, settled, live]);
+  const plan = useMemo(() => known && evaluateMagicEdge(known, clock), [known, clock]);
+
+  const remove = (target: string) => setViews(current => {
+    const {[target]: _closed, ...rest} = current;
+    return rest;
+  });
+  const change = (target: string, id: number, part: Partial<MagicEdgeView>) => setViews(current =>
+    current[target]?.id === id ? {...current, [target]: {...current[target], ...part}} : current);
+
+  /** False when this chart needs the zone plan instead: another symbol, too little history, or the trader asked for it. */
+  async function start({chart, loadContext}: MagicStart) {
+    const target = scope, wantsZones = skip.current;
+    skip.current = false;
+    if (wantsZones || !loadContext || chart.symbol?.toUpperCase() !== 'XAUUSD' || chart.calendar === 'utc') { remove(target); return false; }
+    const id = --run.current, load = {id, chart, loadContext};
+    setViews(current => ({...Object.fromEntries(Object.entries(current).filter(([key]) => key !== target).slice(1 - keptScopes)),
+      [target]: {id, asOf: chart.asOf, mode: chart.mode, phase: 'loading', hidden: false, collapsed: matchMedia(compact).matches}}));
+    loads.current[target] = load;
+    const source = await loadSource(load, chart.asOf);
+    if (loads.current[target]?.id !== id) return true;
+    // Old Replay dates have no history before them. In Live it is a failed download, so say that and try again.
+    if (chart.mode === 'replay' && !evaluateMagicEdge(magicEdgeBars(source, chart.asOf), chart.asOf)) { remove(target); return false; }
+    change(target, id, {phase: 'ready', source});
+    return true;
+  }
+
+  const lastH4 = known?.h4.at(-1)?.time ?? 0;
+  const owed = Boolean(view?.source) && (!plan || plan.state === 'data' || magicEdgeOverdue(lastH4, clock));
+  useEffect(() => {
+    const load = loads.current[scope], state = retry.current;
+    if (!owed || !view || load?.id !== view.id || state.busy) return;
+    const key = view.id + ':' + lastH4;
+    if (state.key === key && Date.now() - state.at < (state.tries < 10 ? minute : 10 * minute)) return;
+    retry.current = {key, at: Date.now(), tries: state.key === key ? state.tries + 1 : 1, busy: true};
+    void loadSource(load, now).then(next => setViews(current => {
+      const before = current[scope];
+      return before?.id !== view.id || !before.source ? current : {...current, [scope]: {...before,
+        source: {h4: merge(before.source.h4, next.h4), d1: merge(before.source.d1, next.d1)}}};
+    })).finally(() => { retry.current.busy = false; });
+  }, [owed, view, scope, lastH4, clock]);
+
+  const levels = plan && ['go', 'open'].includes(plan.state) ? plan.levels : undefined;
+  return {
+    view, plan, start, busy: view?.phase === 'loading',
+    /** The group of the pinned objects, so undo on the chart also undoes the pinned state. */
+    group: levels && magicEdgeGroup(levels),
+    drawings: (scoped?: Partial<Pick<Drawing, 'scope' | 'chartPeriod'>>) => view && levels && bars.length
+      ? magicEdgeDrawings(levels, bars.at(-1)!.time, seconds, view.mode === 'replay', scoped) : undefined,
+    /** The next press draws the older zone plan. */
+    preferZones: () => { skip.current = true; },
+    toggleHidden: () => { if (view) change(scope, view.id, {hidden: !view.hidden}); },
+    toggleCollapsed: () => { if (view) change(scope, view.id, {collapsed: !view.collapsed}); },
+    close: () => { delete loads.current[scope]; remove(scope); },
+  };
+}

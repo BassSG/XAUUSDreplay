@@ -136,3 +136,27 @@
   .magic-scan {display: none;}
 }
 .magic-report-note {margin: 0 0 12px; padding: 10px 12px; border-left: 3px solid #e0b354; border-radius: 6px; background: #e0b35414; font-size: 14px; line-height: 1.6;}
+
+/* Gold plan: one state, two checks, three levels. */
+.magic-edge-state[data-tone='wait'] b {background: #4a3d1c; color: #f3d082;}
+.magic-edge-state[data-tone='go'] b {background: #14594b; color: #a9f2e3;}
+.magic-card .magic-edge-state {padding: 7px 8px; gap: 8px; font-size: 13px; letter-spacing: 0;}
+.magic-edge-dock .magic-where {flex: 1 1 0; width: auto; min-width: 0; min-height: 44px; padding: 0 5px;}
+.magic-edge-dock .magic-card-status {flex: 1; margin: 0;}
+.magic-edge-spin {flex: none; align-self: center; color: #f3d082; animation: magic-spin .9s linear infinite;}
+.magic-edge-checks {display: grid; gap: 6px; font-size: 13px;}
+.magic-edge-checks li {display: flex; align-items: flex-start; gap: 8px; color: #c9d5e4;}
+.magic-edge-checks li[data-ok] {color: #b9ece2;}
+.magic-edge-checks svg {flex: none; width: 15px; margin-top: 3px; color: #f3d082;}
+.magic-edge-checks [data-ok] svg {color: #3bd1ad;}
+.magic-edge-checks small {display: block; color: #9fb0c5; font-size: 12px;}
+.magic-card .magic-edge-levels {grid-template-columns: repeat(3, minmax(0, 1fr)); grid-auto-flow: row;}
+.magic-card .magic-edge-levels div:nth-child(n) {display: block; grid-column: auto; padding: 5px 7px;}
+.magic-card .magic-edge-levels dd {font-size: 13px;}
+.magic-edge-levels[data-estimate] dd {opacity: .8;}
+.magic-edge-record {color: #b8c8dd; font-size: 12px; line-height: 1.5;}
+.magic-edge-record small {display: block; color: #93a4ba; font-size: 11.5px;}
+.magic-actions.magic-edge-actions {grid-template-columns: 1fr 1fr;}
+.magic-actions.magic-edge-actions[data-pin] {grid-template-columns: 1fr 1fr 1.25fr;}
+.magic-tag[data-wait] line {stroke-dasharray: 6 5;}
+@media (prefers-reduced-motion: reduce) {.magic-edge-spin {animation: none;}}
