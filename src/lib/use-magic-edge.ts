@@ -32,9 +32,11 @@ export function useMagicEdge(scope: string, now: number, bars: readonly Bar[], f
   const view = stored && now >= stored.asOf ? stored : undefined;
   const live = view?.mode === 'live', clock = live ? Math.floor(now / 5) * 5 : now;
   const seconds = feed?.timeframeSeconds ?? 0, usable = feed?.active !== false && feed?.calendar !== 'utc' && seconds > 0;
-  const settled = feed?.settledThrough;
-  const known = useMemo(() => view?.source && magicEdgeBars(view.source, clock, usable ? {bars, seconds, settled, live} : undefined),
-    [view?.source, bars, clock, usable, seconds, settled, live]);
+  const minutes = live && feed?.minutes?.length ? feed.minutes : undefined;
+  const settled = !minutes ? feed?.settledThrough : feed?.marketClosed ? undefined : minutes.at(-1)!.time + 60;
+  const known = useMemo(() => view?.source && magicEdgeBars(view.source, clock, !usable ? undefined
+    : minutes ? {bars: minutes, seconds: 60, settled, live} : {bars, seconds, settled, live}),
+    [view?.source, minutes ?? bars, clock, usable, seconds, settled, live]);
   const plan = useMemo(() => known && evaluateMagicEdge(known, clock), [known, clock]);
 
   const remove = (target: string) => setViews(current => {

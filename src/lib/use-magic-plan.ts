@@ -17,7 +17,9 @@ const paperRetryMs = 600000;
 /** The data feeding the open chart. Paper Trade advances only on the XAUUSD H4 session it was started on. */
 export type PaperFeed = {key: string; symbol: string; timeframeSeconds: number; calendar?: ChartAnalysis['calendar'];
   /** False while the chart shows backup or archive bars instead of its own session. */
-  active?: boolean; settledThrough?: number};
+  active?: boolean; settledThrough?: number;
+  /** Live only: the newest closed 1m candles, the same ones whatever timeframe is open, and whether trading has stopped after them. */
+  minutes?: readonly Bar[]; marketClosed?: boolean};
 const paperBars = (bars: readonly Bar[], calendar?: ChartAnalysis['calendar']) =>
   calendar === 'utc' ? bars : bars.filter(bar => paperH4Aligned(bar.time));
 const paperSignature = (state: PaperState) => JSON.stringify([state.books, state.cursor, state.lastBarTime, state.h4.length, state.d1.length]);

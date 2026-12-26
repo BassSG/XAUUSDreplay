@@ -243,7 +243,7 @@ export function MagicCard({magic, progress, pinned, narrow, time, label, style}:
           {good && <p data-kind="good"><Check size={14} aria-label="ข้อดี"/>{good}</p>}
           {minus.length > 0 && <p data-kind="minus"><TriangleAlert size={14} aria-label="ข้อเสีย"/><span>{minus.join(' · ')}</span></p>}
           <small>{!narrow && time + ' · '}{view.repeated && 'แท่งเดิม แผนเดิม · '}{rating && 'คะแนนไม่ใช่โอกาสชนะ แบคเทสคะแนนสูงยังแค่เสมอตัว'}
-            {view.input?.symbol === 'XAUUSD' && ' แผนโซนของทองแบคเทสยังขาดทุน กดปุ่มวิเศษเพื่อกลับแผนหลัก'}
+            {view.input?.symbol === 'XAUUSD' && ' แผนโซนของทองแบคเทสยังขาดทุน ' + (view.missing.length ? '· ' : 'กดปุ่มวิเศษเพื่อกลับแผนหลัก')}
             {view.missing.length > 0 && 'โหลด ' + view.missing.join(' ') + ' ไม่ทัน ' + 'กดใหม่เพื่อเทียบให้ครบ'}
             {reading.source === 'system' && <> แผนจากระบบ {view.error ?? 'AI ไม่พร้อม'} <button type="button" onClick={plan.retry}>ให้ AI อ่าน</button></>}</small>
         </div>
