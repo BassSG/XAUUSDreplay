@@ -159,7 +159,7 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
  const shownDrawings=magicView&&!magicView.hidden?drawingsBesidePlan(drawings,magicView.pinned):drawings;
  const magicPrices=magicSetup&&magicView?.basis&&!magicView.hidden
   ?[magicSetup.stop,magicSetup.entry,magicSetup.tp1,magicSetup.tp2].filter(price=>price!==undefined&&Math.abs(price-magicView.basis!.price)<=magicView.basis!.atr*9).join(','):'';
- const magicMargin=magicView&&live&&window.matchMedia(compactChartMedia).matches?150:0;
+ const magicMargin=magicView&&live&&window.matchMedia(compactChartMedia).matches?magicView.collapsed?64:150:0;
  const [preview,setPreview]=useState<{id:string;price:number}|null>(null);const [autoScaled,setAutoScaled]=useState(true);const labelCanvasRef=useRef<HTMLCanvasElement>(null);const pendingLabelsRef=useRef<{layouts:PineLabelLayout[];w:number;h:number}|null>(null);const activeDrag=useRef<{level:ChartLevel;price:number}|null>(null);const levelRef=useRef({levels,onLevelPreview,onLevelCommit,onDragStart,magnet});levelRef.current={levels,onLevelPreview,onLevelCommit,onDragStart,magnet};
  const pickRef=useRef(replayPicker);pickRef.current=replayPicker;
  const host=useRef<HTMLDivElement>(null);const placementHost=useRef<HTMLDivElement>(null);const ref=useRef<any>(null);const onPriceRef=useRef(onPrice);onPriceRef.current=onPrice;const drawingsRef=useRef({user:drawings,pine:pineDrawings});drawingsRef.current={user:drawings,pine:pineDrawings};const modeRef=useRef(drawingMode);modeRef.current=drawingMode;const overlayActiveRef=useRef(false);overlayActiveRef.current=Boolean(analysisLayer||magic?.plan.view||historyMarkers.length||historyOverlay);const redrawFrame=useRef<number|undefined>(undefined);const [,setViewTick]=useState(0);
@@ -602,7 +602,7 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
   // Pins of earlier presses pile up on the same bars, so they step aside for the open plan.
   const historyPins = historyMarkers.length&&!magicShown ? <ChartHistoryPins pins={historyMarkers} selectedId={historyOverlay?.id}
        width={w} height={paneHeight} rightInset={analysisInset} xAt={timeXAt} onSelect={onHistorySelect}/> : null;
-  const magicWide=w>=640;
+  const magicWide=w>=640&&!window.matchMedia(compactChartMedia).matches;
   const magicMarks=magicShown&&<MagicMarks plan={magic.plan} setup={magicSetup} progress={magicProgress}
        pinned={magicPinned} width={w} height={paneHeight} leftInset={magicWide&&!magicView.collapsed?338:0} rightInset={analysisInset} narrow={!magicWide}
        lastX={bars.length?scale.logicalToCoordinate((bars.length-1) as Logical):null} lastPrice={bars.at(-1)?.close??0} barWidth={scale.options().barSpacing}
@@ -834,11 +834,11 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
   {magic&&magicView&&(()=>{
    const r=ref.current;
    if(!r||!host.current)return null;
-   const plotWidth=r.chart.timeScale().width(),pane=r.chart.panes()[0].getHeight(),narrow=plotWidth<640;
+   const plotWidth=r.chart.timeScale().width(),pane=r.chart.panes()[0].getHeight(),narrow=plotWidth<640||window.matchMedia(compactChartMedia).matches;
    const top=live?60:12;
    return <MagicCard magic={magic} progress={magicProgress} pinned={magicPinned} narrow={narrow} label={instrument.label}
     time={'แท่งปิดล่าสุด '+(magicView.mode==='replay'&&isMt5FeedSymbol(symbol)?rawDateFmt:dateFmt).format(Math.min(magicView.asOf,candleWindow(magicView.lastBarTime,seconds,instrument.calendar).close)*1000)}
-    style={narrow?{left:6,width:plotWidth-12,bottom:host.current.clientHeight-pane+6,maxHeight:Math.min(pane-50,pane*.72)}
+    style={narrow?{left:6,width:Math.min(plotWidth-12,420),bottom:host.current.clientHeight-pane+6,maxHeight:Math.min(pane-50,pane*.72)}
      :{left:10,top,width:320,maxHeight:Math.max(220,host.current.clientHeight-top-40)}}/>;
   })()}
  </>;

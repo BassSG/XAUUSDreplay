@@ -110,23 +110,43 @@
 .magic-scan-steps [data-state='now'] svg {animation: magic-spin .9s linear infinite;}
 .magic-card-failed {display: grid; gap: 8px; justify-items: start;}
 .magic-card[data-narrow] {padding: 7px 10px 9px; gap: 7px;}
-.magic-card[data-narrow][data-collapsed] h3 {display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 1; font-size: 15px;}
 .magic-card[data-narrow] .magic-card-tools button {width: 40px; min-height: 36px;}
-.magic-card[data-narrow][data-collapsed] .magic-card-lead {gap: 1px;}
-.magic-card[data-narrow][data-collapsed] .magic-lead-top {display: none;}
-.magic-card[data-narrow][data-collapsed] .magic-levels {grid-template-columns: repeat(auto-fit, minmax(70px, 1fr));}
-.magic-card[data-narrow][data-collapsed] .magic-levels:has(> :nth-child(4)) {grid-template-columns: 1fr 1fr;}
-.magic-card[data-narrow][data-collapsed] .magic-levels div {display: block; padding: 3px 6px; grid-column: auto;}
-.magic-card[data-narrow][data-collapsed] .magic-levels :is(dt, dd) {line-height: 1.35;}
-.magic-card[data-narrow][data-collapsed] .magic-levels dd {font-size: 12.5px;}
 .magic-card[data-narrow] .magic-card-body button {min-height: 42px;}
+.magic-card[data-narrow] .magic-levels div {display: block; padding: 5px 8px;}
+.magic-card[data-narrow] .magic-actions {grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 40px;}
+.magic-card[data-narrow] .magic-actions button:not(:last-child) svg {display: none;}
+
+/* Phone: one slim bar under the candles. The recommended side is filled, the backup is outlined. */
+.magic-dock {
+  position: absolute; z-index: 8; box-sizing: border-box; display: flex; align-items: center; gap: 4px; min-height: 52px; padding: 4px;
+  border: 1px solid #3a475a; border-radius: 11px; background: #121a26eb; color: #dfe7f1; box-shadow: 0 4px 14px #0007; animation: magic-appear .25s both;
+}
+.magic-dock p {display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; margin: 0; padding: 0 8px; font-size: 13px; line-height: 1.4;}
+.magic-dock p svg {flex: none; color: #f3d082; animation: magic-spin .9s linear infinite;}
+.magic-dock button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; padding: 0 10px; border: 1px solid #3a475a;
+  border-radius: 8px; background: #1b2635; color: #dfe7f1; font: inherit; font-size: 13px; white-space: nowrap; cursor: pointer;
+}
+.magic-dock button:focus-visible {outline: 2px solid #e5c688; outline-offset: 1px;}
+.magic-dock .magic-dock-tool {flex: none; width: 36px; padding: 0; border-color: transparent; background: none; color: #a9b8ca;}
+.magic-picks {display: flex; flex: 1; gap: 5px; min-width: 0;}
+.magic-dock .magic-picks button {--side: #14806a; --ink: #8be6d6; flex: 1 1 0; flex-direction: column; gap: 0; min-width: 0; padding: 2px 4px; line-height: 1.35;}
+.magic-dock .magic-picks button[data-side='short'] {--side: #c23a4d; --ink: #ffa8af;}
+.magic-dock .magic-picks button[aria-pressed='true'] {flex-grow: 1.35;}
+.magic-picks b {display: inline-flex; align-items: center; gap: 3px; font-size: 15px;}
+.magic-picks small {max-width: 100%; overflow: hidden; text-overflow: ellipsis; font-size: 11px;}
+.magic-dock .magic-picks [data-plan='main'] {border-color: var(--side); background: var(--side); color: #fff;}
+.magic-dock .magic-picks [data-plan='alt'] {border-color: var(--side); background: none; color: var(--ink);}
+.magic-dock .magic-picks [data-plan='main'][aria-pressed='false'] {background: color-mix(in srgb, var(--side) 45%, #121a26);}
+.magic-dock .magic-picks [data-plan='alt'][aria-pressed='true'] {background: color-mix(in srgb, var(--side) 28%, #121a26); color: #fff;}
+.magic-dock .magic-picks [aria-pressed='true'] {box-shadow: 0 0 0 1.5px #f3d082;}
 
 @keyframes magic-appear {from {opacity: 0;}}
 @keyframes magic-draw {from {stroke-dashoffset: 1;} to {stroke-dashoffset: 0;}}
 @keyframes magic-sweep {from {transform: translateX(var(--scan-size));} to {transform: translateX(var(--scan-end));}}
 @keyframes magic-spin {to {transform: rotate(1turn);}}
 @media (prefers-reduced-motion: reduce) {
-  .magic-overlay *, .magic-card, .magic-scan-steps svg {animation: none !important;}
+  .magic-overlay *, .magic-card, .magic-dock, .magic-dock svg, .magic-scan-steps svg {animation: none !important;}
   .magic-scan {display: none;}
 }
 .magic-report-note {margin: 0 0 12px; padding: 10px 12px; border-left: 3px solid #e0b354; border-radius: 6px; background: #e0b35414; font-size: 14px; line-height: 1.6;}

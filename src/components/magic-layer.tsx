@@ -25,6 +25,21 @@ export function magicProgressText(setup: MagicSetup, state: MagicProgress['state
   }
 }
 
+/** The same state in a word or two, for the phone bar. */
+export function magicShortState(setup: Pick<MagicSetup, 'kind'>, state: MagicProgress['state']) {
+  switch (state) {
+    case 'broken': return 'รอทดสอบ';
+    case 'in-zone': return 'รอแท่งปิด';
+    case 'active': return 'กำลังไปเป้า';
+    case 'tp1': return 'ถึง TP1';
+    case 'tp2': return 'ถึง TP2 จบ';
+    case 'stopped': return 'ชน SL จบ';
+    case 'cancelled': return 'เลิกใช้แล้ว';
+    case 'missed': return 'ไม่ไล่ราคา';
+    default: return setup.kind === 'pullback' ? 'รอเข้าโซน' : 'รอเบรก';
+  }
+}
+
 /** Keeps price tags readable when two levels sit close together. */
 function spread(tags: {y: number; text: string; color: string}[], gap: number) {
   const sorted = [...tags].sort((a, b) => a.y - b.y).map(tag => ({...tag, at: tag.y}));
@@ -40,7 +55,9 @@ export function MagicMarks({plan, setup, progress, pinned, width, height, leftIn
   const id = useId();
   const view = plan.view!, basis = view.basis;
   const edge = width - rightInset;
-  const zones = basis ? magicVisibleZones(basis, [plan.main, plan.alt]) : [];
+  // A phone shows only the zone of the chosen plan, so the candles stay readable.
+  const zones = !basis ? [] : narrow && setup ? basis.zones.filter(zone => zone.id === setup.zoneId)
+    : magicVisibleZones(basis, [plan.main, plan.alt]);
   const startX = xAt(view.lastBarTime);
   const p = (value: number) => magicPrice(value, basis?.precision ?? 2);
   const endX = startX === null || lastX === null ? edge
@@ -82,7 +99,8 @@ export function MagicMarks({plan, setup, progress, pinned, width, height, leftIn
   ].filter(tag => !pinned || (view.mode === 'live' && tag.text === 'TP2')).flatMap(tag => {
     const y = tag.price === undefined ? null : yAt(tag.price);
     return y === null || y < 0 || y > height ? [] : [{y, color: tag.color,
-      text: tag.text + ' ' + p(tag.price!) + ('rr' in tag && tag.rr !== undefined && !narrow ? ' · ' + tag.rr.toFixed(1) + 'R' : '')}];
+      // The price axis beside a phone tag already carries the number.
+      text: tag.text + (narrow && !pinned ? '' : ' ' + p(tag.price!)) + ('rr' in tag && tag.rr !== undefined ? ' · ' + tag.rr.toFixed(1) + 'R' : '')}];
   }), 22) : [];
 
   return <svg className="magic-overlay" key={view.id} width={width} height={height} aria-hidden="true" data-magic-phase={view.phase}>
@@ -117,7 +135,7 @@ export function MagicMarks({plan, setup, progress, pinned, width, height, leftIn
       {line && <>
         <path className="magic-route" d={line} mask={'url(#' + id + 'draw)'}/>
         {tip && <path className="magic-route-tip" d="M-9 -5 L2 0 L-9 5 Z" transform={'translate(' + tip.x + ' ' + tip.y + ') rotate(' + angle + ')'}/>}
-        {route.filter(point => point.step).map(point => <g key={point.step} className="magic-step"
+        {!(narrow && view.collapsed) && route.filter(point => point.step).map(point => <g key={point.step} className="magic-step"
           transform={'translate(' + point.x + ' ' + point.y + ')'}><circle r="9"/><text dy="4">{point.step}</text></g>)}
       </>}
       {tags.map(tag => {
@@ -163,6 +181,32 @@ export function MagicCard({magic, progress, pinned, narrow, time, label, style}:
   const p = (value: number) => magicPrice(value, basis?.precision ?? 2);
   const over = setup?.side === 'long' ? 'เหนือ ' : 'ใต้ ';
   const done = setup?.checks.filter(check => check.ok).length ?? 0;
+
+  if (narrow && view.collapsed) {
+    const over = !progress || ['tp2', 'stopped', 'cancelled', 'missed'].includes(progress.state);
+    return <section className="magic-dock" aria-label="แผนจากปุ่มวิเศษ" style={{left: style.left, bottom: style.bottom, width: style.width}}>
+      {plan.busy && <p role="status"><Loader2 size={16} aria-hidden="true"/>กำลังอ่านกราฟ…</p>}
+      {view.phase === 'failed' && <><p role="alert">{view.error}</p>
+        <button type="button" onClick={magic.onRun}><RotateCcw size={15}/>ลองใหม่</button></>}
+      {view.phase === 'ready' && reading && setup && progress && <>
+        <div className="magic-picks" role="group" aria-label="เลือกแผน">
+          {([['main', 'แผนหลัก', plan.main], ['alt', 'แผนสำรอง', plan.alt]] as const).map(([key, name, item]) => {
+            if (!item) return null;
+            const chosen = item === setup, side = item.side === 'long' ? 'Buy' : 'Sell';
+            const lean = key === 'main' && reading.source === 'ai' && reading.stance !== 'avoid' && !(chosen && over);
+            const now = chosen ? key === 'main' && reading.stance === 'avoid' && progress.state === 'waiting' ? 'ยังไม่น่าเล่น'
+              : magicShortState(item, progress.state) : '';
+            return <button key={key} type="button" data-plan={key} data-side={item.side} aria-pressed={chosen} onClick={() => plan.choose(key)}>
+              <b>{item.side === 'long' ? <ArrowUp size={16} aria-hidden="true"/> : <ArrowDown size={16} aria-hidden="true"/>}{lean ? 'เชียร์ ' : ''}{side}</b>
+              <small>{key === 'main' && reading.source === 'system' ? 'แผนระบบ' : now && key === 'alt' ? 'สำรอง' : name}{now && ' · ' + now}</small></button>;
+          })}
+        </div>
+        <button type="button" className="magic-dock-tool" aria-label="ดูรายละเอียดแผน" title="ดูรายละเอียดแผน" aria-expanded={false}
+          onClick={plan.toggleCollapsed}><ChevronUp size={18}/></button>
+      </>}
+      <button type="button" className="magic-dock-tool" aria-label="ปิดแผน" title="ปิดแผน" onClick={plan.close}><X size={17}/></button>
+    </section>;
+  }
 
   return <section className="magic-card" aria-label="แผนจากปุ่มวิเศษ" data-narrow={narrow || undefined} data-collapsed={view.collapsed || undefined}
     data-side={setup?.side} style={style}>

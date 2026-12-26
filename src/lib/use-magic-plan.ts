@@ -79,7 +79,7 @@ export function useMagicPlan(scope: string, now: number, chartKey = scope) {
       return {...Object.fromEntries(others), [target]: {id, asOf: chart.asOf, mode: chart.mode, phase: 'frames',
         lastBarTime: base.bars.at(-1)?.[0] ?? chart.asOf, barCount: base.bars.length, frames: [], missing: [], choice: 'main', hidden: false,
         // A phone keeps the chart in view first; the full plan is one tap away.
-        collapsed: matchMedia('(max-width: 720px)').matches, pinned: {}}};
+        collapsed: matchMedia('(max-width: 720px), (orientation: landscape) and (max-height: 500px) and (pointer: coarse)').matches, pinned: {}}};
     });
     const signal = AbortSignal.timeout(7500);
     const deadline = new Promise<ChartAnalysisContextSource['bars']>(resolve =>
@@ -114,7 +114,7 @@ export function useMagicPlan(scope: string, now: number, chartKey = scope) {
     main: setup('main'), alt: setup('alt'),
     active: view?.choice === 'alt' ? setup('alt') ?? setup('main') : setup('main'),
     retry: () => { if (view?.input && view.basis) void read(scope, view.id, view.input, view.basis); },
-    choose: (choice: MagicView['choice']) => update({choice}),
+    choose: (choice: MagicView['choice']) => update({choice, hidden: false}),
     toggleHidden: () => update({hidden: !view?.hidden}),
     toggleCollapsed: () => update({collapsed: !view?.collapsed}),
     markPinned: (id: string, group: string) => update({pinned: {...view?.pinned, [id]: group}}),
