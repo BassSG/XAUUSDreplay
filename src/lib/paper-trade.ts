@@ -14,7 +14,7 @@ export const PAPER_SWAP_RATE=.06;
 const H4=14400,DAY=86400;
 
 /** Broker wall clock (New York + 7h). The clock-change hour has no candle, so borrow its neighbour. */
-function brokerTime(utc:number){try{return utcToBrokerTime(utc);}catch{return utcToBrokerTime(utc+3600)-3600;}}
+export function brokerTime(utc:number){try{return utcToBrokerTime(utc);}catch{return utcToBrokerTime(utc+3600)-3600;}}
 const brokerDay=(utc:number)=>Math.floor(brokerTime(utc)/DAY);
 export const paperH4Aligned=(utc:number)=>brokerTime(utc)%H4===0;
 function easter(y:number){const a=y%19,b=Math.floor(y/100),c=y%100,h=(19*a+b-Math.floor(b/4)-Math.floor((b-Math.floor((b+8)/25)+1)/3)+15)%30,
@@ -31,7 +31,7 @@ export function paperMissingH4(from:number,until:number){const end=brokerTime(un
  for(let s=Math.floor(brokerTime(from)/H4)*H4+H4;s+H4<=end;s+=H4)if(s%DAY!==DAY-H4&&paperTradingDay(Math.floor(s/DAY)))count++;
  return count;}
 /** Broker day of the latest daily candle that must be closed when this H4 candle closes. */
-function expectedD1Day(h4Time:number){let day=Math.floor((brokerTime(h4Time)+H4-DAY)/DAY);while(!paperTradingDay(day))day--;return day;}
+export function expectedD1Day(h4Time:number){let day=Math.floor((brokerTime(h4Time)+H4-DAY)/DAY);while(!paperTradingDay(day))day--;return day;}
 /** The daily candle still owed by the feed, if any. */
 export function paperNeedsD1(state:PaperState){const h=state.h4.at(-1),d=state.d1.at(-1);if(!h)return;const due=expectedD1Day(h.time);
  return !d||brokerDay(d.time)<due?due:undefined;}
@@ -42,18 +42,18 @@ export function startPaper(mode:'live'|'replay',symbol:string,startedAt:number,h
  return{version:2,mode,symbol,startedAt,cursor:startedAt,lastBarTime,books:{single:book(),add2R:book()},
   h4:history,d1:d1.filter(b=>b.time+DAY<=startedAt),updatedAt:startedAt,costPerOz:PAPER_COST_PER_OZ,swapRate:PAPER_SWAP_RATE};}
 /** Wilder ATR: simple mean of the first 14 true ranges, then (previous*13 + range)/14. */
-function atrValues(bars:readonly MagicBar[]){const values=Array<number>(bars.length).fill(Number.NaN);let seed=0;
+export function atrValues(bars:readonly MagicBar[]){const values=Array<number>(bars.length).fill(Number.NaN);let seed=0;
  for(let i=0;i<bars.length;i++){const previous=bars[i-1]?.close??bars[i].open,tr=Math.max(bars[i].high,previous)-Math.min(bars[i].low,previous);
   if(i<13)seed+=tr;else if(i===13)values[i]=(seed+tr)/14;else values[i]=(values[i-1]*13+tr)/14;}
  return values;}
-const trendVote=(d1:readonly MagicBar[],i:number)=>[20,60,120,250].reduce((s,n)=>s+Math.sign(d1[i].close-d1[i-n].close),0);
+export const trendVote=(d1:readonly MagicBar[],i:number)=>[20,60,120,250].reduce((s,n)=>s+Math.sign(d1[i].close-d1[i-n].close),0);
 export function trendPass(d1:readonly MagicBar[],i:number){return i>=250&&!!d1[i]&&trendVote(d1,i)>=2;}
 const isOpen=(t:PaperTicket)=>t.closedAt===undefined;
 function makeTicket(id:string,entry:number,stop:number,time:number):PaperTicket{return{id,openedAt:time,entry,initialStop:stop,stop,risk:entry-stop,best:entry,halfClosed:false,realizedGrossR:0,grossR:0,costsR:0,hit2R:false};}
 /** Round-trip cost per ounce (at least 0.015% of entry) plus swap for each broker midnight held. */
 const costsR=(t:PaperTicket,now:number,cost:number,swap:number)=>(Math.max(cost,PAPER_COST_PCT*t.entry)+t.entry*swap*Math.max(0,brokerDay(now)-brokerDay(t.openedAt))/365)/t.risk;
 function closeTicket(t:PaperTicket,px:number,bar:number,swap:number,cost:number){const rem=t.halfClosed?.5:1;t.grossR+=rem*(px-t.entry)/t.risk;t.costsR=costsR(t,bar,cost,swap);t.netR=t.grossR-t.costsR;t.closedAt=bar+H4;t.closePrice=px;}
-const enters=(open:number,stop:number,atr:number)=>open-stop>.15*atr;
+export const enters=(open:number,stop:number,atr:number)=>open-stop>.15*atr;
 function processBook(book:PaperBook,bars:readonly MagicBar[],d1:readonly MagicBar[],allowAdd:boolean,cost:number,swap:number){
  const out=structuredClone(book),atr=atrValues(bars),d1Days=d1.map(b=>brokerDay(b.time));
  delete out.preview;out.stale=false;

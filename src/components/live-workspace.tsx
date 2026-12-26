@@ -603,16 +603,17 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
     });
   }
   function pinMagicPlan() {
-    const {view, active} = magic;
-    if (!view?.basis || !active) return;
-    const pinned = magicDrawings(view.basis, active, view.lastBarTime, view.mode === 'replay', {scope: 'chart', chartPeriod: period});
+    const {view, active} = magic, place = {scope: 'chart', chartPeriod: period} as const;
+    const pinned = magic.edge.drawings(place) ?? (view?.basis && active
+      ? magicDrawings(view.basis, active, view.lastBarTime, view.mode === 'replay', place) : []);
+    if (!pinned.length) return;
     if (drawings.length + pinned.length > 500) {
       setSnapshot({busy: false, error: true, message: 'กราฟมีวัตถุครบ 500 ชิ้นแล้ว ลบที่ไม่ใช้ก่อน'});
       return;
     }
     saveDrawings([...drawings, ...pinned]);
     setWorkspace(value => ({...value, hiddenDrawings: false}));
-    magic.markPinned(active.id, pinned[0].group!);
+    if (view && active) magic.markPinned(active.id, pinned[0].group!);
   }
   function settledAnalysisBars(asOf: number) {
     const sourceBars = replaying ? replay.frames[period]?.bars ?? [] : market.studyBars;
@@ -832,7 +833,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
 
   const primaryChart = bars.length
     ? <ChartBoundary resetKey={viewportKey}>
-      <ReplayChart live symbol={symbol} compact={sixCharts} key={viewportKey} liveActions={chart} analysisLayer={magic.view ? undefined : analysis.layer}
+      <ReplayChart live symbol={symbol} compact={sixCharts} key={viewportKey} liveActions={chart} analysisLayer={magic.view || magic.edge.view ? undefined : analysis.layer}
         magic={{plan: magic, onPin: pinMagicPlan, onReport: () => magicActions.current?.report(), onRun: () => magicActions.current?.run()}}
         historyMarkers={history.pins} historyOverlay={history.overlay} onHistorySelect={history.select}
         alertLevels={replaying?[]:[...new Set(armedAlerts.filter(rule=>!rule.drawing).map(rule => rule.level))]}

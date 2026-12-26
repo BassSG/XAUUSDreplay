@@ -41,7 +41,7 @@ export function magicShortState(setup: Pick<MagicSetup, 'kind'>, state: MagicPro
 }
 
 /** Keeps price tags readable when two levels sit close together. */
-function spread(tags: {y: number; text: string; color: string}[], gap: number) {
+export function spread(tags: {y: number; text: string; color: string}[], gap: number) {
   const sorted = [...tags].sort((a, b) => a.y - b.y).map(tag => ({...tag, at: tag.y}));
   for (let i = 1; i < sorted.length; i++) sorted[i].at = Math.max(sorted[i].at, sorted[i - 1].at + gap);
   return sorted;
@@ -243,6 +243,7 @@ export function MagicCard({magic, progress, pinned, narrow, time, label, style}:
           {good && <p data-kind="good"><Check size={14} aria-label="ข้อดี"/>{good}</p>}
           {minus.length > 0 && <p data-kind="minus"><TriangleAlert size={14} aria-label="ข้อเสีย"/><span>{minus.join(' · ')}</span></p>}
           <small>{!narrow && time + ' · '}{view.repeated && 'แท่งเดิม แผนเดิม · '}{rating && 'คะแนนไม่ใช่โอกาสชนะ แบคเทสคะแนนสูงยังแค่เสมอตัว'}
+            {view.input?.symbol === 'XAUUSD' && ' แผนโซนของทองแบคเทสยังขาดทุน กดปุ่มวิเศษเพื่อกลับแผนหลัก'}
             {view.missing.length > 0 && 'โหลด ' + view.missing.join(' ') + ' ไม่ทัน ' + 'กดใหม่เพื่อเทียบให้ครบ'}
             {reading.source === 'system' && <> แผนจากระบบ {view.error ?? 'AI ไม่พร้อม'} <button type="button" onClick={plan.retry}>ให้ AI อ่าน</button></>}</small>
         </div>
