@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {brokerTimeToUtc} from '../src/lib/engine.ts';
 import {paperTradingDay} from '../src/lib/paper-trade.ts';
-import {MAGIC_EDGE, evaluateMagicEdge, magicEdgeBars, magicEdgeDrawings, magicEdgeGroup, magicEdgeOverdue} from '../src/lib/magic-edge.ts';
+import {MAGIC_EDGE, evaluateMagicEdge, magicEdgeBars, magicEdgeDrawings, magicEdgeGroup, magicEdgeOverdue, tradingStopped} from '../src/lib/magic-edge.ts';
 
 const H4=14400;
 const calendar=[];for(let day=Date.parse('2023-01-03')/86400000;calendar.length<420;day++)if(paperTradingDay(day))calendar.push(day);
@@ -96,6 +96,15 @@ test('an early holiday close counts once trading has stopped, also from 1m candl
  assert.equal(open.h4.at(-1).time,slots[friday-1]);
  assert.equal(closed.h4.at(-1).time,slots[friday]);assert.equal(closed.h4.at(-1).close,100.5);
  assert.equal(closed.d1.length,open.d1.length+1);assert.equal(closed.d1.at(-1).time,slots[friday-5]);
+});
+
+test('trading has stopped only when the market is closed and the candles reach its last quote',()=>{
+ const quote={status:'closed',time:10000};
+ assert.equal(tradingStopped(quote,9900),true);assert.equal(tradingStopped(quote,9960),true);
+ assert.equal(tradingStopped(quote,9780),false);// a minute is still missing
+ assert.equal(tradingStopped(quote,10020),false);// trading went on after that quote
+ assert.equal(tradingStopped({...quote,status:'live'},9900),false);assert.equal(tradingStopped({...quote,status:'stale'},9900),false);
+ assert.equal(tradingStopped(null,9900),false);assert.equal(tradingStopped(quote),false);
 });
 
 test('a daily candle built from H4 starts at broker midnight, also after a late open',()=>{

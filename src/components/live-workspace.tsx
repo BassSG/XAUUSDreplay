@@ -4,6 +4,7 @@ import {focusHistoryTarget} from '../lib/focused-indicators';
 import InlineReplayControls from './inline-replay-controls';
 import {useInlineReplay} from '../lib/use-inline-replay';
 import ChartAnalysisButton, {type MagicActions} from './chart-analysis-button';
+import {tradingStopped} from '../lib/magic-edge';
 import {useMagicPlan} from '../lib/use-magic-plan';
 import {magicDrawings} from '../lib/magic-source';
 import AppUpdateNotice from './app-update-notice';
@@ -329,7 +330,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
       settledThrough: !replaying && minuteBased && market.minuteTime ? market.minuteTime + 60 : undefined,
       minutes: replaying ? undefined : market.minutes,
       // The feed keeps the last candle before a market break to itself until the next tick.
-      marketClosed: !market.quoteError && market.quote?.status === 'closed' && (market.minuteTime ?? 0) + 120 >= market.quote.time});
+      marketClosed: tradingStopped(market.quote, market.minuteTime)});
   const magicActions = useRef<MagicActions | null>(null);
   const historyContext = useMemo<DeskHistoryContext | null>(() => {
     if (symbol !== 'XAUUSD') return null;
