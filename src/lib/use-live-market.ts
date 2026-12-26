@@ -8,7 +8,7 @@ import {historyCatalog, loadBefore, loadWindow} from './history';
 import {focusBarCount} from './focused-indicators';
 import {
   candleWindow, candlesFromMinutes, candlesWithBid, mergeClosedBars, minutePollSize, periods, recordBidMinute,
-  prependOlderBars, readBars, readHistoryPages, readQuote, recentBarsSize, olderPageSize, type Period, type Quote,
+  prependOlderBars, readBars, readHistoryPages, readQuote, recentBarsSize, shortPageSize, olderPageSize, type Period, type Quote,
 } from './live-market';
 
 type HistoryStatus = 'ready' | 'loading' | 'end' | 'error';
@@ -26,6 +26,8 @@ type MarketHistory = {
 };
 type FeedRun = {key: string; signal: AbortSignal; backfill: AbortController | null};
 const emptyBars: Bar[] = [];
+// One dropped request on a phone is normal: try again quickly before reporting a failure.
+const firstRetryDelay = 1500;
 
 function restoreHistory(
   key: string, period: Period, anchorTime: number | null, saved: SavedHistory | undefined,
@@ -75,6 +77,7 @@ export function useLiveFeed(retry: number, symbol: MarketSymbol = defaultMarketS
     let quoteTimer: ReturnType<typeof setTimeout>;
     let minuteTimer: ReturnType<typeof setTimeout>;
     let refreshMinutes = true;
+    let failures = 0;
     let clockRequest: Promise<void> | undefined;
     const spot = isCryptoSymbol(symbol);
     const forex = isMt5FeedSymbol(symbol);
@@ -118,7 +121,9 @@ export function useLiveFeed(retry: number, symbol: MarketSymbol = defaultMarketS
         const snapshot = async (limit: number) => spot
           ? spotSnapshot(symbol, '1m', signal, serverNow, limit)
           : {closed: readBars(await request('bars/1m', signal, {limit}), periods['1m'], serverNow()), forming: null};
-        let {closed: rows, forming} = await snapshot(last && !refreshMinutes ? minutePollSize : recentLimit);
+        // A short first page puts candles on screen; the next poll fills the rest.
+        const firstPage = !last && !spot;
+        let {closed: rows, forming} = await snapshot(firstPage ? shortPageSize : last && !refreshMinutes ? minutePollSize : recentLimit);
         if (last && !refreshMinutes && rows[0]?.time > last.time) {
           ({closed: rows, forming} = await snapshot(recentLimit));
         }
@@ -127,13 +132,17 @@ export function useLiveFeed(retry: number, symbol: MarketSymbol = defaultMarketS
         if (last && rows.at(-1)!.time < last.time) throw Error('แท่งหนึ่งนาทีจาก Bridge ถอยหลัง');
         const merged = mergeClosedBars(previous, rows, recentLimit);
         minuteCache.current = merged;
-        refreshMinutes = false;
+        refreshMinutes = firstPage;
+        failures = 0;
         setMinutes(state => state.rows === merged && !state.minuteError && !forming && !state.minuteForming
           ? state : {rows: merged, minuteError: false, minuteForming: forming});
       } catch {
-        if (!signal.aborted) setMinutes(state => state.minuteError ? state : {...state, minuteError: true});
+        failures++;
+        if (!signal.aborted && (failures > 1 || minuteCache.current.length)) {
+          setMinutes(state => state.minuteError ? state : {...state, minuteError: true});
+        }
       } finally {
-        if (!signal.aborted) minuteTimer = setTimeout(pollMinutes, 3000);
+        if (!signal.aborted) minuteTimer = setTimeout(pollMinutes, failures === 1 ? firstRetryDelay : 3000);
       }
     }
 
@@ -190,11 +199,21 @@ export function useLiveMarket(period: Period, retry: number, feed: LiveFeed, anc
     const initial = restoreHistory(key, period, anchorTime, cache.current.get(period));
     let checkWindow = initial.findingWindow;
     let archive = currentData.current.key === key && currentData.current.archive;
+    let failures = 0;
     const apply = (change: (state: MarketHistory) => MarketHistory) => {
       if (!signal.aborted) setData(state => signal.aborted || state.key !== key ? state : change(state));
     };
     setData(current => current.key !== key ? initial
       : current.historyStatus === 'loading' ? {...current, historyStatus: 'ready'} : current);
+
+    async function recentBars() {
+      const page = async (limit: number) => readBars(await request('bars/' + period, signal, {limit}), seconds, serverNow());
+      if (checkWindow) return page(recentBarsSize);
+      const rows = await page(shortPageSize);
+      // After a long pause the short page may not reach the candles already on the chart.
+      const last = currentData.current.key === key ? currentData.current.closed.at(-1) : undefined;
+      return last && rows.length && rows[0].time > last.time ? page(recentBarsSize) : rows;
+    }
 
     async function pollBars() {
       try {
@@ -202,7 +221,7 @@ export function useLiveMarket(period: Period, retry: number, feed: LiveFeed, anc
         const snapshot = forex ? {closed: await forexSnapshot(symbol, period, signal), forming: null}
           : period === '1m' && cachedMinutes.length ? {closed: cachedMinutes, forming: null}
           : spot ? await spotSnapshot(symbol, period, signal, serverNow)
-          : {closed: readBars(await request('bars/' + period, signal), seconds, serverNow()), forming: null};
+          : {closed: await recentBars(), forming: null};
         const rows = snapshot.closed;
         if (!rows.length) throw Error('ยังไม่มีแท่งราคาที่ปิดแล้ว');
         if (checkWindow && anchorTime !== null && rows[0].time > anchorTime) {
@@ -235,14 +254,17 @@ export function useLiveMarket(period: Period, retry: number, feed: LiveFeed, anc
           }
         }
         checkWindow = false;
+        failures = 0;
         apply(state => rows.at(-1)!.time < (state.closed.at(-1)?.time ?? 0)
           ? {...state, barError: true, findingWindow: false}
           : {...state, closed: mergeClosedBars(state.closed, rows, Infinity), forming: snapshot.forming, barError: false, findingWindow: false});
       } catch {
-        apply(state => ({...state, barError: true, findingWindow: false}));
+        failures++;
+        apply(state => failures === 1 && !state.closed.length && !state.findingWindow
+          ? state : {...state, barError: true, findingWindow: false});
       } finally {
         if (!signal.aborted) lastPoll.current = {key,retry,at:performance.now()};
-        if (!signal.aborted && !archive && (forex || period !== '1m' || checkWindow)) timer = setTimeout(pollBars, pollDelay);
+        if (!signal.aborted && !archive && (forex || period !== '1m' || checkWindow)) timer = setTimeout(pollBars, failures === 1 ? firstRetryDelay : pollDelay);
       }
     }
 

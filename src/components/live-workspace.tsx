@@ -536,7 +536,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
   }, [trial, pine.completed, pine.error, pine.calculating, proposedScripts, scripts]);
   const chartStatus = forex ? 'Forex · เวลา MT5 ยังไม่ยืนยันเขตเวลา · ยังไม่มีราคา Bid สด' : storageFailed ? 'บันทึกลงเครื่องไม่ได้' : historyLabel ||
     (market.windowUnavailable ? 'ไม่พบช่วงเวลาเดิมในไทม์เฟรมนี้' : market.archive ? 'มุมมองย้อนหลัง'
-      : historical.length ? 'ข้อมูลสำรอง' : liveNow && market.provisional ? (spot ? 'OHLC กำลังก่อตัว · Binance TH' : 'OHLC กำลังก่อตัวจาก Bid สด')
+      : historical.length ? 'ข้อมูลสำรอง' : !replaying && liveFrame.updating ? 'กำลังอัปเดตแท่งล่าสุด' : liveNow && market.provisional ? (spot ? 'OHLC กำลังก่อตัว · Binance TH' : 'OHLC กำลังก่อตัวจาก Bid สด')
         : market.barError || market.minuteError ? 'แสดงแท่งที่โหลดไว้'
           : liveNow && through !== undefined ? 'OHLC ถึง ' + shortClock.format(through * 1000)
           : minuteBased ? 'OHLC จาก 1m ที่ปิดแล้ว' : '');

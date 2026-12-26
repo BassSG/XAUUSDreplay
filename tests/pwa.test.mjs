@@ -186,16 +186,22 @@ test('offline and failed navigations open the cached application shell at nested
   }
 });
 
-test('online navigation revalidates HTTP HTML and serves the shell of the controlling release', async () => {
-  let document = shell.replace('offline replay shell', 'revalidated replay shell');
-  const h = harness(async () => new Response(document));
+test('navigation opens the installed shell without waiting for the network', async () => {
+  const h = harness(() => new Promise(() => {}));
   await h.dispatch('install');
   const response = await h.dispatch('fetch', {request: request(base, {mode: 'navigate'})});
+  assert.equal(await response.text(), shell);
+  assert.equal(h.calls.length, 0);
+});
+
+test('without an installed shell, navigation accepts only the HTML of the controlling release', async () => {
+  let document = shell;
+  const h = harness(async () => new Response(document));
+  const response = await h.dispatch('fetch', {request: request(base, {mode: 'navigate'})});
   assert.equal(h.calls[0].options.cache, 'no-cache');
-  assert.equal(await response.text(), document);
+  assert.equal(await response.text(), shell);
   document = shell.replace(release, 'aaaaaaaaaaaa');
-  const duringPublish = await h.dispatch('fetch', {request: request(base, {mode: 'navigate'})});
-  assert.equal(await duringPublish.text(), shell);
+  assert.equal((await h.dispatch('fetch', {request: request(base, {mode: 'navigate'})})).type, 'error');
 });
 
 test('the worker ignores external requests, other apps on the same origin, and writes', async () => {

@@ -1,6 +1,7 @@
 import React, {lazy,Suspense,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import LiveWorkspace from './components/live-workspace';
+import BackNotice from './components/back-notice';
 import './styles.css';
 
 const ReplayApp = lazy(() => import('./components/replay-app'));
@@ -14,7 +15,10 @@ function App() {
     history.replaceState(history.state, '', url);
     setLive(next);
   }
-  return live ? <LiveWorkspace onReplay={() => openMode(false)}/> : <Suspense fallback={null}><ReplayApp onLive={() => openMode(true)}/></Suspense>;
+  return <>
+    {live ? <LiveWorkspace onReplay={() => openMode(false)}/> : <Suspense fallback={null}><ReplayApp onLive={() => openMode(true)}/></Suspense>}
+    <BackNotice/>
+  </>;
 }
 
 type RootContainer = HTMLElement & {__ebwRoot?: ReturnType<typeof createRoot>};

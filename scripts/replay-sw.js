@@ -73,6 +73,10 @@ self.addEventListener('notificationclick', event => {
 });
 
 async function navigate(request) {
+  // Only this release's HTML is ever accepted, so the installed copy is the same page without the wait.
+  // New releases still arrive through registration.update() and the in-app notice.
+  const installed = await (await caches.open(CACHE)).match(INDEX);
+  if (installed) return installed;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 4000);
   try {
@@ -83,7 +87,7 @@ async function navigate(request) {
   } finally {
     clearTimeout(timer);
   }
-  return await (await caches.open(CACHE)).match(INDEX) ?? Response.error();
+  return Response.error();
 }
 
 async function previousAsset(request) {

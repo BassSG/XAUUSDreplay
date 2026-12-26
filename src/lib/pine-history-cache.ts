@@ -32,6 +32,8 @@ export type HistoryCacheOptions = {
   maxTotalBytes?: number;
   maxAgeMs?: number;
   now?: () => number;
+  /** Drop saved bars that end before the incoming ones start, so the series never hides a gap. */
+  contiguous?: boolean;
 };
 
 export function historyCacheKey(symbol: MarketSymbol, period: Period): string {
@@ -165,6 +167,11 @@ export async function resetPineHistoryCacheForTests() {
   dbPromise = undefined;
 }
 
+/** Saved bars that reach the incoming ones; older ones would leave missing candles in between. */
+function reachingBars(saved: readonly Bar[], incoming: readonly Bar[]): readonly Bar[] {
+  return saved.length && incoming.length && saved.at(-1)!.time < incoming[0].time ? [] : saved;
+}
+
 export function clearMemoryHistoryCache() {
   memoryCache.clear();
 }
@@ -233,7 +240,8 @@ export async function writeLiveHistoryCache(
   const nowMs = (options.now ?? Date.now)();
   const key = historyCacheKey(symbol, period);
   const existing = memoryCache.get(key);
-  const merged = mergeHistoryBars(existing?.bars ?? [], bars, maxBars);
+  const base = (saved: readonly Bar[], incoming: readonly Bar[]) => options.contiguous ? reachingBars(saved, incoming) : saved;
+  const merged = mergeHistoryBars(base(existing?.bars ?? [], bars), bars, maxBars);
   const entry: CachedHistoryEntry = {
     key,
     symbol,
@@ -257,7 +265,7 @@ export async function writeLiveHistoryCache(
     const store = tx.objectStore(STORE_NAME);
     const existingDb = await idbRequest<CachedHistoryEntry | undefined>(store.get(key));
     const finalMerged = existingDb?.bars?.length
-      ? mergeHistoryBars(existingDb.bars, entry.bars, maxBars)
+      ? mergeHistoryBars(base(existingDb.bars, entry.bars), entry.bars, maxBars)
       : {bars: entry.bars, changed: true};
     const finalEntry: CachedHistoryEntry = {
       key,

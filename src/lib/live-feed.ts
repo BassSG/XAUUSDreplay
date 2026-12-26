@@ -16,6 +16,8 @@ import {
 const pagesOrigin = 'https://basssg.github.io';
 const pagesBridge = 'https://win-q8884bo9dqs.tail70c5e1.ts.net:8443';
 export const MARKET_REQUEST_TIMEOUT_MS = 3000;
+// Candle pages are up to 500 KB uncompressed; a phone connection can need several seconds for one.
+export const BARS_REQUEST_TIMEOUT_MS = 12_000;
 export const DEFAULT_PREFETCH_PERIODS: readonly Period[] = ['1m', '5m', '15m', '1h', '4h', '1d'];
 const TAIL_SYNC_LIMIT = shortPageSize;
 
@@ -59,7 +61,7 @@ export async function requestMarket(route: string, signal: AbortSignal, options:
         credentials: 'omit',
         redirect: 'error',
         headers: new Headers({Accept: 'application/json'}),
-        signal: AbortSignal.timeout(MARKET_REQUEST_TIMEOUT_MS),
+        signal: AbortSignal.timeout(route.startsWith('bars/') ? BARS_REQUEST_TIMEOUT_MS : MARKET_REQUEST_TIMEOUT_MS),
       });
       if (!response.ok) throw Error('Bridge ไม่ตอบกลับ');
       return response.json() as Promise<unknown>;
@@ -81,7 +83,7 @@ export function historyPage(period: Period, before: number, now: number, signal:
       ? forexHistoryPage(symbol, period, before, AbortSignal.timeout(MARKET_REQUEST_TIMEOUT_MS + 2000)).then(result => result.bars)
       : isCryptoSymbol(symbol)
         ? spotSnapshot(symbol, period, AbortSignal.timeout(MARKET_REQUEST_TIMEOUT_MS + 2000), () => now, undefined, before).then(result => result.closed)
-        : requestMarket('bars/' + period, AbortSignal.timeout(MARKET_REQUEST_TIMEOUT_MS), {end: olderBarsEnd(before)})
+        : requestMarket('bars/' + period, AbortSignal.timeout(BARS_REQUEST_TIMEOUT_MS), {end: olderBarsEnd(before)})
             .then(payload => readOlderBars(payload, before, periods[period], now));
     shared = fetchPage.finally(() => {
       if (inFlightHistoryPages.get(pageKey) === shared) {
@@ -105,7 +107,7 @@ async function fetchRecentTail(
   if (isCryptoSymbol(symbol)) {
     return spotSnapshot(symbol, period, AbortSignal.timeout(MARKET_REQUEST_TIMEOUT_MS + 2000), () => nowSec, limit).then(r => r.closed);
   }
-  const payload = await requestMarket('bars/' + period, AbortSignal.timeout(MARKET_REQUEST_TIMEOUT_MS), {limit});
+  const payload = await requestMarket('bars/' + period, AbortSignal.timeout(BARS_REQUEST_TIMEOUT_MS), {limit});
   return readBars(payload, periods[period], nowSec);
 }
 
