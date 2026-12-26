@@ -400,8 +400,9 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
     const cutoff = {asOf: snapshot.asOf, calendar: snapshot.calendar, timeframeSeconds: seconds};
     if (replaying || market.archive) {
       const before = candleWindow(snapshot.asOf, seconds, snapshot.calendar).open;
-      const archiveSignal = AbortSignal.any([signal, AbortSignal.timeout(5500)]);
-      return analysisHistory({period: tf, before, limit: recentBarsSize}, snapshot.asOf, archiveSignal, true);
+      // A caller that names its need gets one short page, and its own deadline: the gold feed has slow moments.
+      const archiveSignal = need ? signal : AbortSignal.any([signal, AbortSignal.timeout(5500)]);
+      return analysisHistory({period: tf, before, limit: Math.min(need ?? recentBarsSize, recentBarsSize)}, snapshot.asOf, archiveSignal, true);
     }
     if (tf === period) return market.studyBars;
     const frame = timeframes[tf].market;

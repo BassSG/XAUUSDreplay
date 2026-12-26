@@ -66,6 +66,10 @@ export function magicEdgeBars(source: MagicEdgeSource, now: number, chart?: Char
 export const tradingStopped = (quote: {status: string; time: number} | null | undefined, minuteTime = 0) =>
   quote?.status === 'closed' && minuteTime <= quote.time && quote.time <= minuteTime + 120;
 
+/** Gold history on this site: H4 from January 2021, D1 from 2015. After this date too few candles means a failed download. */
+const historyFrom = Date.UTC(2021, 2, 1) / 1000;
+export const magicEdgeTooEarly = (asOf: number) => asOf < historyFrom;
+
 /** True when a newer H4 candle should already exist. */
 export function magicEdgeOverdue(lastH4: number, now: number) {
   return now >= lastH4 + 2 * H4 && (paperMissingH4(lastH4, now) > 0 || paperTradingDay(brokerDay(lastH4 + H4)));

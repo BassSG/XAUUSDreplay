@@ -3,9 +3,9 @@ import type {Bar, Drawing} from './engine.ts';
 import type {ChartAnalysis} from './chart-analysis.ts';
 import type {MagicBar} from './magic-plan.ts';
 import type {MagicStart, PaperFeed} from './use-magic-plan.ts';
-import {MAGIC_EDGE, evaluateMagicEdge, magicEdgeBars, magicEdgeDrawings, magicEdgeGroup, magicEdgeOverdue, type MagicEdgeSource} from './magic-edge.ts';
+import {MAGIC_EDGE, evaluateMagicEdge, magicEdgeBars, magicEdgeDrawings, magicEdgeGroup, magicEdgeOverdue, magicEdgeTooEarly, type MagicEdgeSource} from './magic-edge.ts';
 
-const keptScopes = 8, loadMs = 7000, minute = 60000;
+const keptScopes = 8, loadMs = 10000, minute = 60000;
 const compact = '(max-width: 720px), (orientation: landscape) and (max-height: 500px) and (pointer: coarse)';
 export type MagicEdgeView = {id: number; asOf: number; mode: ChartAnalysis['mode']; phase: 'loading' | 'ready';
   hidden: boolean; collapsed: boolean; source?: MagicEdgeSource};
@@ -27,6 +27,7 @@ export function useMagicEdge(scope: string, now: number, bars: readonly Bar[], f
   const [views, setViews] = useState<Record<string, MagicEdgeView>>({});
   const run = useRef(0), skip = useRef(false), loads = useRef<Record<string, Load>>({});
   const retry = useRef({key: '', at: 0, tries: 0, busy: false});
+  const [again, setAgain] = useState(0);
   const stored = views[scope];
   // Rewinding Replay before the press must not show a plan from the future.
   const view = stored && now >= stored.asOf ? stored : undefined;
@@ -57,8 +58,8 @@ export function useMagicEdge(scope: string, now: number, bars: readonly Bar[], f
     loads.current[target] = load;
     const source = await loadSource(load, chart.asOf);
     if (loads.current[target]?.id !== id) return true;
-    // Old Replay dates have no history before them. In Live it is a failed download, so say that and try again.
-    if (chart.mode === 'replay' && !evaluateMagicEdge(magicEdgeBars(source, chart.asOf), chart.asOf)) { remove(target); return false; }
+    // Only the oldest Replay dates have too little history. Anywhere else it is a failed download, so say that and try again.
+    if (chart.mode === 'replay' && magicEdgeTooEarly(chart.asOf) && !evaluateMagicEdge(magicEdgeBars(source, chart.asOf), chart.asOf)) { remove(target); return false; }
     change(target, id, {phase: 'ready', source});
     return true;
   }
@@ -69,14 +70,19 @@ export function useMagicEdge(scope: string, now: number, bars: readonly Bar[], f
     const load = loads.current[scope], state = retry.current;
     if (!owed || !view || load?.id !== view.id || state.busy) return;
     const key = view.id + ':' + lastH4;
-    if (state.key === key && Date.now() - state.at < (state.tries < 10 ? minute : 10 * minute)) return;
+    const wait = state.key !== key ? 0 : state.at + (!plan && state.tries < 4 ? 10000 : state.tries < 10 ? minute : 10 * minute) - Date.now();
+    if (wait > 0) {
+      // A paused Replay has no clock of its own to bring the next try.
+      const timer = setTimeout(() => setAgain(count => count + 1), wait);
+      return () => clearTimeout(timer);
+    }
     retry.current = {key, at: Date.now(), tries: state.key === key ? state.tries + 1 : 1, busy: true};
-    void loadSource(load, now).then(next => setViews(current => {
+    void loadSource(load, now).then(next => { retry.current.busy = false; setViews(current => {
       const before = current[scope];
       return before?.id !== view.id || !before.source ? current : {...current, [scope]: {...before,
         source: {h4: merge(before.source.h4, next.h4), d1: merge(before.source.d1, next.d1)}}};
-    })).finally(() => { retry.current.busy = false; });
-  }, [owed, view, scope, lastH4, clock]);
+    }); });
+  }, [owed, view, scope, lastH4, clock, again]);
 
   const levels = plan && ['go', 'open'].includes(plan.state) ? plan.levels : undefined;
   return {
