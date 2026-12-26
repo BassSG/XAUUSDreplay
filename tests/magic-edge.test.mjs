@@ -87,6 +87,17 @@ test('a Live candle that is not settled yet stays forming',()=>{
  assert.equal(magicEdgeBars(source,closeAt(S)+1,{bars,seconds:H4,live:true,settled:closeAt(S)}).h4.at(-1).time,slots[S]);
 });
 
+test('an early holiday close counts once trading has stopped, also from 1m candles',()=>{
+ const friday=slots.findIndex((time,i)=>i>S&&slots[i+1]-time>2*86400),h4=flat(),d1=daily(),now=closeAt(friday)+86400;
+ // The feed keeps the last H4 and D1 to itself; trading stopped 36 minutes into that candle.
+ const source={h4:h4.slice(0,friday),d1:d1.filter(bar=>bar.time<=slots[friday-6])};
+ const bars=Array.from({length:276},(_,i)=>({time:slots[friday-1]+i*60,volume:0,open:100,high:101,low:99,close:i===275?100.5:100}));
+ const chart={bars,seconds:60,live:true},open=magicEdgeBars(source,now,{...chart,settled:bars.at(-1).time+60}),closed=magicEdgeBars(source,now,chart);
+ assert.equal(open.h4.at(-1).time,slots[friday-1]);
+ assert.equal(closed.h4.at(-1).time,slots[friday]);assert.equal(closed.h4.at(-1).close,100.5);
+ assert.equal(closed.d1.length,open.d1.length+1);assert.equal(closed.d1.at(-1).time,slots[friday-5]);
+});
+
 test('a daily candle built from H4 starts at broker midnight, also after a late open',()=>{
  const h4=flat(),day=h4.findIndex((_,i)=>i>S&&i%6===0),late=h4.filter((_,i)=>i!==day).slice(0,day+5),d1=daily();
  const until=late.at(-1).time+H4,got=magicEdgeBars({h4:late,d1:d1.filter(bar=>bar.time<h4[day].time)},until);
