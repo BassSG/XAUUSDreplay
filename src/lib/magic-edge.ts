@@ -62,6 +62,10 @@ export function magicEdgeBars(source: MagicEdgeSource, now: number, chart?: Char
   return {h4, d1, forming};
 }
 
+/** The market is closed and every candle up to the last quote is here. A dropped request must not undo that. */
+export const tradingStopped = (quote: {status: string; time: number} | null | undefined, minuteTime = 0) =>
+  quote?.status === 'closed' && minuteTime <= quote.time && quote.time <= minuteTime + 120;
+
 /** True when a newer H4 candle should already exist. */
 export function magicEdgeOverdue(lastH4: number, now: number) {
   return now >= lastH4 + 2 * H4 && (paperMissingH4(lastH4, now) > 0 || paperTradingDay(brokerDay(lastH4 + H4)));
