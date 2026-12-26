@@ -73,7 +73,7 @@
 .magic-brief [data-kind='minus'] {color: #ffc9a3;}
 .magic-brief > small {color: #93a4ba; font-size: 11.5px; line-height: 1.45;}
 .magic-card .magic-brief button {min-height: 26px; font-size: 12px;}
-.magic-actions {position: sticky; bottom: -10px; flex: none; margin: 0 -10px -10px; padding: 4px 10px 10px; background: #121a26; display: grid; grid-template-columns: 1.3fr 1fr 40px; gap: 6px;}
+.magic-actions {position: sticky; bottom: -10px; flex: none; margin: 0 -10px -10px; padding: 4px 10px 10px; background: #121a26; display: grid; grid-template-columns: minmax(0, 1fr) 40px; gap: 6px;}
 .magic-card .magic-actions button {padding: 0 6px; white-space: nowrap;}
 .magic-card .magic-pin {border-color: #a78d58; background: #e5c688; color: #1a1608; font-weight: 700;}
 .magic-card .magic-pin:hover:not(:disabled) {background: #f3d79c;}
@@ -156,7 +156,36 @@
 .magic-edge-levels[data-estimate] dd {opacity: .8;}
 .magic-edge-record {color: #b8c8dd; font-size: 12px; line-height: 1.5;}
 .magic-edge-record small {display: block; color: #93a4ba; font-size: 11.5px;}
-.magic-actions.magic-edge-actions {grid-template-columns: 1fr 1fr;}
-.magic-actions.magic-edge-actions[data-pin] {grid-template-columns: 1fr 1fr 1.25fr;}
+/* One or two buttons, always sharing the full width. */
+.magic-actions.magic-edge-actions {grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);}
 .magic-tag[data-wait] line {stroke-dasharray: 6 5;}
 @media (prefers-reduced-motion: reduce) {.magic-edge-spin {animation: none;}}
+
+/* Codex's answer is the body of the card; the rule levels sit under it. */
+.magic-codex {display: grid; flex: none; gap: 6px; padding: 8px 9px; border: 1px solid #5b4d2c; border-radius: 8px; background: #1a1c22; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere;}
+.magic-codex[data-stale] {border-style: dashed;}
+.magic-codex[data-stale] > :not(.magic-codex-stale) {opacity: .7;}
+.magic-codex-title {color: #f3d082; font-size: 14px; font-weight: 700;}
+.magic-codex h3 {color: #9fb0c5; font-size: 12px; font-weight: 600;}
+.magic-card .magic-codex ul {display: grid; gap: 2px; padding-left: 16px; list-style: disc;}
+.magic-codex-caution {display: flex; align-items: flex-start; gap: 6px; color: #ffc9a3;}
+.magic-codex-caution svg {flex: none; margin-top: 3px;}
+.magic-codex > small, .magic-rule-note {color: #93a4ba; font-size: 11.5px; line-height: 1.45;}
+.magic-codex-wait {display: flex; align-items: center; gap: 8px; color: #f3d082;}
+.magic-codex-wait svg {flex: none; animation: magic-spin .9s linear infinite;}
+.magic-codex-wait small {display: block; color: #93a4ba; font-size: 11.5px;}
+.magic-codex-stale {display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px;}
+.magic-codex-stale b {padding: 1px 7px; border-radius: 5px; background: #4a3d1c; color: #f3d082;}
+.magic-codex-stale button {margin-left: auto;}
+.magic-codex-buttons {display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px;}
+.magic-card .magic-codex-buttons .magic-pin {padding: 0 14px;}
+.magic-card button.magic-link {padding: 0 2px; border: 0; background: none; color: #a9b8ca; font-size: 12px; text-decoration: underline; text-underline-offset: 3px;}
+.magic-card button.magic-link:hover {background: none; color: #fff;}
+.magic-more {flex: none; font-size: 12.5px;}
+.magic-more summary {padding: 4px 0; color: #a9b8ca; cursor: pointer;}
+.magic-more[open] {display: grid; gap: 7px;}
+.magic-dock .magic-dock-codex {flex: 0 0 100%; justify-content: space-between; min-height: 28px; padding: 2px 5px;}
+.magic-dock-codex span {overflow: hidden; min-width: 0; text-overflow: ellipsis; white-space: nowrap;}
+.magic-dock .magic-dock-codex svg {animation: magic-spin .9s linear infinite;}
+.magic-dock:has(.magic-dock-codex) {flex-wrap: wrap;}
+@media (prefers-reduced-motion: reduce) {.magic-codex-wait svg {animation: none;}}

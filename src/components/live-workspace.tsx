@@ -846,7 +846,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
   const primaryChart = bars.length
     ? <ChartBoundary resetKey={viewportKey}>
       <ReplayChart live symbol={symbol} compact={sixCharts} key={viewportKey} liveActions={chart} analysisLayer={magic.view || magic.edge.view ? undefined : analysis.layer}
-        magic={{plan: magic, onPin: pinMagicPlan, onReport: () => magicActions.current?.report(), onRun: () => magicActions.current?.run()}}
+        magic={{plan: magic, onPin: pinMagicPlan, onRun: () => magicActions.current?.run()}}
         historyMarkers={history.pins} historyOverlay={history.overlay} onHistorySelect={history.select}
         alertLevels={replaying?[]:[...new Set(armedAlerts.filter(rule=>!rule.drawing).map(rule => rule.level))]}
         replayPicker={replayPicker}

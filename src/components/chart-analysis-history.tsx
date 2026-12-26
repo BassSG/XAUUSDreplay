@@ -1,6 +1,6 @@
 import type {CSSProperties, RefObject} from 'react';
 import {createPortal} from 'react-dom';
-import {Eye, EyeOff, History, X} from 'lucide-react';
+import {Eye, EyeOff, FileText, History, X} from 'lucide-react';
 import {PlanMatrix} from './chart-analysis-desk-panel';
 import type {DeskHistoryController, DeskHistoryEntry} from '../lib/use-desk-history';
 import type {DeskHistoryRecord} from '../lib/desk-history';
@@ -82,8 +82,10 @@ function HistoryItem({view, selected, onSelect}: {view: DeskHistoryEntry; select
   </li>;
 }
 
-export function DeskHistoryPanel({history, style, panelRef, onClose, contextLabel}: {
+export function DeskHistoryPanel({history, style, panelRef, onClose, contextLabel, onReport, reportDisabled}: {
   history: DeskHistoryController;
+  onReport: () => void;
+  reportDisabled?: boolean;
   style: CSSProperties;
   panelRef: RefObject<HTMLElement | null>;
   onClose: () => void;
@@ -101,6 +103,8 @@ export function DeskHistoryPanel({history, style, panelRef, onClose, contextLabe
         <button type="button" className="desk-history-close" onClick={onClose} aria-label="ปิดประวัติปุ่มวิเศษ">
           <X size={18}/></button>
       </header>
+      <button type="button" className="desk-history-report" data-old-report disabled={reportDisabled} onClick={onReport}>
+        <FileText size={17} aria-hidden="true"/><span>เปิดรายงานแบบเดิม<small>ใช้ AI ตัวอื่น ไม่ใช่ Codex</small></span></button>
       <div className="desk-history-pins-control" data-history-pins-control
         data-pins-visible={history.pinsVisible ? 'true' : 'false'}>
         <button type="button" className="desk-history-pins-toggle" data-history-pins-toggle

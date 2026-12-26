@@ -1,7 +1,8 @@
 import type {CSSProperties} from 'react';
-import {Check, ChevronDown, ChevronUp, Circle, Eye, EyeOff, FileText, Layers, Loader2, Pin, Sparkles, X} from 'lucide-react';
+import {Check, ChevronDown, ChevronUp, Circle, Eye, EyeOff, Layers, Loader2, Pin, Sparkles, X} from 'lucide-react';
 import {MAGIC_EDGE, magicEdgeRecord, type MagicEdge} from '../lib/magic-edge';
 import {spread, type MagicChartProps} from './magic-layer';
+import {CodexAnswerView, CodexProblem, CodexWaiting, codexWaitingText} from './magic-codex';
 import './magic.css';
 
 const colors = {entry: '#f3d082', stop: '#ff9aa2', target: '#80dfd5'};
@@ -47,7 +48,7 @@ export function MagicEdgeMarks({magic, pinned, width, height, rightInset, narrow
   return <svg className="magic-overlay" key={view!.id} width={width} height={height} aria-hidden="true" data-magic-edge={plan?.state ?? 'loading'}>
     <defs><linearGradient id="magic-edge-scan"><stop offset="0" stopColor="#f3d082" stopOpacity="0"/>
       <stop offset=".85" stopColor="#f3d082" stopOpacity=".2"/><stop offset="1" stopColor="#ffe9b0" stopOpacity=".75"/></linearGradient></defs>
-    {magic.plan.edge.busy && <rect className="magic-scan" width={sweep} height={height} fill="url(#magic-edge-scan)"
+    {view!.phase === 'loading' && <rect className="magic-scan" width={sweep} height={height} fill="url(#magic-edge-scan)"
       style={{'--scan-end': width + 'px', '--scan-size': -sweep + 'px'} as CSSProperties}/>}
     {plan && <g className="magic-plan-marks" opacity={plan.state === 'done' ? .45 : undefined}>
       {shown && !pinned && <>{box(shown.entry, shown.stop, 'magic-box-stop')}{box(shown.entry, shown.target, 'magic-box-target')}</>}
@@ -70,12 +71,23 @@ export function MagicEdgeCard({magic, pinned, narrow, time, style}: {
     <b>{status?.badge ?? 'พัก'}</b><span>{status?.text ?? 'โหลดแท่ง H4/D1 ไม่ครบ · กำลังลองใหม่'}</span></div>
     : <p className="magic-card-status" role="status"><Loader2 className="magic-edge-spin" size={15} aria-hidden="true"/>กำลังอ่าน H4 และ D1…</p>;
   const close = <button type="button" className="magic-dock-tool" aria-label="ปิดแผน" title="ปิดแผน" onClick={edge.close}><X size={17}/></button>;
-  if (narrow && view.collapsed) return <section className="magic-dock magic-edge-dock" aria-label="แผนวิเศษทอง"
+  const {codex} = edge, asked = plan && plan.state !== 'data' ? codex.state : undefined;
+  // The explanation must be seen before the browser asks, even on a small screen.
+  const collapsed = view.collapsed && asked?.phase !== 'intro';
+  const rules = Boolean(plan) && (!asked || asked.phase === 'asking' || asked.phase === 'done' || asked.showRules);
+  const answer = asked?.answer;
+
+  if (narrow && collapsed) return <section className="magic-dock magic-edge-dock" aria-label="แผนวิเศษทอง"
     style={{left: style.left, bottom: style.bottom, width: style.width}}>
     {state}
     {view.phase === 'ready' && <button type="button" className="magic-dock-tool" aria-label="ดูรายละเอียดแผน" title="ดูรายละเอียดแผน" aria-expanded={false}
       onClick={edge.toggleCollapsed}><ChevronUp size={18}/></button>}
     {close}
+    {asked && <p className="magic-dock-codex" role="status">
+      {asked.phase === 'asking' ? <><span>{codexWaitingText}</span><Loader2 size={15} aria-hidden="true"/></>
+        : answer ? <><span>{codex.stale ? 'คำตอบเก่า · ' : 'Codex · '}{answer.value.headline}</span>{codex.stale && <button type="button" onClick={codex.ask}>ถามใหม่</button>}</>
+          : <><span>{asked.error}</span><button type="button" onClick={codex.ask}>ลองใหม่</button></>}
+    </p>}
   </section>;
 
   const broken = plan && ['go', 'skip', 'open', 'done'].includes(plan.state);
@@ -84,36 +96,45 @@ export function MagicEdgeCard({magic, pinned, narrow, time, style}: {
     {ok: broken, text: broken ? 'H4 ปิดทะลุ High 55 แท่งแล้ว' : 'H4 ปิดเหนือ ' + p(plan.trigger), need: !broken && 'ไส้เทียนแตะยังไม่นับ ต้องปิดแท่ง'},
   ];
   const canPin = Boolean(edge.group);
-  const zones = <button type="button" title="แผนโซนแบบเดิม · แบคเทสทองยังขาดทุน" onClick={() => { edge.preferZones(); magic.onRun(); }}><Layers size={15}/>ดูโซนเดิม</button>;
-  return <section className="magic-card" aria-label="แผนวิเศษทอง" data-narrow={narrow || undefined} data-collapsed={view.collapsed || undefined} style={style}>
+  const zones = <button type="button" title="แผนโซนแบบเดิม · แบคเทสทองยังขาดทุน" disabled={codex.busy} onClick={() => { edge.preferZones(); magic.onRun(); }}><Layers size={15}/>ดูโซนเดิม</button>;
+  return <section className="magic-card" aria-label="แผนวิเศษทอง" data-narrow={narrow || undefined} data-collapsed={collapsed || undefined} style={style}>
     <header className="magic-card-head">
       <span className="magic-card-title"><Sparkles size={15} aria-hidden="true"/><b>แผนวิเศษ</b><small title="ทุกกรอบเวลาใช้แผนเดียวกัน">H4 + D1</small></span>
       <div className="magic-card-tools">
         {plan && <button type="button" aria-label={view.hidden ? 'แสดงแผนบนกราฟ' : 'ซ่อนแผนบนกราฟ'} title={view.hidden ? 'แสดงแผนบนกราฟ' : 'ซ่อนแผนบนกราฟ'}
           aria-pressed={view.hidden} onClick={edge.toggleHidden}>{view.hidden ? <EyeOff size={16}/> : <Eye size={16}/>}</button>}
-        <button type="button" aria-label={view.collapsed ? 'ขยายแผน' : 'ย่อแผน'} title={view.collapsed ? 'ขยายแผน' : 'ย่อแผน'}
-          aria-expanded={!view.collapsed} onClick={edge.toggleCollapsed}>{view.collapsed !== narrow ? <ChevronDown size={17}/> : <ChevronUp size={17}/>}</button>
+        <button type="button" aria-label={collapsed ? 'ขยายแผน' : 'ย่อแผน'} title={collapsed ? 'ขยายแผน' : 'ย่อแผน'}
+          aria-expanded={!collapsed} onClick={edge.toggleCollapsed}>{collapsed !== narrow ? <ChevronDown size={17}/> : <ChevronUp size={17}/>}</button>
         <button type="button" aria-label="ปิดแผน" title="ปิดแผน" onClick={edge.close}><X size={16}/></button>
       </div>
     </header>
     {state}
-    {plan && !view.collapsed && <>
-      {checks && <ul className="magic-edge-checks">{checks.map(check => <li key={check.text} data-ok={check.ok || undefined}>
-        {check.ok ? <Check size={15} aria-label="ผ่าน"/> : <Circle size={13} aria-label="ยังไม่ผ่าน"/>}
-        <span>{check.text}{!check.ok && check.need && <small>{check.need}</small>}</span></li>)}</ul>}
-      {plan.levels && <dl className="magic-levels magic-edge-levels" data-estimate={plan.estimate || undefined}>
+    {asked && collapsed && <p className="magic-card-status" role="status">{asked.phase === 'asking' ? codexWaitingText
+      : answer ? (codex.stale ? 'คำตอบเก่า · ' : 'Codex · ') + answer.value.headline : asked.error}</p>}
+    {plan && !collapsed && <>
+      {asked?.phase === 'asking' && <CodexWaiting/>}
+      {answer && <CodexAnswerView headline={answer.value.headline} summary={answer.value.summary} watchTitle="จุดที่ต้องดู" watch={answer.value.watch}
+        caution={answer.value.caution} model={answer.model} seconds={answer.seconds} stale={codex.stale} onAsk={codex.ask}/>}
+      {(asked?.phase === 'intro' || asked?.phase === 'failed') && <CodexProblem intro={asked.phase === 'intro'} message={asked.error} onAsk={codex.ask}
+        onRules={asked.showRules ? undefined : codex.showRules}/>}
+      {rules && plan.levels && <dl className="magic-levels magic-edge-levels" data-estimate={plan.estimate || undefined}>
         <div data-kind="entry"><dt>เข้า{plan.estimate && '≈'}</dt><dd>{p(plan.levels.entry)}</dd></div>
         <div data-kind="stop"><dt>SL{plan.estimate && '≈'}</dt><dd>{p(plan.levels.stop)}</dd></div>
         <div data-kind="target"><dt>TP{plan.estimate && '≈'} <small>{MAGIC_EDGE.reward}R</small></dt><dd>{p(plan.levels.target)}</dd></div>
       </dl>}
-      <p className="magic-edge-record">แบคเทส {magicEdgeRecord.years} · {magicEdgeRecord.trades} ไม้ ชนะ {magicEdgeRecord.win}% เฉลี่ย +{magicEdgeRecord.averageR}R หลังหักต้นทุน
-        <small>เคยแพ้ติดกัน {magicEdgeRecord.losses} ไม้ · ไม่การันตีอนาคต</small></p>
-      <footer className="magic-actions magic-edge-actions" data-pin={canPin || undefined}>
+      {rules && asked && plan.levels && <p className="magic-rule-note">เข้า/SL/TP มาจากกฎที่ทดสอบไว้ Codex เปลี่ยนไม่ได้</p>}
+      {rules && <details className="magic-more" open={!answer || undefined}><summary>เงื่อนไขกฎและผลแบคเทส</summary>
+        {checks && <ul className="magic-edge-checks">{checks.map(check => <li key={check.text} data-ok={check.ok || undefined}>
+          {check.ok ? <Check size={15} aria-label="ผ่าน"/> : <Circle size={13} aria-label="ยังไม่ผ่าน"/>}
+          <span>{check.text}{!check.ok && check.need && <small>{check.need}</small>}</span></li>)}</ul>}
+        <p className="magic-edge-record">แบคเทส {magicEdgeRecord.years} · {magicEdgeRecord.trades} ไม้ ชนะ {magicEdgeRecord.win}% เฉลี่ย +{magicEdgeRecord.averageR}R หลังหักต้นทุน
+          <small>เคยแพ้ติดกัน {magicEdgeRecord.losses} ไม้ · ไม่การันตีอนาคต</small></p>
+      </details>}
+      <footer className="magic-actions magic-edge-actions">
         {canPin && <button type="button" className="magic-pin" disabled={pinned} onClick={magic.onPin}>{pinned ? <Check size={15}/> : <Pin size={15}/>}{pinned ? 'ตรึงแล้ว' : 'ตรึง'}</button>}
-        <button type="button" onClick={magic.onReport}><FileText size={15}/>รายงาน</button>
         {zones}
       </footer>
     </>}
-    {!plan && view.phase === 'ready' && !view.collapsed && <footer className="magic-actions magic-edge-actions" style={{gridTemplateColumns: '1fr'}}>{zones}</footer>}
+    {!plan && view.phase === 'ready' && !collapsed && <footer className="magic-actions magic-edge-actions">{zones}</footer>}
   </section>;
 }

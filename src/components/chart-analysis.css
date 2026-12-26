@@ -504,6 +504,12 @@
 .desk-history-panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
 .desk-history-panel-head h3 { margin: 0; display: flex; align-items: center; gap: 6px; color: #f3d082; font-size: 15px; line-height: 1.3; }
 .desk-history-panel-head p { margin: 3px 0 0; font-size: 11px; line-height: 1.4; }
+.desk-history-report {display: flex; flex: none; align-items: center; justify-content: center; gap: 8px; min-block-size: 44px; padding: 5px 10px; border: 1px solid #6d7f96; border-radius: 7px; background: #1a2a3c; color: #eef3f9; font: inherit; cursor: pointer;}
+.desk-history-report span {display: grid; text-align: left;}
+.desk-history-report small {color: #93a4ba; font-size: 11px;}
+.chart-analysis-report-entry {display: inline-flex; flex: none; flex-direction: column; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; padding: 0 4px; border: 1px solid #3a475a; border-radius: 8px; background: none; color: #a9b8ca; font: inherit; cursor: pointer;}
+.chart-analysis-report-entry small {font-size: 10px; line-height: 1.2; white-space: nowrap;}
+.desk-history-report:disabled, .chart-analysis-report-entry:disabled {opacity: .5; cursor: default;}
 .desk-history-pins-control { display: grid; gap: 4px; }
 .desk-history-pins-toggle {
   display: flex;
