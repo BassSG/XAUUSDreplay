@@ -74,7 +74,7 @@ const endpoint = local ? import.meta.env.BASE_URL + 'api/chart-analysis'
   : 'https://xauusd-replay-analysis.bass1135.workers.dev/api/chart-analysis';
 const biasNames = {long: 'ให้น้ำหนักฝั่ง Long', short: 'ให้น้ำหนักฝั่ง Short', wait: 'รอดู'};
 
-export type MagicActions = {run: () => void; report: () => void};
+export type MagicActions = {run: () => void; report: () => void; paper: () => void | Promise<void>};
 const modelNames = {openrouter: 'DeepSeek V4.1 Flash · OpenRouter', free: 'DeepSeek V4.1 Flash Free', go: 'DeepSeek V4.1 Flash · Go'};
 
 export default function ChartAnalysisButton({capture, magic, magicSource, magicActions, loadContext, desk, deskQuote, marketNow, disabled, beforeRun, onBegin, onPublish, history}: {
@@ -461,6 +461,14 @@ export default function ChartAnalysisButton({capture, magic, magicSource, magicA
     startMagic(chart);
   }
 
+  function runPaper() {
+    if (disabled || magic.busy || running.current) return;
+    beforeRun?.();
+    const chart=capture();
+    if(!chart){setError('ข้อมูลกราฟยังไม่พร้อม กรุณาลองใหม่');return;}
+    return magic.beginPaper(chart,magicSource(chart).bars,loadContext);
+  }
+
   function startMagic(chart: ChartAnalysis) {
     const historyToken = beginHistoryClick(chart);
     history?.select(null);
@@ -500,8 +508,13 @@ export default function ChartAnalysisButton({capture, magic, magicSource, magicA
   });
 
   useEffect(() => {
-    magicActions.current = {run: runMagic, report: () => open(false)};
+    magicActions.current = {run: runMagic, report: () => open(false), paper: runPaper};
   });
+  useEffect(()=>{
+    if(!magic.paper)return;
+    const chart=capture();if(chart?.timeframeSeconds===14400)magic.registerPaperSource(chart,loadContext);
+    // After a reload the chart may not be ready yet, so also retry when its bars arrive.
+  },[magic.paper?.startedAt,magic.paper?.lastBarTime,magic.paperNeedsSource]);
 
   const chartContext = snapshot && <>
       <p className="muted">{snapshot.label ?? snapshot.symbol ?? 'สินทรัพย์'} · {snapshot.mode === 'live' ? 'Live' : 'Replay'} · TF&nbsp;

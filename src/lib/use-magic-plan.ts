@@ -1,15 +1,25 @@
-import {useEffect, useRef, useState} from 'react';
+import {useEffect, useMemo, useRef, useState} from 'react';
 import type {Bar, Drawing} from './engine.ts';
 import {analysisPeriods, type AnalysisPeriod, type ChartAnalysis, type ChartAnalysisContextSource} from './chart-analysis.ts';
 import {MAGIC_LIMITS, buildMagicBasis, magicReadingSchema, magicTimeframe, repeatMagicReading, systemMagicReading, type MagicBasis, type MagicInput,
   type MagicReading, type MagicSetup} from './magic-plan.ts';
 import {magicFramePeriods, magicInput} from './magic-source.ts';
+import {advancePaper, paperClosedH4, paperH4Aligned, paperNeedsD1, startPaper, type PaperState} from './paper-trade.ts';
 
 const local = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
 const endpoint = local ? import.meta.env.BASE_URL + 'api/magic'
   : 'https://xauusd-replay-analysis.bass1135.workers.dev/api/magic';
 const keptScopes = 8;
 const queueMs = 15000;
+const paperRetryMs = 600000;
+
+/** The data feeding the open chart. Paper Trade advances only on the XAUUSD H4 session it was started on. */
+export type PaperFeed = {key: string; symbol: string; timeframeSeconds: number; calendar?: ChartAnalysis['calendar'];
+  /** False while the chart shows backup or archive bars instead of its own session. */
+  active?: boolean; settledThrough?: number};
+const paperBars = (bars: readonly Bar[], calendar?: ChartAnalysis['calendar']) =>
+  calendar === 'utc' ? bars : bars.filter(bar => paperH4Aligned(bar.time));
+const paperSignature = (state: PaperState) => JSON.stringify([state.books, state.cursor, state.lastBarTime, state.h4.length, state.d1.length]);
 
 export type MagicContextLoader = (period: AnalysisPeriod, chart: ChartAnalysis, signal: AbortSignal, need?: number) =>
   Promise<ChartAnalysisContextSource['bars']>;
@@ -41,8 +51,26 @@ async function askMagic(input: MagicInput): Promise<MagicReading> {
  * `chartKey` names the open chart whatever feed it shows, so a press made while the chart
  * still shows backup bars survives until its live bars arrive.
  */
-export function useMagicPlan(scope: string, now: number, chartKey = scope) {
+export function useMagicPlan(scope: string, now: number, bars: readonly Bar[], chartKey = scope, feed?: PaperFeed) {
+  const paperKey = 'xau-paper-v2:' + (feed?.key ?? scope);
+  const paperSymbol = feed?.symbol === 'XAUUSD';
+  const paperLive = paperSymbol && feed.timeframeSeconds === 14400 && feed.active !== false;
+  const readPaper=(key:string):PaperState|undefined=>{try{const value=JSON.parse(localStorage.getItem(key)??'null');
+    return value?.version===2&&(value.mode==='live'||value.mode==='replay')&&value.symbol==='XAUUSD'&&Number.isFinite(value.startedAt)&&
+      Array.isArray(value.h4)&&Array.isArray(value.d1)&&Array.isArray(value.books?.single?.rounds)&&Array.isArray(value.books?.add2R?.rounds)?value as PaperState:undefined;}catch{return undefined;}};
+  const [paperEntry,setPaperEntry]=useState<{key:string;value?:PaperState}>(()=>({key:paperKey,value:readPaper(paperKey)}));
+  const paperKeyRef=useRef(paperKey);paperKeyRef.current=paperKey;
+  const paperInputRef=useRef({now,bars,live:paperLive,settled:feed?.settledThrough,calendar:feed?.calendar});
+  paperInputRef.current={now,bars,live:paperLive,settled:feed?.settledThrough,calendar:feed?.calendar};
+  const paperStored=paperEntry.key===paperKey?paperEntry.value:undefined;
+  const setPaper=(value:PaperState|undefined)=>{if(paperKeyRef.current===paperKey)setPaperEntry({key:paperKey,value});};
+  const [paperError, setPaperError] = useState('');
+  const paperSource=useRef<{key:string;chart:ChartAnalysis;loadContext?:MagicContextLoader}|undefined>(undefined);
+  const paperRefresh=useRef({id:'',at:0});
+  const paperRequest=useRef(0);
+  const savePaper=(state:PaperState)=>{setPaper(state);try{localStorage.setItem(paperKey,JSON.stringify(state));}catch{setPaperError('บันทึกสถานะ Paper Trade ในเครื่องไม่ได้');}};
   const [queue, setQueue] = useState<{chartKey: string; state: 'waiting' | 'missed'}>();
+  useEffect(()=>{if(paperEntry.key!==paperKey){setPaperError('');setPaperEntry({key:paperKey,value:readPaper(paperKey)});}},[paperKey,paperEntry.key]);
   useEffect(() => {
     if (!queue) return;
     if (queue.chartKey !== chartKey) { setQueue(undefined); return; }
@@ -60,6 +88,73 @@ export function useMagicPlan(scope: string, now: number, chartKey = scope) {
   const change = (target: string, id: number, part: Partial<MagicView>) => setViews(current =>
     current[target]?.id === id ? {...current, [target]: {...current[target], ...part}} : current);
   const update = (part: Partial<MagicView>) => { if (view) change(scope, view.id, part); };
+
+  async function beginPaper(chart: ChartAnalysis, h4Bars: readonly Bar[], loadContext?: MagicContextLoader) {
+    setPaperError('');
+    const requestKey=paperKey, request=++paperRequest.current;
+    if (chart.symbol?.toUpperCase() !== 'XAUUSD') {setPaperError('Paper Trade ใช้ได้กับ XAUUSD เท่านั้น');return;}
+    if (chart.timeframeSeconds !== 14400) {setPaperError('เลือกกรอบ H4 ก่อนเริ่ม Paper Trade');return;}
+    if (!paperInputRef.current.live) {setPaperError('กราฟนี้ยังเป็นข้อมูลสำรองหรือย้อนหลัง · รอข้อมูลของรอบนี้ก่อน');return;}
+    const signal = AbortSignal.timeout(10000);
+    let d1: ChartAnalysisContextSource['bars'] = chart.contextFrames?.find(frame=>frame.timeframeSeconds===86400)?.bars ?? [];
+    if (loadContext) {
+      try { const loaded=await loadContext('1d',chart,signal,300); if(loaded.length>d1.length)d1=loaded; }
+      catch { /* Missing history is reported below. */ }
+    }
+    // A newer press, a stop or another chart replaces this request.
+    if(paperKeyRef.current!==requestKey||paperRequest.current!==request)return;
+    if(chart.mode==='replay'&&paperInputRef.current.now!==chart.asOf){setPaperError('ตำแหน่ง Replay เปลี่ยนระหว่างเตรียมข้อมูล · กดเริ่มอีกครั้งที่แท่งที่ต้องการ');return;}
+    const live=chart.mode==='live', settled=paperInputRef.current.settled;
+    const source=paperBars(h4Bars,chart.calendar);
+    const completeH4=paperClosedH4(source,chart.asOf,live,settled);
+    const completeD1=d1.filter(b=>b.time+86400<=chart.asOf);
+    if(completeH4.length<70||completeD1.length<251) {
+      setPaperError(`ข้อมูลยังไม่พอ · H4 ปิด ${completeH4.length}/70 · D1 ปิด ${completeD1.length}/251 · รอโหลดสักครู่แล้วกดอีกครั้ง`);return;
+    }
+    paperSource.current={key:paperKey,chart,loadContext};paperRefresh.current={id:'',at:0};
+    const saved=paperStored??readPaper(paperKey);
+    if(saved&&saved.mode===chart.mode&&chart.asOf>=saved.startedAt){
+      savePaper(advancePaper(saved,source,completeD1,chart.asOf,settled));return;
+    }
+    const startedAt=live?completeH4.at(-1)!.time+14400:chart.asOf;
+    const fresh=advancePaper(startPaper(chart.mode,'XAUUSD',startedAt,completeH4,completeD1),source,completeD1,chart.asOf,settled);
+    if(live&&fresh.books.single.stale){
+      const latest=new Intl.DateTimeFormat('th-TH',{timeZone:'Asia/Bangkok',dateStyle:'short',timeStyle:'short'}).format(new Date(startedAt*1000));
+      setPaperError(`ข้อมูล H4 Live เก่า · แท่งปิดล่าสุด ${latest} น. · งดเริ่มจนมีแท่งใหม่`);return;
+    }
+    savePaper(fresh);
+  }
+  const registerPaperSource=(chart:ChartAnalysis,loadContext?:MagicContextLoader)=>{paperSource.current={key:paperKey,chart,loadContext};};
+  const stopPaper=()=>{paperRequest.current++;setPaperError('');setPaper(undefined);try{localStorage.removeItem(paperKey);}catch{}}
+  // Replay rewound before the start: hold the state instead of showing later history.
+  const paperEarly=paperStored?.mode==='replay'&&now<paperStored.startedAt;
+  // Also covers paused states and the render before the effect below: never show past the Replay position.
+  const paperShown=useMemo(()=>paperStored?.mode!=='replay'||now>=paperStored.cursor?paperStored
+    :now>0?advancePaper(paperStored,[],[],now):undefined,[paperStored,now]);
+  useEffect(()=>{
+    const paper=paperStored;
+    if(!paper||!paperLive||paperEarly)return;
+    // A rewind drops the later D1 rows, so the same day must be loadable again on the way forward.
+    if(paper.mode==='replay'&&now<paper.cursor)paperRefresh.current={id:'',at:0};
+    const next=advancePaper(paper,paperBars(bars,feed?.calendar),paper.d1,now,feed?.settledThrough);
+    if(paperSignature(next)!==paperSignature(paper))savePaper(next);
+    const source=paperSource.current, due=paperNeedsD1(next);
+    if(due===undefined||source?.key!==paperKey||!source.loadContext)return;
+    const id=paperKey+':'+due;
+    if(paperRefresh.current.id===id&&Date.now()-paperRefresh.current.at<paperRetryMs)return;
+    paperRefresh.current={id,at:Date.now()};
+    const request=paperRequest.current;
+    void source.loadContext('1d',{...source.chart,asOf:now},AbortSignal.timeout(10000),300).then(loaded=>{
+      if(paperKeyRef.current!==paperKey||paperRequest.current!==request||loaded.length<251)return;
+      const latest=paperInputRef.current;if(!latest.live)return;
+      setPaperEntry(current=>{
+        if(current.key!==paperKey||!current.value)return current;
+        const refreshed=advancePaper(current.value,paperBars(latest.bars,latest.calendar),loaded,latest.now,latest.settled);
+        try{localStorage.setItem(paperKey,JSON.stringify(refreshed));}catch{/* The next advance saves again. */}
+        return {key:paperKey,value:refreshed};
+      });
+    }).catch(()=>{setPaperError('โหลดข้อมูล D1 ใหม่ไม่ได้ · จะลองอีกครั้ง');});
+  },[bars,now,paperStored,paperKey,paperLive,feed?.settledThrough]);
 
   async function read(target: string, id: number, input: MagicInput, basis: MagicBasis) {
     change(target, id, {phase: 'thinking', error: undefined});
@@ -109,6 +204,9 @@ export function useMagicPlan(scope: string, now: number, chartKey = scope) {
     view?.basis?.setups.find(item => item.id === view.reading?.[which]);
   return {
     view, now, start,
+    paper: paperSymbol ? paperShown : undefined, paperError: paperSymbol ? paperError : '', beginPaper, stopPaper, registerPaperSource,
+    paperPaused: !paperLive ? 'พักไว้ · เปิดกราฟ XAUUSD H4 ของรอบนี้เพื่อเดินต่อ' : paperEarly ? 'Replay อยู่ก่อนจุดเริ่มจำลอง · เลื่อนไปข้างหน้าเพื่อเดินต่อ' : '',
+    paperNeedsSource: Boolean(paperStored) && paperSource.current?.key !== paperKey,
     /** A press that came before the bars did. */
     waiting: queued === 'waiting', missed: queued === 'missed',
     wait: () => setQueue({chartKey, state: 'waiting'}),
