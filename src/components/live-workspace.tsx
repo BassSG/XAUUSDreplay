@@ -52,7 +52,7 @@ import {drawingTools} from '../lib/drawing-definitions';
 import {positionMetrics} from '../lib/drawing-geometry';
 import {forwardPlan, forwardQuoteMaxAge, isFreshForwardQuote, matchesForwardPlan, startForwardTest, updateForwardTest} from '../lib/forward-test';
 import type {Bar, Drawing, DrawingKind, IndicatorSpec, Trade} from '../lib/engine';
-import {candleWindow, mergeClosedBars, olderPageSize, periods, readBars, recentBarsSize, shortPageSize, type Period} from '../lib/live-market';
+import {candleWindow, joinClosedBars, mergeClosedBars, olderPageSize, periods, readBars, recentBarsSize, shortPageSize, type Period} from '../lib/live-market';
 import type {LiveStudy} from '../lib/live-indicators';
 import {useLiveFeed} from '../lib/use-live-market';
 import {useDialog} from '../lib/use-dialog';
@@ -404,7 +404,9 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
       const archiveSignal = need ? signal : AbortSignal.any([signal, AbortSignal.timeout(5500)]);
       return analysisHistory({period: tf, before, limit: Math.min(need ?? recentBarsSize, recentBarsSize)}, snapshot.asOf, archiveSignal, true);
     }
-    if (tf === period) return market.studyBars;
+    // A chart that has just opened holds one page, which can be shorter than the caller needs.
+    const open = tf === period ? market.studyBars : undefined;
+    if (open && open.length >= (need ?? 0)) return open;
     const frame = timeframes[tf].market;
     const cached = frame.archive || frame.findingWindow ? [] :
       frame.closed.filter(bar => closedCandleWindow(cutoff, bar));
@@ -413,10 +415,15 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
     const targetCount = need ?? (symbol === 'XAUUSD' ? recentBarsSize : maxContextBars);
     if (!frame.barError && cached.length >= targetCount && last &&
       now - candleWindow(last.time, seconds, snapshot.calendar).close < seconds) return cached;
-    const fresh = forex ? await forexSnapshot(symbol, tf, signal)
-      : spot ? (await spotSnapshot(symbol, tf, signal, () => snapshot.asOf)).closed
-      : readBars(await requestBars(), seconds, snapshot.asOf);
-    return mergeClosedBars(cached, fresh, Infinity);
+    try {
+      const fresh = forex ? await forexSnapshot(symbol, tf, signal)
+        : spot ? (await spotSnapshot(symbol, tf, signal, () => snapshot.asOf)).closed
+        : readBars(await requestBars(), seconds, snapshot.asOf);
+      return open ? joinClosedBars(open, fresh) : mergeClosedBars(cached, fresh, Infinity);
+    } catch (error) {
+      if (open?.length) return open;
+      throw error;
+    }
 
     // The gold feed has slow moments. A short page with one more try beats one long page that times out.
     function requestBars() {
