@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {buildMagicBasis, magicBarsAfter, magicInputSchema, magicReadingSchema, magicSetupNow, systemMagicReading, trackMagicSetup,
+import {buildMagicBasis, magicBarsAfter, magicInputSchema, magicNoTrade, magicReadingSchema, magicSetupNow, systemMagicReading, trackMagicSetup,
   verifiedMagicText, verifyMagicAnswer} from '../src/lib/magic-plan.ts';
 import {drawingsBesidePlan, magicDrawings, magicFramePeriods, magicInput, magicMarks} from '../src/lib/magic-source.ts';
 import {OPENROUTER_MODEL, OPENROUTER_URL, answerMagic, magicMessages, readMagic} from '../server/magic-plan.ts';
@@ -93,6 +93,18 @@ test('touch, confirmation and result are separate states', () => {
   const short = {...plan, side: 'short', entryLow: 100, entryHigh: 102, stop: 104, tp1: 92, tp2: 88};
   assert.equal(trackMagicSetup(short, [bar(1, 97, 101, 96, 99)]).state, 'active');
   assert.equal(trackMagicSetup({...plan, kind: 'breakout'}, [bar(1, 97, 102, 96, 101)]).state, 'broken');
+});
+
+test('no trade always names where to wait until the entry is confirmed', () => {
+  const at = {precision: 2, timeframe: 'M15'};
+  const buy = {side: 'long', kind: 'pullback', entryLow: 1990, entryHigh: 1995, entry: 1995};
+  assert.equal(magicNoTrade(at, buy, 'waiting'), 'ไปรอ Buy ที่ 1,990.00–1,995.00');
+  assert.equal(magicNoTrade(at, buy, 'in-zone'), 'รอ Buy · M15 ปิดเหนือ 1,995.00');
+  const sell = {side: 'short', kind: 'breakout', entryLow: 1980, entryHigh: 1985, entry: 1980};
+  assert.equal(magicNoTrade(at, sell, 'waiting'), 'รอหลุด 1,980.00 ก่อน ค่อยหา Sell');
+  assert.equal(magicNoTrade(at, sell, 'broken'), 'ไปรอ Sell ที่ 1,980.00–1,985.00');
+  for (const state of ['active', 'tp1']) assert.equal(magicNoTrade(at, buy, state), null);
+  for (const state of ['tp2', 'stopped', 'cancelled', 'missed']) assert.match(magicNoTrade(at, buy, state), /จบแล้ว/);
 });
 
 test('a wick from before the press cannot trigger the plan', () => {

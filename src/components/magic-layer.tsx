@@ -1,6 +1,6 @@
 import {useId, type CSSProperties} from 'react';
 import {ArrowDown, ArrowRight, ArrowUp, Check, ChevronDown, ChevronUp, Eye, EyeOff, FileText, Loader2, Pin, RotateCcw, Sparkles, X} from 'lucide-react';
-import {magicPrice, magicSetupName, magicVisibleZones, magicWaitText, type MagicProgress, type MagicSetup} from '../lib/magic-plan';
+import {magicNoTrade, magicPrice, magicSetupName, magicVisibleZones, magicWaitText, type MagicProgress, type MagicSetup} from '../lib/magic-plan';
 import type {MagicPlan, MagicView} from '../lib/use-magic-plan';
 import './magic.css';
 
@@ -94,7 +94,7 @@ export function MagicMarks({plan, setup, progress, pinned, width, height, leftIn
 
   const tags = setup ? spread([
     {price: setup.tp2, text: 'TP2', color: colors.target, rr: setup.rr2}, {price: setup.tp1, text: 'TP1', color: colors.target, rr: setup.rr1},
-    {price: setup.entry, text: 'เข้า', color: colors.entry}, {price: setup.stop, text: 'SL', color: colors.stop},
+    {price: setup.entry, text: progress && waitingStates.includes(progress.state) ? 'รอ ' + (setup.side === 'long' ? 'Buy' : 'Sell') : 'เข้า', color: colors.entry}, {price: setup.stop, text: 'SL', color: colors.stop},
   // Pinned objects carry their own labels; only the live position tool has no TP2.
   ].filter(tag => !pinned || (view.mode === 'live' && tag.text === 'TP2')).flatMap(tag => {
     const y = tag.price === undefined ? null : yAt(tag.price);
@@ -180,6 +180,7 @@ export function MagicCard({magic, progress, pinned, narrow, time, label, style}:
   </div>;
   const p = (value: number) => magicPrice(value, basis?.precision ?? 2);
   const over = setup?.side === 'long' ? 'เหนือ ' : 'ใต้ ';
+  const noTrade = basis && setup && progress ? magicNoTrade(basis, setup, progress.state) : null;
   const done = setup?.checks.filter(check => check.ok).length ?? 0;
 
   if (narrow && view.collapsed) {
@@ -189,6 +190,7 @@ export function MagicCard({magic, progress, pinned, narrow, time, label, style}:
       {view.phase === 'failed' && <><p role="alert">{view.error}</p>
         <button type="button" onClick={magic.onRun}><RotateCcw size={15}/>ลองใหม่</button></>}
       {view.phase === 'ready' && reading && setup && progress && <>
+        {noTrade && <div className="magic-where" role="status"><b>No trade</b><span>{noTrade}</span></div>}
         <div className="magic-picks" role="group" aria-label="เลือกแผน">
           {([['main', 'แผนหลัก', plan.main], ['alt', 'แผนสำรอง', plan.alt]] as const).map(([key, name, item]) => {
             if (!item) return null;
@@ -221,6 +223,7 @@ export function MagicCard({magic, progress, pinned, narrow, time, label, style}:
     {view.phase === 'ready' && basis && reading && setup && progress && <>
       <div className="magic-card-lead">
         <div className="magic-lead-top"><span className="magic-stance" data-stance={reading.stance}>{stanceText[reading.stance]}</span><small>{time}</small></div>
+        {noTrade && <div className="magic-where" role="status"><b>No trade</b><span>{noTrade}</span></div>}
         <h3>{view.choice === 'alt' ? magicSetupName(setup) : reading.headline}</h3>
         <p className="magic-card-status" role="status" data-state={progress.state}><i aria-hidden="true"/>{magicProgressText(setup, progress.state)}</p>
       </div>

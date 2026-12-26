@@ -392,6 +392,21 @@ export function trackMagicSetup(setup: MagicSetup, bars: readonly (MagicBar & {c
   return progress;
 }
 
+/** While the entry is not confirmed, here is no trade: say where to wait instead. */
+export function magicNoTrade(basis: Pick<MagicBasis, 'precision' | 'timeframe'>, setup: MagicSetup, state: MagicProgress['state']) {
+  const p = (value: number) => magicPrice(value, basis.precision);
+  const side = sideName[setup.side], area = p(setup.entryLow) + '–' + p(setup.entryHigh);
+  const over = setup.side === 'long' ? 'เหนือ ' : 'ใต้ ';
+  switch (state) {
+    case 'waiting': return setup.kind === 'pullback' ? 'ไปรอ ' + side + ' ที่ ' + area
+      : 'รอ' + (setup.side === 'long' ? 'ทะลุ ' : 'หลุด ') + p(setup.entry) + ' ก่อน ค่อยหา ' + side;
+    case 'broken': return 'ไปรอ ' + side + ' ที่ ' + area;
+    case 'in-zone': return 'รอ ' + side + ' · ' + basis.timeframe + ' ปิด' + over + p(setup.entry);
+    case 'active': case 'tp1': return null;
+    default: return 'แผนนี้จบแล้ว กดปุ่มวิเศษหาจุดรอใหม่';
+  }
+}
+
 /** Candles that can prove something after the press. The candle that was forming then
  * may hold a high or low from before the plan, so only its later close counts. */
 export function magicBarsAfter(bars: readonly MagicBar[], basis: Pick<MagicBasis, 'asOf' | 'price' | 'timeframeSeconds'>, now: number) {

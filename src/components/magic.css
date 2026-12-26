@@ -129,6 +129,12 @@
 }
 .magic-dock button:focus-visible {outline: 2px solid #e5c688; outline-offset: 1px;}
 .magic-dock .magic-dock-tool {flex: none; width: 36px; padding: 0; border-color: transparent; background: none; color: #a9b8ca;}
+.magic-where {display: flex; align-items: center; gap: 8px; box-sizing: border-box; width: 100%; color: #f3d082; font-size: 14px; font-weight: 700; line-height: 1.4; font-variant-numeric: tabular-nums;}
+.magic-where b {flex: none; padding: 1px 7px; border-radius: 5px; background: #43232b; color: #ffb3b9; font-size: 12px;}
+.magic-where span {min-width: 0;}
+.magic-card .magic-where {padding: 7px 9px; border: 1px solid #5b4d2c; border-radius: 8px; background: #221f18;}
+.magic-dock:has(.magic-where) {flex-wrap: wrap;}
+.magic-dock .magic-where {flex: 0 0 100%; min-height: 24px; padding: 2px 5px 0; font-size: 13px;}
 .magic-picks {display: flex; flex: 1; gap: 5px; min-width: 0;}
 .magic-dock .magic-picks button {--side: #14806a; --ink: #8be6d6; flex: 1 1 0; flex-direction: column; gap: 0; min-width: 0; padding: 2px 4px; line-height: 1.35;}
 .magic-dock .magic-picks button[data-side='short'] {--side: #c23a4d; --ink: #ffa8af;}
