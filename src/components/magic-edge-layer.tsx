@@ -73,7 +73,7 @@ export function MagicEdgeCard({magic, pinned, narrow, time, style}: {
   if (narrow && view.collapsed) return <section className="magic-dock magic-edge-dock" aria-label="แผนวิเศษทอง"
     style={{left: style.left, bottom: style.bottom, width: style.width}}>
     {state}
-    {plan && <button type="button" className="magic-dock-tool" aria-label="ดูรายละเอียดแผน" title="ดูรายละเอียดแผน" aria-expanded={false}
+    {view.phase === 'ready' && <button type="button" className="magic-dock-tool" aria-label="ดูรายละเอียดแผน" title="ดูรายละเอียดแผน" aria-expanded={false}
       onClick={edge.toggleCollapsed}><ChevronUp size={18}/></button>}
     {close}
   </section>;
@@ -84,6 +84,7 @@ export function MagicEdgeCard({magic, pinned, narrow, time, style}: {
     {ok: broken, text: broken ? 'H4 ปิดทะลุ High 55 แท่งแล้ว' : 'H4 ปิดเหนือ ' + p(plan.trigger), need: !broken && 'ไส้เทียนแตะยังไม่นับ ต้องปิดแท่ง'},
   ];
   const canPin = Boolean(edge.group);
+  const zones = <button type="button" title="แผนโซนแบบเดิม · แบคเทสทองยังขาดทุน" onClick={() => { edge.preferZones(); magic.onRun(); }}><Layers size={15}/>ดูโซนเดิม</button>;
   return <section className="magic-card" aria-label="แผนวิเศษทอง" data-narrow={narrow || undefined} data-collapsed={view.collapsed || undefined} style={style}>
     <header className="magic-card-head">
       <span className="magic-card-title"><Sparkles size={15} aria-hidden="true"/><b>แผนวิเศษ</b><small title="ทุกกรอบเวลาใช้แผนเดียวกัน">H4 + D1</small></span>
@@ -110,8 +111,9 @@ export function MagicEdgeCard({magic, pinned, narrow, time, style}: {
       <footer className="magic-actions magic-edge-actions" data-pin={canPin || undefined}>
         {canPin && <button type="button" className="magic-pin" disabled={pinned} onClick={magic.onPin}>{pinned ? <Check size={15}/> : <Pin size={15}/>}{pinned ? 'ตรึงแล้ว' : 'ตรึง'}</button>}
         <button type="button" onClick={magic.onReport}><FileText size={15}/>รายงาน</button>
-        <button type="button" title="แผนโซนแบบเดิม · แบคเทสทองยังขาดทุน" onClick={() => { edge.preferZones(); magic.onRun(); }}><Layers size={15}/>ดูโซนเดิม</button>
+        {zones}
       </footer>
     </>}
+    {!plan && view.phase === 'ready' && !view.collapsed && <footer className="magic-actions magic-edge-actions" style={{gridTemplateColumns: '1fr'}}>{zones}</footer>}
   </section>;
 }

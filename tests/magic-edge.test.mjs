@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {brokerTimeToUtc} from '../src/lib/engine.ts';
 import {paperTradingDay} from '../src/lib/paper-trade.ts';
-import {MAGIC_EDGE, evaluateMagicEdge, magicEdgeBars, magicEdgeDrawings, magicEdgeGroup, magicEdgeOverdue, tradingStopped} from '../src/lib/magic-edge.ts';
+import {MAGIC_EDGE, evaluateMagicEdge, magicEdgeBars, magicEdgeDrawings, magicEdgeGroup, magicEdgeOverdue, magicEdgeTooEarly, tradingStopped} from '../src/lib/magic-edge.ts';
 
 const H4=14400;
 const calendar=[];for(let day=Date.parse('2023-01-03')/86400000;calendar.length<420;day++)if(paperTradingDay(day))calendar.push(day);
@@ -105,6 +105,11 @@ test('trading has stopped only when the market is closed and the candles reach i
  assert.equal(tradingStopped(quote,10020),false);// trading went on after that quote
  assert.equal(tradingStopped({...quote,status:'live'},9900),false);assert.equal(tradingStopped({...quote,status:'stale'},9900),false);
  assert.equal(tradingStopped(null,9900),false);assert.equal(tradingStopped(quote),false);
+});
+
+test('only the oldest Replay dates have too little history for the plan',()=>{
+ assert.equal(magicEdgeTooEarly(Date.UTC(2021,0,20)/1000),true);assert.equal(magicEdgeTooEarly(Date.UTC(2021,2,1)/1000),false);
+ assert.equal(magicEdgeTooEarly(Date.UTC(2026,10,11)/1000),false);
 });
 
 test('a daily candle built from H4 starts at broker midnight, also after a late open',()=>{
