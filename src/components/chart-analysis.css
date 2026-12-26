@@ -238,6 +238,7 @@
   white-space: nowrap;
 }
 .chart-analysis-trigger-desk .chart-analysis-icon svg {flex: none;}
+.chart-analysis-trigger.chart-analysis-trigger-desk .chart-analysis-icon {inline-size: auto;}
 .live-workspace .modal.chart-analysis-dialog-desk {
   width: min(950px, calc(100% - 28px));
   max-height: min(90dvh, calc(100dvh - 22px));
@@ -610,6 +611,10 @@
 
 @media (max-width: 720px), (orientation: landscape) and (max-height: 500px) and (pointer: coarse) {
   .live-header-shortcuts .chart-analysis-history-button { inline-size: 40px; block-size: 40px; min-inline-size: 40px; min-block-size: 40px; }
+}
+/* Under 420px the logo would push the symbol name below the header buttons. */
+@media (max-width: 420px) {
+  .live-header .live-symbol img { display: none; }
 }
 @media (max-width: 620px) {
   .chart-analysis-history-panel { padding: 10px; border-radius: 10px; }

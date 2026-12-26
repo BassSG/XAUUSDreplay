@@ -1,0 +1,20 @@
+.practice { display: grid; gap: 8px; }
+.practice > p { margin: 0 0 4px; color: var(--live-muted); font-size: 13px; }
+.practice .practice-card {
+  display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; align-items: center; gap: 12px; box-sizing: border-box;
+  width: 100%; min-height: 72px; margin: 0; padding: 11px 13px; border: 1px solid var(--live-border); border-radius: 10px;
+  color: var(--live-text); background: var(--live-rail); font: inherit; text-align: start; cursor: pointer;
+}
+.practice .practice-card:hover:not(:disabled) { border-color: var(--live-gold); }
+.practice .practice-card[data-on=true] { border-color: var(--live-gold); background: color-mix(in srgb, var(--live-gold) 9%, var(--live-rail)); }
+.practice .practice-card:disabled { opacity: .55; cursor: default; }
+.practice .practice-card:focus-visible { outline: 2px solid var(--live-gold); outline-offset: 2px; }
+.practice-card > svg { box-sizing: border-box; width: 40px; height: 40px; padding: 9px; border-radius: 9px; color: var(--live-gold); background: color-mix(in srgb, var(--live-gold) 13%, transparent); }
+.practice-card > span { display: grid; gap: 2px; min-width: 0; }
+.practice .practice-card strong { color: var(--live-text); font-size: 15px; font-weight: 650; }
+.practice-card small { color: var(--live-muted); font-size: 12.5px; line-height: 1.45; }
+.practice-card > em { padding: 4px 11px; border: 1px solid var(--live-border); border-radius: 99px; font-size: 12px; font-style: normal; white-space: nowrap; }
+.practice-card[data-on=true] > em { border-color: var(--live-gold); color: #1c1509; background: var(--live-gold); font-weight: 650; }
+.practice .practice-more { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+.practice .practice-more button { justify-content: flex-start; gap: 8px; min-height: 46px; padding: 8px 11px; font-size: 13px; text-align: start; }
+.practice-more svg { flex: none; color: var(--live-gold); }

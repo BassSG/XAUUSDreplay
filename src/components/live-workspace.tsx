@@ -18,12 +18,14 @@ import {forexSnapshot} from '../lib/forex-feed';
 import {useReplayChartFrames} from '../lib/use-inline-replay-studies';
 import {useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode} from 'react';
 import {
-  ArrowLeft, Bell, BookOpen, Camera, ChartSpline, ChevronDown, Download, Ellipsis, History, LayoutGrid, LockKeyhole, LockKeyholeOpen,
+  ArrowLeft, Bell, BookOpen, Camera, ChartSpline, ChevronDown, Download, Ellipsis, GraduationCap, History, LayoutGrid, LockKeyhole, LockKeyholeOpen,
   Maximize2, Minimize2, Pencil, Radio, RefreshCw, Save, ScanLine, List, SkipBack, SkipForward, Trash2, X,
   CalendarDays, Code2, Copy, PanelsTopLeft, Redo2, Settings2, Target, Undo2,
 } from 'lucide-react';
 import ChartBoundary from './chart-boundary';
 import ReplayChart, {type LiveChartActions} from './replay-chart';
+import PaperTradeDock from './paper-trade-dock';
+import PracticePanel, {usePaperShown} from './practice-panel';
 import LiveOverviewChart, {LiveChartTile, timeframeName} from './live-overview-chart';
 import LiveDrawingToolbar from './live-drawing-toolbar';
 import {DrawingToolIcon} from './drawing-tool-icon';
@@ -170,7 +172,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
   const [viewport, setViewport] = useState<LiveViewport | null>(initial.view?.follow ? null : initial.view?.viewport ?? null);
   const [retry, setRetry] = useState(0);
   const [storageFailed, setStorageFailed] = useState(false);
-  const [panel, setPanel] = useState<'quotes' | 'view' | 'timeframe' | 'history' | 'drawing' | 'objects' | 'studies' | 'appearance' | 'layouts' | 'pine' | 'alerts' | 'forward' | null>(() =>
+  const [panel, setPanel] = useState<'quotes' | 'view' | 'timeframe' | 'history' | 'drawing' | 'objects' | 'studies' | 'appearance' | 'layouts' | 'pine' | 'alerts' | 'forward' | 'practice' | null>(() =>
     !spot && new URLSearchParams(location.search).get('panel') === 'alerts' ? 'alerts' : null);
   const [spotMarkets, setSpotMarkets] = useState<SpotMarket[]>([fallbackBtcMarket]);
   const [spotCatalogState, setSpotCatalogState] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
@@ -193,6 +195,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
   const [replayFollow,setReplayFollow]=useState(true);
   const liveCamera=useRef<ReturnType<LiveChartActions['captureView']>>(null);
   const replaying=replay.active&&!replay.picking;
+  const [paperShown,setPaperShown]=usePaperShown();
   const period=replay.active?replay.period:livePeriod;
   const replayAsOf=replay.frames[period]?.asOf;
   const liveQuote = spot || feed.quoteError ? null : feed.quote;
@@ -319,7 +322,11 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
   const magicChart = [symbol, period, layoutVersion, replay.picking ? 'picking' : replaying
     ? 'replay:' + replay.id : market.archive ? market.key : 'live'].join(':');
   const magic = useMagicPlan(!replay.picking && !replaying && !market.archive && historical.length ? magicChart + ':backup' : magicChart,
-    replaying ? replayAsOf ?? 0 : market.serverNow(), magicChart);
+    replaying ? replayAsOf ?? 0 : market.serverNow(), bars, magicChart,
+    {key: replaying ? 'live-replay' : 'live', symbol, timeframeSeconds: periods[period],
+      calendar: replaying ? 'eightcap' : market.calendar,
+      active: !replay.picking && (replaying || (!market.archive && !historical.length)),
+      settledThrough: !replaying && minuteBased && market.minuteTime ? market.minuteTime + 60 : undefined});
   const magicActions = useRef<MagicActions | null>(null);
   const historyContext = useMemo<DeskHistoryContext | null>(() => {
     if (symbol !== 'XAUUSD') return null;
@@ -409,7 +416,8 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
     // The gold feed has slow moments. A short page with one more try beats one long page that times out.
     function requestBars() {
       if (!need) return requestMarket('bars/' + tf, signal);
-      const page = () => requestMarket('bars/' + tf, signal, {limit: shortPageSize});
+      const pageLimit = Math.max(shortPageSize, Math.min(need, recentBarsSize));
+      const page = () => requestMarket('bars/' + tf, signal, {limit: pageLimit});
       return page().catch(error => { if (signal.aborted) throw error; return page(); });
     }
   }
@@ -758,7 +766,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
 
   function beginReplay(){
     if (spot) return;
-    if(replay.picking){replay.cancelPick();return;}
+    if(replay.picking){replay.cancelPick();closePanel();return;}
     if(!replay.active){
       liveCamera.current=currentView();
       saveCamera.current();
@@ -958,11 +966,10 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
         <button className="header-appearance" type="button" aria-label="ตั้งค่ารูปลักษณ์กราฟ" title="ตั้งค่ารูปลักษณ์กราฟ"
           aria-haspopup="dialog" onClick={() => setPanel('appearance')}><Settings2 size={18}/></button>
       </div>
-      {!spot && <button className="live-replay" type="button" aria-label={replaying?'กลับสู่กราฟ Live':'เปิด Replay'}
-        aria-pressed={replay.picking||replay.active} title={replaying?'กลับ Live':'เลือกแท่งสำหรับ Replay'}
-        onClick={replaying?exitReplay:beginReplay}>
-        {replaying?<ArrowLeft size={16}/>:<History size={17}/>}<span>{replaying?'Live':'Replay'}</span>
-      </button>}
+      <button className="live-replay" type="button" aria-haspopup="dialog" data-active={replay.picking||replay.active}
+        title={spot?'ดูแท่งย้อนหลัง':'Replay · Paper Trade · ดูย้อนหลัง'} onClick={() => setPanel(spot?'history':'practice')}>
+        {spot?<History size={17}/>:<GraduationCap size={18}/>}<span>{spot?'ย้อนหลัง':'ฝึกเทรด'}</span>
+      </button>
     </header>
 
     <div className="live-controls" aria-label={'มุมมองราคา ' + instrument.label}>
@@ -989,8 +996,6 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
         </button>
         <button className="live-wide-action" type="button" aria-pressed={follow} title="ติดตามแท่งล่าสุด"
           aria-label="ติดตามแท่งล่าสุด" onClick={toggleFollow}><Radio size={17}/></button>
-        <button className="live-wide-action" type="button" aria-haspopup="dialog" title="แท่งย้อนหลัง"
-          aria-label="แท่งย้อนหลัง" onClick={() => replaying?replay.pick():setPanel('history')}><History size={17}/><span>ย้อนหลัง</span></button>
         <button className="live-wide-action" type="button" aria-label="ไปแท่งล่าสุด" title="ไปแท่งล่าสุด"
           disabled={!bars.length && !viewport} onClick={goLatest}><SkipForward size={17}/></button>
         <button type="button" aria-label={focusMode ? 'ออกจากโหมดโฟกัส' : 'มุมมองกราฟ'}
@@ -1065,6 +1070,10 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
           </LiveChartTile>)}
         </div> : primaryChart}
       </div>
+      {symbol === 'XAUUSD' && paperShown && <PaperTradeDock key={replaying ? 'replay' : 'live'} plan={magic} mark={bars.at(-1)?.close} h4={period === '4h'}
+        disabled={!bars.length || replay.picking || (replaying && replay.loading)}
+        onStart={() => magicActions.current?.paper()} onHide={() => setPaperShown(false)}
+        onSelectH4={!replaying || !replay.base || periods['4h'] >= periods[replay.base] ? () => selectPeriod('4h') : undefined}/>}
     </section>
 
     {(replay.active||replay.picking)&&<InlineReplayControls replay={replay} asOf={replayAsOf}
@@ -1139,9 +1148,9 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
           <span role="status">{saveLabel}</span>
         </div>
         <div className="live-panel-options">
-          {!spot && <button type="button" onClick={() => {closePanel(); if (replay.picking) beginReplay(); else if (replaying) exitReplay(); else beginReplay();}}>
-            <History size={18}/><span>{replay.picking ? 'ยกเลิกเลือก Replay' : replaying ? 'กลับสู่กราฟ Live' : 'เปิด Replay'}</span>
-          </button>}
+          <button type="button" onClick={() => setPanel(spot ? 'history' : 'practice')}>
+            {spot ? <History size={18}/> : <GraduationCap size={18}/>}<span>{spot ? 'แท่งย้อนหลัง' : 'ฝึกเทรด'}</span>
+          </button>
           <button type="button" disabled={saveState === 'saving'} onClick={() => void saveWorkingCopy.current()}>
             <Save size={18}/><span>บันทึกกราฟตอนนี้</span>
           </button>
@@ -1154,15 +1163,9 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
           {!spot && <button type="button" disabled={replaying} onClick={() => setPanel('forward')}>
             <Target size={18}/><span>Forward Test</span>
           </button>}
-          <button type="button" onClick={() => { if (replaying) beginReplay(); else setPanel('history'); }}>
-            <History size={18}/><span>{replaying ? 'เลือกจุดเริ่ม Replay ใหม่' : 'แท่งย้อนหลัง'}</span>
-          </button>
           <button type="button" disabled={!bars.length && !viewport} onClick={() => { goLatest(); closePanel(); }}>
             <SkipForward size={18}/><span>ไปแท่งล่าสุด</span>
           </button>
-          {!spot && <button type="button" onClick={() => { saveCamera.current(); closePanel(); onReplay(); }}>
-            <BookOpen size={18}/><span>สมุดฝึก Replay</span>
-          </button>}
         </div>
         <h3>การแสดงผลและเลย์เอาต์</h3>
       </section>
@@ -1203,6 +1206,15 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
         </button>
       </div>
       {snapshot.message && <p role="status" className={(snapshot.error ? 'chart-error' : 'chart-feedback') + ' live-snapshot-status'}>{snapshot.message}</p>}
+    </LivePanel>}
+
+    {panel === 'practice' && !spot && <LivePanel title="ฝึกเทรด" onClose={closePanel}>
+      <PracticePanel replay={replay.picking ? 'picking' : replaying ? 'playing' : 'off'}
+        paper={symbol !== 'XAUUSD' ? 'unavailable' : paperShown ? 'shown' : magic.paper ? 'running' : 'off'}
+        onReplay={beginReplay} onLive={exitReplay}
+        onPaper={() => { setPaperShown(!paperShown); closePanel(); }}
+        onHistory={() => setPanel('history')}
+        onJournal={() => { saveCamera.current(); closePanel(); onReplay(); }}/>
     </LivePanel>}
 
     {panel === 'history' && <LivePanel title="แท่งย้อนหลัง" onClose={closePanel}>
