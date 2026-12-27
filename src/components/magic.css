@@ -1,26 +1,17 @@
 .magic-overlay {position: absolute; inset: 0 auto auto 0; z-index: 5; overflow: hidden; pointer-events: none; font-family: inherit;}
 .chart-scroll-content:has(.magic-overlay .magic-plan-marks) .pine-label-canvas {opacity: .4;}
 .magic-zone {animation: magic-appear .5s calc(var(--i) * 90ms) both;}
-.magic-zone rect {fill: #35c4a0; fill-opacity: .09; stroke: #35c4a0; stroke-opacity: .35; stroke-width: .75;}
+.magic-zone rect {fill: #35c4a0; fill-opacity: .05; stroke: #35c4a0; stroke-opacity: .2; stroke-width: .75;}
 .magic-zone[data-side='above'] rect {fill: #ef6b79; stroke: #ef6b79;}
-.magic-zone[data-used] rect {fill: #f3d082; fill-opacity: .13; stroke: #f3d082; stroke-opacity: .6;}
-.magic-zone text {fill: #c4d0df; font-size: 11px; paint-order: stroke; stroke: #0d141e; stroke-width: 3px;}
-.magic-zone[data-used] text {fill: #f3d082; font-weight: 600;}
+.magic-zone[data-used] rect {fill: #f3d082; fill-opacity: .1; stroke: #f3d082; stroke-opacity: .45;}
 .magic-scan {animation: magic-sweep 1.5s cubic-bezier(.45, 0, .55, 1) infinite;}
 .magic-plan-marks {animation: magic-appear .45s both;}
-.magic-box-entry {fill: #f3d082; fill-opacity: .3; stroke: #f3d082; stroke-opacity: .8;}
-.magic-box-stop {fill: #ef5b6b; fill-opacity: .2;}
-.magic-box-target {fill: #26c6a4; fill-opacity: .19;}
-.magic-box-far {fill-opacity: .1;}
-.magic-route {fill: none; stroke: #ffe3a0; stroke-width: 2.25; stroke-dasharray: 7 5; stroke-linejoin: round;}
-.magic-route-reveal {fill: none; stroke: #fff; stroke-width: 14; stroke-dasharray: 1; animation: magic-draw 1.3s .25s ease-out both;}
-.magic-route-tip {fill: #ffe3a0; animation: magic-appear .3s 1.4s both;}
-.magic-step circle {fill: #1b2431; stroke: #ffe3a0; stroke-width: 1.5;}
-.magic-step text {fill: #ffe3a0; font-size: 11px; font-weight: 700; text-anchor: middle;}
-.magic-step {animation: magic-appear .3s .9s both;}
-.magic-tag line {stroke: currentColor; stroke-width: 1; stroke-opacity: .7;}
-.magic-tag rect {fill: #131c28; stroke: currentColor; stroke-width: 1;}
-.magic-tag text {fill: currentColor; font-size: 11.5px; font-weight: 700; text-anchor: middle; font-variant-numeric: tabular-nums;}
+.magic-scene text {font-family: inherit; font-variant-numeric: tabular-nums;}
+.magic-pill text, .magic-ruler text, .magic-dot text {text-anchor: middle; font-weight: 700;}
+.magic-dot text {font-size: 12px; font-weight: 800;}
+.magic-status-title {font-weight: 800;}
+.magic-route-reveal {fill: none; stroke: #fff; stroke-width: 14; stroke-linecap: round; stroke-dasharray: 1; animation: magic-draw 1.3s .25s ease-out both;}
+.magic-ring, .magic-dot {animation: magic-appear .3s .9s both;}
 
 .magic-card {
   position: absolute; z-index: 8; box-sizing: border-box; display: flex; flex-direction: column; gap: 8px;
@@ -168,7 +159,6 @@
 .magic-edge-record small {display: block; color: #93a4ba; font-size: 11.5px;}
 /* One or two buttons, always sharing the full width. */
 .magic-actions.magic-edge-actions {grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);}
-.magic-tag[data-wait] line {stroke-dasharray: 6 5;}
 @media (prefers-reduced-motion: reduce) {.magic-edge-spin {animation: none;}}
 
 /* Codex's answer is the body of the card; the rule levels sit under it. */

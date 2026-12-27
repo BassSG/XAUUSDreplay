@@ -633,12 +633,13 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
   const magicWide=w>=640&&!window.matchMedia(compactChartMedia).matches;
   const magicMarks=magicShown&&<MagicMarks plan={magic.plan} setup={magicSetup} progress={magicProgress}
        pinned={magicPinned} width={w} height={paneHeight} leftInset={magicWide&&!magicView.collapsed?308:0} rightInset={analysisInset} narrow={!magicWide}
-       lastX={bars.length?scale.logicalToCoordinate((bars.length-1) as Logical):null} lastPrice={bars.at(-1)?.close??0} barWidth={scale.options().barSpacing}
+       lastX={bars.length?scale.logicalToCoordinate((bars.length-1) as Logical):null} last={bars.at(-1)} lastPrice={bars.at(-1)?.close??0} barWidth={scale.options().barSpacing}
        xAt={time=>scale.timeToCoordinate(time as UTCTimestamp)??coordinateAtLogical(logicalAtTime(time,timeline,seconds)-barIndexOffset,barX)}
        yAt={price=>r.series.priceToCoordinate(price)}/>;
-  const edgeMarks=edgeShown&&<MagicEdgeMarks magic={magic} pinned={edgePinned} width={w} height={paneHeight} rightInset={analysisInset} narrow={!magicWide}
-       lastX={bars.length?scale.logicalToCoordinate((bars.length-1) as Logical):null} barWidth={scale.options().barSpacing}
-       xAt={time=>scale.timeToCoordinate(time as UTCTimestamp)??coordinateAtLogical(logicalAtTime(time,timeline,seconds)-barIndexOffset,barX)}
+  const edgeMarks=edgeShown&&<MagicEdgeMarks magic={magic} pinned={edgePinned} width={w} height={paneHeight}
+       leftInset={magicWide&&!edgeView.collapsed?308:0} rightInset={analysisInset} narrow={!magicWide}
+       lastX={bars.length?scale.logicalToCoordinate((bars.length-1) as Logical):null} last={bars.at(-1)} price={bars.at(-1)?.close??0}
+       barWidth={scale.options().barSpacing} time={at=>(edgeView.mode==='replay'&&isMt5FeedSymbol(symbol)?rawDateFmt:dateFmt).format(at*1000)}
        yAt={price=>r.series.priceToCoordinate(price)}/>;
   pendingLabelsRef.current={layouts:labelLayouts,w,h:paneHeight};
   if(labelCanvasRef.current)drawPineLabelsCanvas(labelCanvasRef.current,labelLayouts,w,paneHeight);
