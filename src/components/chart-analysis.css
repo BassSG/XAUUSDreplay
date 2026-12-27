@@ -596,6 +596,36 @@
 
 .chart-history-dialog { overflow-wrap: anywhere; }
 .chart-history-dialog .desk-executive { margin-top: .5rem; }
+.desk-history-group { display: grid; gap: 10px; min-width: 0; }
+.desk-history-group-tally { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; }
+.desk-history-group-tally .desk-history-status { padding: 3px 8px; font-size: 12px; }
+/* The dialog sits inside the workspace, whose plain-button style would lay each press out as one squeezed row. */
+.live-workspace .chart-history-dialog .desk-history-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  justify-items: stretch;
+  padding: 10px 12px;
+  border: 1px solid #314156;
+  background: #131f2d;
+}
+.live-workspace .chart-history-dialog .desk-history-item:hover { background: #19283a; border-color: #526a86; }
+.live-workspace .chart-history-dialog .desk-history-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-block-size: 40px;
+  margin: 0 0 8px;
+  padding: 6px 12px 6px 8px;
+  border: 1px solid #526a86;
+  border-radius: 8px;
+  background: #19283a;
+  color: #e7edf5;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.live-workspace .chart-history-dialog .desk-history-back:hover { border-color: #e2bc73; }
 .chart-analysis-history-detail { display: grid; gap: 12px; min-width: 0; }
 .desk-history-snapshot-meta { display: grid; gap: 3px; padding: 8px 10px; border: 1px solid #33465d; border-radius: 7px; background: #0f1a27; color: #cbd5e1; font-size: 12px; line-height: 1.5; }
 .desk-history-snapshot-meta b { color: #e2bc73; }
@@ -617,6 +647,16 @@
 
 @media (max-width: 720px), (orientation: landscape) and (max-height: 500px) and (pointer: coarse) {
   .live-header-shortcuts .chart-analysis-history-button { inline-size: 40px; block-size: 40px; min-inline-size: 40px; min-block-size: 40px; }
+  /* Under the button the notice ran off the left edge and hid the indicator chip; here it clears the chip and the history row. */
+  .chart-analysis-loading {
+    position: fixed;
+    top: calc(env(safe-area-inset-top) + 122px);
+    left: 50%;
+    right: auto;
+    transform: translateX(-50%);
+    width: max-content;
+    max-width: calc(100vw - 24px);
+  }
 }
 /* Under 420px the logo would push the symbol name below the header buttons. */
 @media (max-width: 420px) {

@@ -8,6 +8,8 @@ const clock = new Intl.DateTimeFormat('th-TH', {
 const statusColor: Record<string, string> = {
   PASS: '#86efac', WAIT: '#f3d082', REJECT: '#ffa8af', 'NO-TRADE': '#cbd5e1',
 };
+/** Outline of a badge that stands for presses with different statuses, so no single status colours it. */
+const mixedColor = '#94a3b8';
 const lineStyle: Record<DeskChartLine['kind'], {stroke: string; dash?: string}> = {
   watch: {stroke: '#e5c688', dash: '6 4'},
   barrier: {stroke: '#7fd4c8', dash: '2 4'},
@@ -24,7 +26,8 @@ function lineColor(line: DeskChartLine) {
 
 /**
  * Numbered pins bound to saved bar times, in one row: presses on one bar or close
- * enough to collide share a badge. Every press stays listed in the history panel.
+ * enough to collide share a badge. A shared badge names every status behind it and opens the
+ * list of its own presses; every press also stays listed in the history panel.
  */
 export function ChartHistoryPins({pins, selectedId, width, height, rightInset, keepClear, xAt, onSelect}: {
   pins: readonly DeskHistoryPinData[];
@@ -33,7 +36,8 @@ export function ChartHistoryPins({pins, selectedId, width, height, rightInset, k
   /** How far the controls at the top left of the chart reach, in chart pixels. */
   keepClear?: {right: number; bottom: number} | null;
   xAt: (time: number) => number | null;
-  onSelect?: (id: string) => void;
+  /** Every press behind the badge, newest first. */
+  onSelect?: (ids: string[]) => void;
 }) {
   if (!pins.length || width < 120) return null;
   const compact = width < 520;
@@ -41,43 +45,43 @@ export function ChartHistoryPins({pins, selectedId, width, height, rightInset, k
   // The row sits in the chart's top margin, above the candles. Compact screens start lower,
   // under the top badge and the mobile error toast.
   const rowY = compact ? 50 : 32;
-  // Badges move right of the controls in that corner; a header too wide for that pushes the row down.
+  // Controls that reach the row keep the badges to their right. The row never moves down onto the
+  // candles: in a small chart it moves up beside the controls, where the top margin is still free.
   const covered = keepClear && keepClear.bottom > rowY ? keepClear : null;
-  const beside = covered && covered.right < width / 2 ? covered : null;
-  const badgeY = covered && !beside ? covered.bottom + 4 : rowY;
+  const badgeY = covered && compact ? 8 : rowY;
   if (badgeY + badgeH > Math.max(40, height - 4)) return null;
   const points = pins.flatMap(pin => {
     const x = xAt(pin.anchorTime);
     return x !== null && Number.isFinite(x) && x >= 0 && x <= width ? [{pin, x}] : [];
   });
-  const left = beside ? beside.right + 4 : 4;
+  const left = covered ? covered.right + 4 : 4;
   const groups = groupHistoryPins(points, {compact, left, right: width - rightInset - 4, selectedId});
   return <g className="chart-history-pins" data-history-pins>
-    {groups.map(({latest, anchor, anchorX, count, selected, badgeX, badgeW}) => {
-      const color = statusColor[latest.status] ?? '#f3d082';
+    {groups.map(({latest, anchor, anchorX, ids, count, tally, label, selected, badgeX, badgeW}) => {
+      const color = tally.length > 1 ? mixedColor : statusColor[latest.status] ?? '#f3d082';
       const fullLabel = '#' + latest.ordinal + ' ' + latest.status + ' ' + clock.format(latest.anchorTime * 1000);
-      const badgeLabel = count > 1 ? latest.status + ' ×' + count : '#' + latest.ordinal + ' ' + latest.status;
-      const more = 'ดูครั้งก่อน ๆ ได้ในประวัติปุ่มวิเศษ';
+      const statuses = tally.map(item => item.status + ' ' + item.count).join(' · ');
+      const groupLabel = count + ' ครั้ง · ' + statuses + ' · ล่าสุด ' + fullLabel;
       const centerX = badgeX + badgeW / 2;
       const stemX = Math.max(6, Math.min(width - rightInset - 6, anchorX));
       // A bar beside its badge gets a connector below the row, clear of neighbours and of the corner controls.
-      const elbowY = beside && stemX < beside.right ? beside.bottom + 3
+      const elbowY = covered && stemX < covered.right ? covered.bottom + 3
         : badgeY + badgeH + (Math.abs(centerX - stemX) > badgeW / 2 ? 4 : 0);
-      const dotY = Math.max(badgeY + badgeH + 16, elbowY + 5);
+      const dotY = Math.max(badgeY + badgeH + (badgeY < rowY ? 8 : 16), elbowY + 5);
       return <g key={latest.id} data-history-pin data-history-pin-id={latest.id} data-history-status={latest.status}
-        data-history-ordinal={latest.ordinal} data-history-count={count} data-anchor-time={anchor.anchorTime}
+        data-history-ordinal={latest.ordinal} data-history-count={count} data-history-tally={statuses} data-anchor-time={anchor.anchorTime}
         data-anchor-x={anchorX.toFixed(1)} data-pin-row={0} data-history-selected={selected ? 'true' : undefined}
         role="button" tabIndex={0}
-        aria-label={'เปิดประวัติปุ่มวิเศษ ' + fullLabel + (count > 1 ? ' · ล่าสุดจาก ' + count + ' รายการ · ' + more : '')}
+        aria-label={count > 1 ? 'เปิดรายการประวัติปุ่มวิเศษ ' + groupLabel : 'เปิดประวัติปุ่มวิเศษ ' + fullLabel}
         style={{cursor: 'pointer', pointerEvents: 'all'}}
-        onClick={event => {event.stopPropagation(); onSelect?.(latest.id);}}
+        onClick={event => {event.stopPropagation(); onSelect?.(ids);}}
         onPointerDown={event => event.stopPropagation()}
         onKeyDown={event => {
           if (event.key === 'Enter' || event.key === ' ') {
-            event.preventDefault(); event.stopPropagation(); onSelect?.(latest.id);
+            event.preventDefault(); event.stopPropagation(); onSelect?.(ids);
           }
         }}>
-        <title>{count > 1 ? fullLabel + ' · รวม ' + count + ' รายการ · เปิดผลล่าสุด · ' + more : fullLabel + ' · เปิดผลเดิม'}</title>
+        <title>{count > 1 ? groupLabel + ' · กดเพื่อเลือกดูทีละครั้ง' : fullLabel + ' · เปิดผลเดิม'}</title>
         <line x1={stemX} x2={stemX} y1={elbowY} y2={dotY - 1}
           stroke={color} strokeOpacity={selected ? 0.95 : 0.65} strokeWidth={selected ? 2 : 1.2} strokeDasharray="2 3"/>
         {Math.abs(centerX - stemX) > 1 && <path d={'M' + centerX + ' ' + (badgeY + badgeH) + 'V' + elbowY + 'H' + stemX}
@@ -87,7 +91,8 @@ export function ChartHistoryPins({pins, selectedId, width, height, rightInset, k
           fill={selected ? '#203047f2' : '#101924f2'} stroke={color}
           strokeWidth={selected ? 2 : 1.2} strokeOpacity={selected ? 1 : 0.82}/>
         <text x={centerX} y={badgeY + badgeH / 2 + 0.5} textAnchor="middle" dominantBaseline="central"
-          fill={color} fontSize={compact ? 9.5 : 10.5} fontWeight={700} style={{pointerEvents: 'none'}}>{badgeLabel}</text>
+          fill="#e2e8f0" fontSize={compact ? 9.5 : 10.5} fontWeight={700} style={{pointerEvents: 'none'}}>
+          {label.map((part, index) => <tspan key={index} fill={part.status && statusColor[part.status]}>{part.text}</tspan>)}</text>
       </g>;
     })}
   </g>;

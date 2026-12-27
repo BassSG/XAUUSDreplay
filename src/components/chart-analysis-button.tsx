@@ -29,7 +29,7 @@ import type {DeskHistoryController} from '../lib/use-desk-history';
 import type {MagicPlan, MagicStart} from '../lib/use-magic-plan';
 import {ChartAnalysisRegister} from './chart-analysis-register';
 import {DeskAnalysisReport} from './chart-analysis-desk-panel';
-import {DeskHistoryDialog, DeskHistoryPanel, HistoryTrigger} from './chart-analysis-history';
+import {DeskHistoryPanel, HistoryTrigger} from './chart-analysis-history';
 import './chart-analysis.css';
 
 const formatDate = new Intl.DateTimeFormat('th-TH', {
@@ -98,7 +98,9 @@ export default function ChartAnalysisButton({capture, magic, magicSource, magicA
   const pinnedPlan = useRef<{entry?: DeskEntryResult}>({});
   const historyButton = useRef<HTMLButtonElement>(null);
   const historyPanel = useRef<HTMLElement>(null);
-  const historyDialog = useRef<HTMLDialogElement>(null);
+  // The history dialog belongs to the page; while it is open, its clicks and Escape are not for the panel.
+  const historyReading = useRef(false);
+  historyReading.current = Boolean(history?.selected || history?.group.length);
   const viewRef = useRef<{snapshot?: ChartAnalysis; entry?: DeskEntryResult; brief?: ReturnType<typeof deskWatchBrief>;
     collection?: DeskCollection}>({});
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -149,18 +151,6 @@ export default function ChartAnalysisButton({capture, magic, magicSource, magicA
     [desk, snapshot, entry]);
   viewRef.current = {snapshot, entry, brief, collection};
 
-  useEffect(() => {
-    const report = historyDialog.current;
-    if (!report) return;
-    const selected = history?.selected;
-    if (selected && !report.open) {
-      report.showModal();
-      report.scrollTop = 0;
-    } else if (!selected && report.open) {
-      report.close();
-    }
-  }, [history?.selected?.record.id]);
-
   useLayoutEffect(() => {
     if (!historyOpen) return;
     const place = () => {
@@ -188,11 +178,11 @@ export default function ChartAnalysisButton({capture, magic, magicSource, magicA
     const outside = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (!target || historyPanel.current?.contains(target) || historyButton.current?.contains(target)) return;
-      if (historyDialog.current?.open) return;
+      if (historyReading.current) return;
       setHistoryOpen(false);
     };
     const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !historyDialog.current?.open) setHistoryOpen(false);
+      if (event.key === 'Escape' && !historyReading.current) setHistoryOpen(false);
     };
     document.addEventListener('pointerdown', outside, true);
     window.addEventListener('keydown', escape);
@@ -570,7 +560,7 @@ export default function ChartAnalysisButton({capture, magic, magicSource, magicA
       aria-label="รายงานแบบเดิม · ใช้ AI ตัวอื่น ไม่ใช่ Codex" title="รายงานแบบเดิม · ใช้ AI ตัวอื่น ไม่ใช่ Codex"
       disabled={disabled || busy} onClick={() => open(false)}><FileText size={16} aria-hidden="true"/><small>AI อื่น</small></button>}
     {desk && history && history.context && <HistoryTrigger history={history} open={historyOpen}
-      buttonRef={historyButton} onToggle={() => setHistoryOpen(openPanel => !openPanel)}/>}
+      buttonRef={historyButton} onToggle={() => { if (!historyOpen) beforeRun?.(); setHistoryOpen(!historyOpen); }}/>}
     {desk && history && history.storage.write.state === 'error' && !historyOpen &&
       <span className="chart-analysis-history-error-toast" role="alert" data-history-save-error>
         บันทึกประวัติในเครื่องไม่สำเร็จ · ปุ่มวิเศษยังทำงานปกติ
@@ -641,6 +631,5 @@ export default function ChartAnalysisButton({capture, magic, magicSource, magicA
     {desk && history && history.context && historyOpen && <DeskHistoryPanel history={history} style={historyStyle}
       panelRef={historyPanel} onClose={() => setHistoryOpen(false)} contextLabel={historyContextLabel}
       onReport={() => open(false)} reportDisabled={disabled || busy}/>}
-    {desk && history && <DeskHistoryDialog history={history} dialogRef={historyDialog}/>}
   </>;
 }

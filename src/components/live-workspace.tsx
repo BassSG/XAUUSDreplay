@@ -4,6 +4,7 @@ import {focusHistoryTarget} from '../lib/focused-indicators';
 import InlineReplayControls from './inline-replay-controls';
 import {useInlineReplay} from '../lib/use-inline-replay';
 import ChartAnalysisButton, {type MagicActions} from './chart-analysis-button';
+import {DeskHistoryDialog} from './chart-analysis-history';
 import {tradingStopped} from '../lib/magic-edge';
 import {useMagicPlan} from '../lib/use-magic-plan';
 import {magicDrawings} from '../lib/magic-source';
@@ -847,7 +848,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
     ? <ChartBoundary resetKey={viewportKey}>
       <ReplayChart live symbol={symbol} compact={sixCharts} key={viewportKey} liveActions={chart} analysisLayer={magic.view || magic.edge.view ? undefined : analysis.layer}
         magic={{plan: magic, onPin: pinMagicPlan, onRun: () => magicActions.current?.run()}}
-        historyMarkers={history.pins} historyOverlay={history.overlay} onHistorySelect={history.select}
+        historyMarkers={history.pins} historyOverlay={history.overlay} onHistorySelect={ids => { setPlaying(false); history.openPins(ids); }}
         alertLevels={replaying?[]:[...new Set(armedAlerts.filter(rule=>!rule.drawing).map(rule => rule.level))]}
         replayPicker={replayPicker}
         liveViewport={replaying?null:viewport} initialView={replaying?null:initialView} appearance={appearance}
@@ -952,6 +953,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
               studies: pine.completed.studies, current: pine.completed.key === pine.requestedKey,
             });
           }}/>
+        {symbol === 'XAUUSD' && <DeskHistoryDialog history={history}/>}
         <button className="live-mobile-save" type="button" aria-label="บันทึกกราฟตอนนี้" title={saveTitle}
           disabled={saveState === 'saving'} onClick={() => void saveWorkingCopy.current()}><Save size={18}/></button>
         <button className="live-copy-chart live-mobile-copy" type="button" aria-label="คัดลอกรูปกราฟ" title={snapshot.busy ? 'กำลังสร้างภาพกราฟ…' : 'คัดลอกรูปกราฟ'}
