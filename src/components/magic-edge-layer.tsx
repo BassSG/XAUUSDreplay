@@ -2,7 +2,8 @@ import type {CSSProperties} from 'react';
 import {Check, ChevronDown, ChevronUp, Circle, Eye, EyeOff, Layers, Loader2, Pin, Sparkles, X} from 'lucide-react';
 import {MAGIC_EDGE, magicEdgeRecord, type MagicEdge} from '../lib/magic-edge';
 import {spread, type MagicChartProps} from './magic-layer';
-import {CodexAnswerView, CodexProblem, CodexWaiting, codexWaitingText} from './magic-codex';
+import {visibleCodexAnswer} from '../lib/use-codex-opinion';
+import {CodexAnswerView, CodexPairAgain, CodexProblem, CodexUnrevoked, CodexUnsaved, CodexWaiting, codexWaitingText} from './magic-codex';
 import './magic.css';
 
 const colors = {entry: '#f3d082', stop: '#ff9aa2', target: '#80dfd5'};
@@ -72,22 +73,25 @@ export function MagicEdgeCard({magic, pinned, narrow, time, style}: {
     : <p className="magic-card-status" role="status"><Loader2 className="magic-edge-spin" size={15} aria-hidden="true"/>กำลังอ่าน H4 และ D1…</p>;
   const close = <button type="button" className="magic-dock-tool" aria-label="ปิดแผน" title="ปิดแผน" onClick={edge.close}><X size={17}/></button>;
   const {codex} = edge, asked = plan && plan.state !== 'data' ? codex.state : undefined;
-  // The explanation must be seen before the browser asks, even on a small screen.
-  const collapsed = view.collapsed && asked?.phase !== 'intro';
+  // The pairing form must be visible even on a small screen.
+  const collapsed = view.collapsed && asked?.phase !== 'pair';
   const rules = Boolean(plan) && (!asked || asked.phase === 'asking' || asked.phase === 'done' || asked.showRules);
-  const answer = asked?.answer;
+  const answer = visibleCodexAnswer(asked);
+  const unrevoked = <CodexUnrevoked message={magic.plan.revokeNote} onClose={() => magic.plan.noteRevoke()}/>;
 
-  if (narrow && collapsed) return <section className="magic-dock magic-edge-dock" aria-label="แผนวิเศษทอง"
+  if (narrow && collapsed) return <section ref={magic.plan.reveal} className="magic-dock magic-edge-dock" aria-label="แผนวิเศษทอง"
     style={{left: style.left, bottom: style.bottom, width: style.width}}>
     {state}
     {view.phase === 'ready' && <button type="button" className="magic-dock-tool" aria-label="ดูรายละเอียดแผน" title="ดูรายละเอียดแผน" aria-expanded={false}
       onClick={edge.toggleCollapsed}><ChevronUp size={18}/></button>}
     {close}
-    {asked && <p className="magic-dock-codex" role="status">
+    {asked && <p className="magic-dock-codex" role="status" data-failed={asked.phase === 'failed' || undefined}>
       {asked.phase === 'asking' ? <><span>{codexWaitingText}</span><Loader2 size={15} aria-hidden="true"/></>
         : answer ? <><span>{codex.stale ? 'คำตอบเก่า · ' : 'Codex · '}{answer.value.headline}</span>{codex.stale && <button type="button" onClick={codex.ask}>ถามใหม่</button>}</>
-          : <><span>{asked.error}</span><button type="button" onClick={codex.ask}>ลองใหม่</button></>}
+          : <><span>{asked.error}</span><button type="button" onClick={codex.ask}>ลองใหม่</button><CodexPairAgain onPairMode={codex.openPair}/></>}
     </p>}
+    {asked && <CodexUnsaved/>}
+    {unrevoked}
   </section>;
 
   const broken = plan && ['go', 'skip', 'open', 'done'].includes(plan.state);
@@ -97,26 +101,36 @@ export function MagicEdgeCard({magic, pinned, narrow, time, style}: {
   ];
   const canPin = Boolean(edge.group);
   const zones = <button type="button" title="แผนโซนแบบเดิม · แบคเทสทองยังขาดทุน" disabled={codex.busy} onClick={() => { edge.preferZones(); magic.onRun(); }}><Layers size={15}/>ดูโซนเดิม</button>;
-  return <section className="magic-card" aria-label="แผนวิเศษทอง" data-narrow={narrow || undefined} data-collapsed={collapsed || undefined} style={style}>
+  return <section ref={magic.plan.reveal} className="magic-card" aria-label="แผนวิเศษทอง" data-narrow={narrow || undefined} data-collapsed={collapsed || undefined} style={style}>
     <header className="magic-card-head">
       <span className="magic-card-title"><Sparkles size={15} aria-hidden="true"/><b>แผนวิเศษ</b><small title="ทุกกรอบเวลาใช้แผนเดียวกัน">H4 + D1</small></span>
       <div className="magic-card-tools">
         {plan && <button type="button" aria-label={view.hidden ? 'แสดงแผนบนกราฟ' : 'ซ่อนแผนบนกราฟ'} title={view.hidden ? 'แสดงแผนบนกราฟ' : 'ซ่อนแผนบนกราฟ'}
           aria-pressed={view.hidden} onClick={edge.toggleHidden}>{view.hidden ? <EyeOff size={16}/> : <Eye size={16}/>}</button>}
-        <button type="button" aria-label={collapsed ? 'ขยายแผน' : 'ย่อแผน'} title={collapsed ? 'ขยายแผน' : 'ย่อแผน'}
-          aria-expanded={!collapsed} onClick={edge.toggleCollapsed}>{collapsed !== narrow ? <ChevronDown size={17}/> : <ChevronUp size={17}/>}</button>
+        {/* The pairing form stays open whatever this says, so there is nothing to collapse. */}
+        {asked?.phase !== 'pair' && <button type="button" aria-label={collapsed ? 'ขยายแผน' : 'ย่อแผน'} title={collapsed ? 'ขยายแผน' : 'ย่อแผน'}
+          aria-expanded={!collapsed} onClick={edge.toggleCollapsed}>{collapsed !== narrow ? <ChevronDown size={17}/> : <ChevronUp size={17}/>}</button>}
         <button type="button" aria-label="ปิดแผน" title="ปิดแผน" onClick={edge.close}><X size={16}/></button>
       </div>
     </header>
     {state}
-    {asked && collapsed && <p className="magic-card-status" role="status">{asked.phase === 'asking' ? codexWaitingText
-      : answer ? (codex.stale ? 'คำตอบเก่า · ' : 'Codex · ') + answer.value.headline : asked.error}</p>}
+    {asked && asked.phase !== 'pair' && <CodexUnsaved/>}
+    {unrevoked}
+    {asked && collapsed && (asked.phase === 'failed'
+      // A dropped connection must not leave the collapsed card without a way on.
+      ? <div className="magic-card-retry"><p className="magic-card-status" role="status">{asked.error}</p>
+        <button type="button" onClick={codex.ask}>ลองใหม่</button><CodexPairAgain onPairMode={codex.openPair}/></div>
+      : answer && codex.stale
+        ? <div className="magic-card-retry"><p className="magic-card-status" role="status">{'คำตอบเก่า · ' + answer.value.headline}</p>
+          <button type="button" onClick={codex.ask}>ถามใหม่</button></div>
+        : <p className="magic-card-status" role="status">{asked.phase === 'asking' ? codexWaitingText
+          : answer ? 'Codex · ' + answer.value.headline : asked.error}</p>)}
     {plan && !collapsed && <>
       {asked?.phase === 'asking' && <CodexWaiting/>}
       {answer && <CodexAnswerView headline={answer.value.headline} summary={answer.value.summary} watchTitle="จุดที่ต้องดู" watch={answer.value.watch}
-        caution={answer.value.caution} model={answer.model} seconds={answer.seconds} stale={codex.stale} onAsk={codex.ask}/>}
-      {(asked?.phase === 'intro' || asked?.phase === 'failed') && <CodexProblem intro={asked.phase === 'intro'} message={asked.error} onAsk={codex.ask}
-        onRules={asked.showRules ? undefined : codex.showRules}/>}
+        caution={answer.value.caution} model={answer.model} seconds={answer.seconds} requestId={answer.requestId} stale={codex.stale} onAsk={codex.ask} onUnpaired={codex.openPair} onUnrevoked={magic.plan.noteRevoke}/>}
+      {(asked?.phase === 'pair' || asked?.phase === 'failed') && <CodexProblem pair={asked.phase === 'pair'} message={asked.error} requestId={asked.requestId} onAsk={codex.ask}
+        onPairMode={codex.openPair} onRules={asked.showRules ? undefined : codex.showRules}/>}
       {rules && plan.levels && <dl className="magic-levels magic-edge-levels" data-estimate={plan.estimate || undefined}>
         <div data-kind="entry"><dt>เข้า{plan.estimate && '≈'}</dt><dd>{p(plan.levels.entry)}</dd></div>
         <div data-kind="stop"><dt>SL{plan.estimate && '≈'}</dt><dd>{p(plan.levels.stop)}</dd></div>
@@ -130,7 +144,7 @@ export function MagicEdgeCard({magic, pinned, narrow, time, style}: {
         <p className="magic-edge-record">แบคเทส {magicEdgeRecord.years} · {magicEdgeRecord.trades} ไม้ ชนะ {magicEdgeRecord.win}% เฉลี่ย +{magicEdgeRecord.averageR}R หลังหักต้นทุน
           <small>เคยแพ้ติดกัน {magicEdgeRecord.losses} ไม้ · ไม่การันตีอนาคต</small></p>
       </details>}
-      <footer className="magic-actions magic-edge-actions">
+      <footer className="magic-actions magic-edge-actions" data-pairing={asked?.phase === 'pair' || undefined}>
         {canPin && <button type="button" className="magic-pin" disabled={pinned} onClick={magic.onPin}>{pinned ? <Check size={15}/> : <Pin size={15}/>}{pinned ? 'ตรึงแล้ว' : 'ตรึง'}</button>}
         {zones}
       </footer>

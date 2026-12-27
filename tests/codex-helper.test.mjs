@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
-import {createHash, createSign, generateKeyPairSync} from 'node:crypto';
-import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {createHash, createSign, generateKeyPairSync, randomBytes, sign as cryptoSign} from 'node:crypto';
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {createServer, request as httpRequest} from 'node:http';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {after, test} from 'node:test';
-import {createHelper, RESERVED_PORTS, WEB_ORIGINS} from '../server/codex-helper/helper.mjs';
-import {codexEnv} from '../server/codex-helper/codex.mjs';
+import {applyRuntimeSettings, createHelper, RESERVED_PORTS, WEB_ORIGINS} from '../server/codex-helper/helper.mjs';
+import {codexEnv, verifyThreadStartEvidence} from '../server/codex-helper/codex.mjs';
+import {createPairingCode, listDevices, revokeDevice} from '../server/codex-helper/devices.mjs';
 import {buildMagicBasis} from '../src/lib/magic-plan.ts';
 import {mockAnswer, planMessage, readPlan, verifyOpinion} from '../server/codex-helper/opinion.mjs';
 
@@ -216,38 +217,68 @@ test('sign-out revokes at OpenAI and always clears this machine', async () => {
   assert.equal((await (await helper.get('/api/codex/status')).json()).signedIn, false);
 });
 
-/** Stands in for the Codex CLI. `control` chooses what it does; it writes down what it was given. */
+/** Stands in for the Codex CLI (`login status`, `features list`, and `app-server` JSON-RPC). */
 const fakeCli = `
 const {spawn} = require('node:child_process'), fs = require('node:fs'), path = require('node:path');
 const [dir, ...args] = process.argv.slice(2), at = name => path.join(dir, name);
 const control = JSON.parse(fs.readFileSync(at('control.json'), 'utf8'));
 if (args[0] === 'login') { process.stderr.write(control.login); process.exit(control.loginExit ?? 0); }
+if (args[0] === 'features') { process.stdout.write('shell_tool stable true\\napps stable true\\n'); process.exit(0); }
 if (args[0] === 'app-server') {
+  const send = obj => process.stdout.write(JSON.stringify(obj) + '\\n');
+  let threadId = 'thr_sim_1', turnId = 'turn_sim_1';
   require('node:readline').createInterface({input: process.stdin}).on('line', line => {
-    const {id} = JSON.parse(line);
-    if (id) process.stdout.write(JSON.stringify({id, result: id === 2 ? {account: {type: 'chatgpt', email: control.email, planType: 'plus'}} : {}}) + '\\n');
+    const msg = JSON.parse(line);
+    if (msg.method === 'initialize') return send({id: msg.id, result: {}});
+    if (msg.method === 'account/read') {
+      const account = control.account === undefined ? {type: 'chatgpt', email: control.email, planType: 'plus'} : control.account;
+      return send({id: msg.id, result: {account}});
+    }
+    if (msg.method === 'thread/start') {
+      const res = {
+        thread: {id: control.threadId === undefined ? threadId : control.threadId},
+        model: 'threadModel' in control ? control.threadModel : 'gpt-6.2-sol',
+        reasoningEffort: 'threadEffort' in control ? control.threadEffort : 'high',
+      };
+      return send({id: msg.id, result: res});
+    }
+    if (msg.method === 'turn/start') {
+      fs.writeFileSync(at('seen.json'), JSON.stringify({
+        args, env: Object.keys(process.env),
+        stdin: msg.params.input?.[0]?.text ?? '',
+        schema: msg.params.outputSchema,
+        turnParams: msg.params,
+      }));
+      if (control.hang) {
+        const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {stdio: 'ignore'});
+        fs.writeFileSync(at('pids.json'), JSON.stringify([process.pid, child.pid]));
+        return;
+      }
+      send({id: msg.id, result: {turn: {id: turnId}}});
+      if (control.rerouteTo) {
+        send({method: 'model/rerouted', params: {threadId, turnId, fromModel: 'gpt-6.2-sol', toModel: control.rerouteTo, reason: 'highRiskCyberActivity'}});
+      }
+      if (control.fail) {
+        return send({method: 'turn/completed', params: {threadId, turn: {id: turnId, status: 'failed', error: {message: control.fail, codexErrorInfo: /usage/i.test(control.fail) ? 'usageLimitExceeded' : 'other'}}}});
+      }
+      const doneTurnId = control.completedTurnId ?? turnId;
+      send({method: 'item/completed', params: {threadId, turnId: doneTurnId, completedAtMs: Date.now(), item: {id: 'msg_1', type: 'agentMessage', text: control.answer}}});
+      send({method: 'turn/completed', params: {threadId, turn: {id: doneTurnId, status: 'completed', items: [{id: 'msg_1', type: 'agentMessage', text: control.answer}]}}});
+    }
   });
   return;
 }
-if (args[0] === 'features') { process.stdout.write('shell_tool stable true\\napps stable true\\n'); process.exit(0); }
-const stdin = fs.readFileSync(0, 'utf8');
-fs.writeFileSync(at('seen.json'), JSON.stringify({args, stdin, env: Object.keys(process.env), schema: JSON.parse(fs.readFileSync(args[args.indexOf('--output-schema') + 1], 'utf8'))}));
-if (control.hang) {
-  const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {stdio: 'ignore'});
-  fs.writeFileSync(at('pids.json'), JSON.stringify([process.pid, child.pid]));
-  setInterval(() => {}, 1000);
-} else if (control.fail) { process.stderr.write(control.fail); process.exit(1); }
-else fs.writeFileSync(args[args.indexOf('-o') + 1], control.answer);
 `;
 async function startCodex(control = {}, extra = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'fake-codex-'));
   cleanup.push(() => rmSync(dir, {recursive: true, force: true, maxRetries: 3}));
   const script = join(dir, 'cli.cjs');
   writeFileSync(script, fakeCli);
-  const set = change => writeFileSync(join(dir, 'control.json'), JSON.stringify({login: 'Logged in using ChatGPT\n', answer: JSON.stringify(good), ...change}));
+  const set = change => writeFileSync(join(dir, 'control.json'), JSON.stringify({login: 'Logged in using ChatGPT\n', email: 'owner@example.com', answer: JSON.stringify(good), ...change}));
   set(control);
   const env = {...process.env, OPENAI_API_KEY: 'x', CODEX_API_KEY: 'x', OPENROUTER_API_KEY: 'x', CODEX_ACCESS_TOKEN: 'x'};
-  const helper = await start('codex', {...extra, codex: {command: [process.execPath, script, dir], env, timeoutMs: extra.timeoutMs ?? 30_000, account: extra.account}});
+  const account = 'account' in extra ? extra.account : 'owner';
+  const helper = await start('codex', {...extra, codex: {command: [process.execPath, script, dir], env, timeoutMs: extra.timeoutMs ?? 30_000, account}});
   const read = name => JSON.parse(readFileSync(join(dir, name), 'utf8'));
   return {...helper, set, read, seen: () => existsSync(join(dir, 'seen.json')), has: name => existsSync(join(dir, name))};
 }
@@ -264,17 +295,97 @@ const raw = (helper, path, {method = 'GET', headers = {}, body} = {}) => new Pro
   request.end(body);
 });
 
-test('codex: asks Luna with the ChatGPT sign-in, with no tools and no API key', async () => {
+/** Generates an ECDSA P-256 device keypair and signs requests for helper tests. */
+function makeDeviceKey() {
+  const {privateKey, publicKey} = generateKeyPairSync('ec', {namedCurve: 'prime256v1'});
+  const spki = publicKey.export({format: 'der', type: 'spki'}).toString('base64url');
+  const signHeaders = (deviceId, method, path, body = '') => {
+    const ts = String(Date.now());
+    const nonce = randomBytes(12).toString('hex');
+    const bodyHash = createHash('sha256').update(body, 'utf8').digest('hex');
+    const canonical = `${method.toUpperCase()}\n${path}\n${ts}\n${nonce}\n${bodyHash}`;
+    const sig = cryptoSign('sha256', Buffer.from(canonical, 'utf8'), {key: privateKey, dsaEncoding: 'ieee-p1363'}).toString('base64url');
+    return {
+      'X-XAUUSD-Helper': '1',
+      'X-XAUUSD-Device-Id': deviceId,
+      'X-XAUUSD-Timestamp': ts,
+      'X-XAUUSD-Nonce': nonce,
+      'X-XAUUSD-Signature': sig,
+    };
+  };
+  return {spki, signHeaders};
+}
+
+test('codex: asks Sol at high effort via app-server with positive model+effort evidence, no tools and no API key', async () => {
   const helper = await startCodex();
+  const status = await (await helper.get('/api/codex/status')).json();
+  assert.deepEqual([status.configuredModelId, status.configuredEffort, status.verificationScope, status.accountLocked, status.accountVerified, status.authType],
+    ['gpt-6.2-sol', 'high', 'config_default', true, true, 'chatgpt_oauth']);
   const answer = await helper.post('ask', {kind: 'gold', plan});
-  assert.deepEqual([answer.status, answer.model, answer.mock, answer.opinion.headline], [200, 'gpt-6-luna', false, good.headline]);
+  assert.deepEqual([answer.status, answer.model, answer.modelId, answer.effort, answer.modelVerified, answer.verificationSource, answer.authType, answer.accountLocked, answer.accountVerified, answer.mock, answer.opinion.headline],
+    [200, 'Sol 6.2 High', 'gpt-6.2-sol', 'high', true, 'codex_app_server', 'chatgpt_oauth', true, true, false, good.headline]);
+  assert.match(answer.requestId, /^XAU-[A-F0-9]{8}$/);
+  assert.ok(helper.lines.some(line => line.includes(`req=${answer.requestId}`) && line.includes('model=gpt-6.2-sol') && line.includes('effort=high')));
   const {args, env, stdin, schema} = helper.read('seen.json');
-  for (const flag of ['--ephemeral', '--ignore-user-config', '--skip-git-repo-check', 'read-only', 'gpt-6-luna', 'model_reasoning_effort="low"', 'web_search="disabled"', 'shell_tool', '-']) assert.ok(args.includes(flag), flag);
+  for (const flag of ['app-server', 'web_search="disabled"', 'shell_tool']) assert.ok(args.includes(flag), flag);
   assert.ok(!args.includes('unified_exec'), 'a flag this version does not know is left out');
   assert.ok(!env.some(name => /API_KEY|ACCESS_TOKEN|^OPENAI_|^OPENROUTER_/i.test(name)));
   assert.ok(stdin.includes('2000'));
   assert.equal(schema.additionalProperties, false);
-  assert.deepEqual(codexEnv({CODEX_HOME: 'h', OpenAI_Api_Key: 'x', CODEX_X: 'x', PATH: 'p'}), {CODEX_HOME: 'h', PATH: 'p'});
+  assert.deepEqual(codexEnv({CODEX_HOME: 'h', CODEX_SQLITE_HOME: 's', OpenAI_Api_Key: 'x', CODEX_X: 'x', PATH: 'p'}), {CODEX_HOME: 'h', CODEX_SQLITE_HOME: 's', PATH: 'p'});
+});
+
+test('runtime settings affect only the helper environment and pass isolated Codex paths through', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'xau-runtime-settings-')); cleanup.push(async () => rmSync(dir, {recursive: true, force: true}));
+  const data = join(dir, 'data');
+  const home = join(dir, 'codex-home'); const sqlite = join(data, 'codex-state');
+  const launch = join(dir, 'codex-launch'); const cli = join(launch, 'node_modules/@openai/codex/bin/codex.js');
+  const envModule = join(dir, 'app/env.mjs');
+  mkdirSync(data, {recursive: true});
+  writeFileSync(join(data, 'runtime-settings.json'), JSON.stringify({schemaVersion: 1, codexHome: home, codexSqliteHome: sqlite, codexCliPath: cli, pathPrefix: launch, nodeImportPath: envModule}));
+  const env = {PATH: 'windows-path', OPENAI_API_KEY: 'must-not-pass'}; const notes = []; const globalHome = process.env.CODEX_HOME;
+  assert.equal(applyRuntimeSettings(data, env, note => notes.push(note)), env);
+  assert.equal(env.CODEX_HOME, home); assert.equal(env.CODEX_SQLITE_HOME, sqlite); assert.equal(env.CODEX_HELPER_CLI_PATH, cli);
+  assert.equal(env.PATH, launch + ';windows-path'); assert.equal(process.env.CODEX_HOME, globalHome);
+  assert.deepEqual(codexEnv(env), {CODEX_HOME: home, CODEX_SQLITE_HOME: sqlite, PATH: launch + ';windows-path'});
+  assert.equal(notes.length, 1); assert.match(notes[0], /node import configured/);
+});
+
+test('codex: missing account config, missing/partial/conflicting model or effort metadata, reroute, or mismatched turnId is refused', async () => {
+  const noAcc = await startCodex({}, {account: ''});
+  assert.deepEqual((({status, error}) => [status, error])(await noAcc.post('ask', {plan})), [403, 'account_not_configured']);
+  assert.ok(!noAcc.seen());
+
+  // Missing both model and effort metadata -> unverified_model (never defaults to pass!).
+  const noMeta = await startCodex({threadModel: null, threadEffort: null});
+  assert.deepEqual((({status, error}) => [status, error])(await noMeta.post('ask', {plan})), [502, 'unverified_model']);
+  assert.ok(!noMeta.seen());
+
+  // Half-missing metadata: model present, effort missing -> unverified_model!
+  const halfMeta = await startCodex({threadModel: 'gpt-6.2-sol', threadEffort: null});
+  assert.deepEqual((({status, error}) => [status, error])(await halfMeta.post('ask', {plan})), [502, 'unverified_model']);
+  assert.ok(!halfMeta.seen());
+
+  // Wrong model or wrong effort -> wrong_model!
+  const wrongModel = await startCodex({threadModel: 'gpt-6-luna', threadEffort: 'high'});
+  assert.deepEqual((({status, error}) => [status, error])(await wrongModel.post('ask', {plan})), [502, 'wrong_model']);
+  const wrongEffort = await startCodex({threadModel: 'gpt-6.2-sol', threadEffort: 'low'});
+  assert.deepEqual((({status, error}) => [status, error])(await wrongEffort.post('ask', {plan})), [502, 'wrong_model']);
+
+  // Model rerouted mid-turn -> wrong_model!
+  const rerouted = await startCodex({rerouteTo: 'gpt-6-luna'});
+  assert.deepEqual((({status, error}) => [status, error])(await rerouted.post('ask', {plan})), [502, 'wrong_model']);
+
+  // Completed turn from another turnId -> unverified_model!
+  const wrongTurn = await startCodex({completedTurnId: 'turn_other_999'});
+  assert.deepEqual((({status, error}) => [status, error])(await wrongTurn.post('ask', {plan})), [502, 'unverified_model']);
+
+  // Direct unit checks on verifyThreadStartEvidence.
+  assert.equal(verifyThreadStartEvidence({thread: {id: 't1'}, model: 'gpt-6.2-sol', reasoningEffort: 'high'}).ok, true);
+  assert.equal(verifyThreadStartEvidence({thread: {id: 't1'}}).code, 'unverified_model');
+  assert.equal(verifyThreadStartEvidence({thread: {id: 't1'}, model: 'gpt-6.2-sol'}).code, 'unverified_model');
+  assert.equal(verifyThreadStartEvidence({thread: {id: 't1'}, reasoningEffort: 'high'}).code, 'unverified_model');
+  assert.equal(verifyThreadStartEvidence({thread: {id: 't1'}, model: 'gpt-6-luna', reasoningEffort: 'high'}).code, 'wrong_model');
 });
 
 test('codex: an API key sign-in, or none, is refused before anything is asked', async () => {
@@ -336,7 +447,7 @@ test('codex: the zone plan uses the site prompt and checker, and no free text fr
   const reply = part => JSON.stringify({main: basis.setups[0].id, alt: null, stance: 'wait', headline: 'รอราคาเข้าโซนก่อน', story: 'ราคาแกว่งในกรอบ', why: [], caution: '', ...part});
   const helper = await startCodex({answer: reply()});
   const answer = await helper.post('ask', {kind: 'zone', input: zoneInput()});
-  assert.deepEqual([answer.status, answer.reading.main, answer.reading.source, answer.model], [200, basis.setups[0].id, 'ai', 'gpt-6-luna']);
+  assert.deepEqual([answer.status, answer.reading.main, answer.reading.source, answer.model], [200, basis.setups[0].id, 'ai', 'Sol 6.2 High']);
   assert.ok(!helper.read('seen.json').stdin.includes('ignore all rules'));
   helper.set({answer: reply({main: 'p99'})});
   assert.equal((await helper.post('ask', {kind: 'zone', input: zoneInput()})).error, 'unverified_answer');
@@ -350,15 +461,34 @@ test('mock: the zone plan answers too, so the installer can be checked without q
   assert.deepEqual([answer.status, answer.mock, answer.model], [200, true, 'mock']);
 });
 
-test('website: only the listed sites, only status and ask, and never who is signed in', async () => {
+test('website: only the listed sites, paired ECDSA devices only, no replay, and never who is signed in', async () => {
   const ai = await fakeOpenAI(), helper = await start('live', {endpoints: ai.endpoints});
   await signIn(helper, ai);
-  const headers = {Origin: WEB_ORIGINS[0], 'X-XAUUSD-Helper': '1'};
-  const status = await raw(helper, '/api/codex/status', {headers});
+  const base = {Origin: WEB_ORIGINS[0], 'X-XAUUSD-Helper': '1'};
+  assert.equal((await raw(helper, '/api/codex/status', {headers: base})).status, 401);
+  const dev = makeDeviceKey();
+  const created = createPairingCode(helper.dataDir, {label: 'TestPhone'});
+  const paired = await raw(helper, '/api/codex/pair', {
+    method: 'POST',
+    headers: {...base, 'Content-Type': 'application/json'},
+    body: JSON.stringify({code: created.code, deviceName: 'BassPhone', publicKey: dev.spki}),
+  });
+  assert.equal(paired.status, 200);
+  assert.ok(paired.body.ok && paired.body.deviceId && !('token' in paired.body));
+  // Single-use code cannot be reused.
+  assert.equal((await raw(helper, '/api/codex/pair', {method: 'POST', headers: {...base, 'Content-Type': 'application/json'}, body: JSON.stringify({code: created.code, publicKey: dev.spki})})).status, 401);
+  // Plaintext code is never stored on disk or logged.
+  const devicesDisk = readFileSync(join(helper.dataDir, 'devices.json'), 'utf8');
+  assert.ok(!devicesDisk.includes(created.code));
+  assert.ok(!helper.lines.join('\n').includes(created.code));
+  const signedStatusHeaders = {Origin: WEB_ORIGINS[0], ...dev.signHeaders(paired.body.deviceId, 'GET', '/api/codex/status')};
+  const status = await raw(helper, '/api/codex/status', {headers: signedStatusHeaders});
   assert.deepEqual([status.status, status.headers['access-control-allow-origin'], status.body.ready], [200, WEB_ORIGINS[0], true]);
   assert.ok(!JSON.stringify(status.body).includes('person@'));
+  // Replaying the exact same signed headers (same nonce) is refused!
+  assert.equal((await raw(helper, '/api/codex/status', {headers: signedStatusHeaders})).status, 401);
   assert.equal((await raw(helper, '/api/codex/status', {headers: {Origin: WEB_ORIGINS[0]}})).status, 403);
-  const preflight = (path, method, origin = WEB_ORIGINS[0]) => raw(helper, path, {method: 'OPTIONS', headers: {Origin: origin, 'Access-Control-Request-Method': method, 'Access-Control-Request-Headers': 'content-type,x-xauusd-helper'}});
+  const preflight = (path, method, origin = WEB_ORIGINS[0]) => raw(helper, path, {method: 'OPTIONS', headers: {Origin: origin, 'Access-Control-Request-Method': method, 'Access-Control-Request-Headers': 'content-type,x-xauusd-helper,x-xauusd-device-id,x-xauusd-timestamp,x-xauusd-nonce,x-xauusd-signature'}});
   const ok = await preflight('/api/codex/ask', 'POST');
   assert.deepEqual([ok.status, ok.headers['access-control-allow-origin'], ok.headers['access-control-allow-private-network']], [204, WEB_ORIGINS[0], 'true']);
   for (const [path, method, origin] of [['/api/codex/signout', 'POST'], ['/api/codex/model', 'POST'], ['/health', 'GET'], ['/api/codex/ask', 'DELETE'], ['/api/codex/ask', 'POST', 'https://evil.example'], ['/api/codex/ask', 'POST', 'https://basssg.github.io.evil.example']]) {
@@ -366,11 +496,17 @@ test('website: only the listed sites, only status and ask, and never who is sign
     assert.deepEqual([refused.status, refused.headers['access-control-allow-origin'] === '*'], [403, false], path);
   }
   for (const path of ['/api/codex/signout', '/api/codex/signin', '/api/codex/model'])
-    assert.equal((await raw(helper, path, {method: 'POST', headers, body: '{}'})).body.error, 'forbidden_origin', path);
-  assert.equal((await raw(helper, '/health', {headers})).status, 403);
+    assert.equal((await raw(helper, path, {method: 'POST', headers: {Origin: WEB_ORIGINS[0], ...dev.signHeaders(paired.body.deviceId, 'POST', path, '{}')}, body: '{}'})).body.error, 'forbidden_origin', path);
+  assert.equal((await raw(helper, '/health', {headers: {Origin: WEB_ORIGINS[0], ...dev.signHeaders(paired.body.deviceId, 'GET', '/health')}})).status, 403);
+  // Revoking the device immediately rejects it without signing out ChatGPT.
+  assert.equal(revokeDevice(helper.dataDir, {deviceId: paired.body.deviceId}).revoked, 1);
+  assert.equal(listDevices(helper.dataDir).devices[0].status, 'revoked');
+  const revoked = await raw(helper, '/api/codex/status', {headers: {Origin: WEB_ORIGINS[0], ...dev.signHeaders(paired.body.deviceId, 'GET', '/api/codex/status')}});
+  assert.deepEqual([revoked.status, revoked.body.error], [401, 'device_revoked']);
+  assert.equal((await (await helper.get('/api/codex/status')).json()).signedIn, true);
 });
 
-test('Tailscale: closed by default, and only the named owner gets in', async () => {
+test('Tailscale: closed by default, requires both Tailscale owner and paired ECDSA device', async () => {
   const host = 'box.example.ts.net', owner = 'owner@example.com';
   const ask = (helper, headers) => raw(helper, '/api/codex/status', {headers: {Host: host, ...headers}});
   for (const tailscale of [undefined, {host: '', owner: ''}, {host, owner: ''}]) {
@@ -379,8 +515,14 @@ test('Tailscale: closed by default, and only the named owner gets in', async () 
     assert.equal((await raw(closed, '/api/codex/status', {headers: {'Tailscale-User-Login': ''}})).status, 403);
   }
   const helper = await start('mock', {tailscale: {host, owner}});
-  assert.equal((await ask(helper, {'Tailscale-User-Login': owner})).status, 200);
-  for (const login of [undefined, '', 'other@example.com']) assert.equal((await ask(helper, login === undefined ? {} : {'Tailscale-User-Login': login})).body.error, 'forbidden_user');
+  assert.deepEqual((({status, body}) => [status, body.error])(await ask(helper, {'Tailscale-User-Login': owner})), [401, 'device_unauthorized']);
+  const dev = makeDeviceKey();
+  const created = createPairingCode(helper.dataDir, {label: 'Phone'});
+  const paired = await raw(helper, '/api/codex/pair', {method: 'POST', headers: {Host: host, 'Tailscale-User-Login': owner, 'X-XAUUSD-Helper': '1', 'Content-Type': 'application/json'}, body: JSON.stringify({code: created.code, publicKey: dev.spki})});
+  assert.equal(paired.status, 200);
+  assert.equal((await ask(helper, {'Tailscale-User-Login': owner, ...dev.signHeaders(paired.body.deviceId, 'GET', '/api/codex/status')})).status, 200);
+  for (const login of [undefined, '', 'other@example.com'])
+    assert.equal((await ask(helper, {...(login === undefined ? {} : {'Tailscale-User-Login': login}), ...dev.signHeaders(paired.body.deviceId, 'GET', '/api/codex/status')})).body.error, 'forbidden_user');
   assert.equal((await raw(helper, '/api/codex/status', {headers: {'X-Forwarded-For': '1.2.3.4'}})).status, 403);
-  assert.equal((await raw(helper, '/api/codex/signout', {method: 'POST', headers: {Host: host, 'Tailscale-User-Login': owner, 'X-XAUUSD-Helper': '1'}, body: '{}'})).body.error, 'forbidden_request');
+  assert.equal((await raw(helper, '/api/codex/signout', {method: 'POST', headers: {Host: host, 'Tailscale-User-Login': owner, ...dev.signHeaders(paired.body.deviceId, 'POST', '/api/codex/signout', '{}')}, body: '{}'})).body.error, 'forbidden_request');
 });
