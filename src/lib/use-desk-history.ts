@@ -22,7 +22,14 @@ export type DeskHistoryController = {
   views: DeskHistoryEntry[];
   selectedId: string | null;
   selected: DeskHistoryEntry | undefined;
+  /** Null closes the detail and the list it was opened from. */
   select: (id: string | null) => void;
+  /** Presses behind the chart badge that was opened, newest first; empty when it stood for one press. */
+  group: DeskHistoryEntry[];
+  /** Opens a chart badge: one press goes straight to its detail, several go to a list. */
+  openPins: (ids: readonly string[]) => void;
+  /** From a press back to the list of its badge. */
+  backToGroup: () => void;
   save: (input: DeskHistorySaveInput) => Promise<{ok: boolean; error?: string; record?: DeskHistoryRecord}>;
   pins: DeskHistoryPinData[];
   overlay: DeskHistoryOverlayData | null;
@@ -48,6 +55,7 @@ type HistoryLoadState = {
   notice?: string;
 };
 
+const noGroup: readonly string[] = [];
 const emptyLoad: HistoryLoadState = {key: '', phase: 'idle', records: [], skipped: 0};
 
 function errorMessage(error: unknown, fallback: string) {
@@ -70,6 +78,7 @@ export function useDeskHistory(input: {
   contextKeyRef.current = contextKey;
   const [load, setLoad] = useState<HistoryLoadState>(emptyLoad);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [groupIds, setGroupIds] = useState<readonly string[]>(noGroup);
   const [write, setWrite] = useState<DeskHistoryWriteState>({state: 'idle'});
   const [pinsVisible, setPinsVisibleState] = useState(readDeskHistoryPinsVisible);
   const writeQueue = useRef<Promise<unknown>>(Promise.resolve());
@@ -89,6 +98,7 @@ export function useDeskHistory(input: {
   useEffect(() => {
     const generation = ++loadGeneration.current;
     setSelectedId(null);
+    setGroupIds(noGroup);
     setWrite({state: 'idle'});
     if (!contextKey) {
       setLoad(emptyLoad);
@@ -175,7 +185,16 @@ export function useDeskHistory(input: {
   }, [selectedId, views]);
 
   const selected = selectedId ? views.find(view => view.record.id === selectedId) : undefined;
-  const select = useCallback((id: string | null) => setSelectedId(id), []);
+  const select = useCallback((id: string | null) => {
+    setSelectedId(id);
+    if (id === null) setGroupIds(noGroup);
+  }, []);
+  const group = useMemo(() => groupIds.length ? views.filter(view => groupIds.includes(view.record.id)) : [], [groupIds, views]);
+  const openPins = useCallback((ids: readonly string[]) => {
+    setSelectedId(ids.length === 1 ? ids[0] : null);
+    setGroupIds(ids.length > 1 ? ids : noGroup);
+  }, []);
+  const backToGroup = useCallback(() => setSelectedId(null), []);
   const pins = useMemo<DeskHistoryPinData[]>(() => pinsVisible ? views.filter(view => view.anchorLoaded).map(view => ({
     id: view.record.id, ordinal: view.record.ordinal, anchorTime: view.record.anchorBarTime,
     status: view.record.snapshot.status,
@@ -186,7 +205,7 @@ export function useDeskHistory(input: {
   } : null, [selected, pinsVisible]);
 
   return {
-    context: contextRef.current, contextKey, views, selectedId, selected, select, save, pins, overlay,
+    context: contextRef.current, contextKey, views, selectedId, selected, select, group, openPins, backToGroup, save, pins, overlay,
     pinsVisible, setPinsVisible, togglePinsVisible,
     storage: {
       phase: load.key === contextKey ? load.phase : contextKey ? 'loading' : 'idle',

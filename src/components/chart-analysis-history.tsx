@@ -1,9 +1,10 @@
-import type {CSSProperties, RefObject} from 'react';
+import {useEffect, useRef, type CSSProperties, type RefObject} from 'react';
 import {createPortal} from 'react-dom';
-import {Eye, EyeOff, FileText, History, X} from 'lucide-react';
+import {ChevronLeft, Eye, EyeOff, FileText, History, X} from 'lucide-react';
 import {PlanMatrix} from './chart-analysis-desk-panel';
 import type {DeskHistoryController, DeskHistoryEntry} from '../lib/use-desk-history';
 import type {DeskHistoryRecord} from '../lib/desk-history';
+import {tallyHistoryStatuses} from '../lib/history-pin-groups';
 
 const clock = new Intl.DateTimeFormat('th-TH', {
   timeZone: 'Asia/Bangkok', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
@@ -276,23 +277,67 @@ function HistorySnapshotView({view}: {view: DeskHistoryEntry}) {
   </section>;
 }
 
-export function DeskHistoryDialog({history, dialogRef}: {
-  history: DeskHistoryController;
-  dialogRef: RefObject<HTMLDialogElement | null>;
+/** The presses behind one chart badge, so each of them is one tap away. */
+function HistoryGroupList({group, onSelect}: {group: readonly DeskHistoryEntry[]; onSelect: (id: string) => void}) {
+  return <section className="desk-history-group" data-history-group>
+    <p className="desk-history-group-tally" data-history-group-tally>
+      {tallyHistoryStatuses(group.map(view => view.record.snapshot.status)).map(({status, count}) =>
+        <strong key={status} className="desk-history-status" data-state={status}>{status} {count} ครั้ง</strong>)}
+    </p>
+    <ol className="desk-history-list" data-history-group-list>
+      {group.map(view => <HistoryItem key={view.record.id} view={view} selected={false} onSelect={() => onSelect(view.record.id)}/>)}
+    </ol>
+  </section>;
+}
+
+/** Lives beside the magic button, not inside it: the button starts over on every Replay bar, an open history must not. */
+export function DeskHistoryDialog({history}: {
+  history: Pick<DeskHistoryController, 'selected' | 'group' | 'select' | 'backToGroup'>;
 }) {
-  const selected = history.selected;
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const {selected, group} = history;
+  const listed = group.length > 0;
+  const title = !selected && listed ? 'ประวัติที่ป้ายนี้ · ' + group.length + ' ครั้ง' : 'ประวัติปุ่มวิเศษ · ภาพ ณ ตอนกด';
+  const selectedId = selected?.record.id;
+  const lastOpened = useRef<string | undefined>(undefined);
+  // The list and a press share one dialog: a press starts at its top, and going back returns to the same row.
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (!selectedId && !listed) {
+      lastOpened.current = undefined;
+      if (dialog.open) dialog.close();
+    } else if (!dialog.open) {
+      lastOpened.current = selectedId;
+      dialog.showModal();
+      dialog.scrollTop = 0;
+    } else if (selectedId) {
+      lastOpened.current = selectedId;
+      dialog.scrollTop = 0;
+      dialog.querySelector<HTMLElement>('[data-history-back]')?.focus({preventScroll: true});
+    } else if (lastOpened.current) {
+      const row = dialog.querySelector<HTMLElement>('[data-history-record][data-history-id="' + CSS.escape(lastOpened.current) + '"]');
+      row?.focus({preventScroll: true});
+      row?.scrollIntoView({block: 'center'});
+    }
+  }, [selectedId, listed]);
   return <dialog ref={dialogRef} className="modal chart-analysis-dialog chart-analysis-dialog-desk chart-history-dialog"
-    aria-label="ประวัติปุ่มวิเศษ · ภาพ ณ ตอนกด" aria-modal="true" onClose={() => history.select(null)}>
+    aria-label={title} aria-modal="true" onClose={() => history.select(null)}>
     <header className="modal-head">
-      <h2>ประวัติปุ่มวิเศษ · ภาพ ณ ตอนกด</h2>
+      <h2>{title}</h2>
       <div className="desk-dialog-actions">
         <form method="dialog"><button type="submit" className="icon-button" aria-label="ปิดประวัติ"><X size={20}/></button></form>
       </div>
     </header>
+    {selected && listed && <button type="button" className="desk-history-back" data-history-back onClick={history.backToGroup}>
+      <ChevronLeft size={17} aria-hidden="true"/><span>กลับไปรายการ {group.length} ครั้ง</span></button>}
     <p className="desk-history-readonly-note" data-history-readonly-note>
-      อ่าน snapshot ที่บันทึกไว้ในเครื่อง · ไม่เรียก AI และไม่เปลี่ยนแผนสด · สถานะที่เห็นคือ ณ เวลาที่กด
+      {!selected && listed ? 'กดรายการเพื่อดูภาพ ณ ตอนนั้น · ไม่เรียก AI และไม่เปลี่ยนแผนสด'
+        : 'อ่าน snapshot ที่บันทึกไว้ในเครื่อง · ไม่เรียก AI และไม่เปลี่ยนแผนสด · สถานะที่เห็นคือ ณ เวลาที่กด'}
     </p>
-    {selected ? <HistorySnapshotView view={selected}/> : <p className="muted">ไม่พบรายการประวัติในบริบทนี้</p>}
+    {selected ? <HistorySnapshotView view={selected}/>
+      : listed ? <HistoryGroupList group={group} onSelect={history.select}/>
+      : <p className="muted">ไม่พบรายการประวัติในบริบทนี้</p>}
   </dialog>;
 }
 

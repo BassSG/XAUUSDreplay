@@ -1,4 +1,5 @@
 import type {DeskHistoryOverlayData, DeskHistoryPinData} from '../lib/desk-history';
+import {groupHistoryPins} from '../lib/history-pin-groups';
 import type {DeskChartLine} from '../lib/desk-watch-brief';
 
 const clock = new Intl.DateTimeFormat('th-TH', {
@@ -7,6 +8,8 @@ const clock = new Intl.DateTimeFormat('th-TH', {
 const statusColor: Record<string, string> = {
   PASS: '#86efac', WAIT: '#f3d082', REJECT: '#ffa8af', 'NO-TRADE': '#cbd5e1',
 };
+/** Outline of a badge that stands for presses with different statuses, so no single status colours it. */
+const mixedColor = '#94a3b8';
 const lineStyle: Record<DeskChartLine['kind'], {stroke: string; dash?: string}> = {
   watch: {stroke: '#e5c688', dash: '6 4'},
   barrier: {stroke: '#7fd4c8', dash: '2 4'},
@@ -21,70 +24,75 @@ function lineColor(line: DeskChartLine) {
   return lineStyle[line.kind].stroke;
 }
 
-/** Numbered pins bound to saved bar times. Repeated clicks on one bar stack instead of replacing one another. */
-export function ChartHistoryPins({pins, selectedId, width, height, rightInset, xAt, onSelect}: {
+/**
+ * Numbered pins bound to saved bar times, in one row: presses on one bar or close
+ * enough to collide share a badge. A shared badge names every status behind it and opens the
+ * list of its own presses; every press also stays listed in the history panel.
+ */
+export function ChartHistoryPins({pins, selectedId, width, height, rightInset, keepClear, xAt, onSelect}: {
   pins: readonly DeskHistoryPinData[];
   selectedId?: string | null;
   width: number; height: number; rightInset: number;
+  /** How far the controls at the top left of the chart reach, in chart pixels. */
+  keepClear?: {right: number; bottom: number} | null;
   xAt: (time: number) => number | null;
-  onSelect?: (id: string) => void;
+  /** Every press behind the badge, newest first. */
+  onSelect?: (ids: string[]) => void;
 }) {
   if (!pins.length || width < 120) return null;
   const compact = width < 520;
-  const badgeW = compact ? 68 : 80;
   const badgeH = 20;
-  const leftLimit = 4;
-  const right = Math.max(leftLimit + badgeW, width - rightInset - 4);
-  // Sit below the top badge / mobile error toast so reference pins stay visible.
-  const baseY = compact ? 50 : 32;
-  const laneEnds: number[] = [];
-  const candidates = [...pins].map(pin => {
-    const rawX = xAt(pin.anchorTime);
-    return rawX !== null && Number.isFinite(rawX) && rawX >= 0 && rawX <= width
-      ? {pin, rawX, badgeX: Math.max(leftLimit, Math.min(rawX - badgeW / 2, right - badgeW))} : null;
-  }).filter(Boolean) as {pin: DeskHistoryPinData; rawX: number; badgeX: number}[];
-  candidates.sort((left, right) => left.rawX - right.rawX || left.pin.ordinal - right.pin.ordinal);
-  const placed: {pin: DeskHistoryPinData; rawX: number; badgeX: number; badgeY: number; row: number}[] = [];
-  for (const candidate of candidates) {
-    // Lanes prevent badges on the same bar or nearby bars from hiding each other.
-    let row = laneEnds.findIndex(end => end + 4 <= candidate.badgeX);
-    if (row < 0) { row = laneEnds.length; laneEnds.push(0); }
-    laneEnds[row] = candidate.badgeX + badgeW;
-    const badgeY = baseY + row * (badgeH + 4);
-    if (badgeY + badgeH > Math.max(40, height - 4)) continue;
-    placed.push({...candidate, badgeY, row});
-  }
+  // The row sits in the chart's top margin, above the candles. Compact screens start lower,
+  // under the top badge and the mobile error toast.
+  const rowY = compact ? 50 : 32;
+  // Controls that reach the row keep the badges to their right. The row never moves down onto the
+  // candles: in a small chart it moves up beside the controls, where the top margin is still free.
+  const covered = keepClear && keepClear.bottom > rowY ? keepClear : null;
+  const badgeY = covered && compact ? 8 : rowY;
+  if (badgeY + badgeH > Math.max(40, height - 4)) return null;
+  const points = pins.flatMap(pin => {
+    const x = xAt(pin.anchorTime);
+    return x !== null && Number.isFinite(x) && x >= 0 && x <= width ? [{pin, x}] : [];
+  });
+  const left = covered ? covered.right + 4 : 4;
+  const groups = groupHistoryPins(points, {compact, left, right: width - rightInset - 4, selectedId});
   return <g className="chart-history-pins" data-history-pins>
-    {placed.map(({pin, rawX, badgeX, badgeY, row}) => {
-      const color = statusColor[pin.status] ?? '#f3d082';
-      const selected = pin.id === selectedId;
-      const fullLabel = '#' + pin.ordinal + ' ' + pin.status + ' ' + clock.format(pin.anchorTime * 1000);
-      const badgeLabel = '#' + pin.ordinal + ' ' + pin.status;
+    {groups.map(({latest, anchor, anchorX, ids, count, tally, label, selected, badgeX, badgeW}) => {
+      const color = tally.length > 1 ? mixedColor : statusColor[latest.status] ?? '#f3d082';
+      const fullLabel = '#' + latest.ordinal + ' ' + latest.status + ' ' + clock.format(latest.anchorTime * 1000);
+      const statuses = tally.map(item => item.status + ' ' + item.count).join(' · ');
+      const groupLabel = count + ' ครั้ง · ' + statuses + ' · ล่าสุด ' + fullLabel;
       const centerX = badgeX + badgeW / 2;
-      const stemX = Math.max(6, Math.min(width - rightInset - 6, rawX));
-      return <g key={pin.id} data-history-pin data-history-pin-id={pin.id} data-history-status={pin.status}
-        data-history-ordinal={pin.ordinal} data-anchor-time={pin.anchorTime}
-        data-anchor-x={rawX.toFixed(1)} data-pin-row={row} data-history-selected={selected ? 'true' : undefined}
-        role="button" tabIndex={0} aria-label={'เปิดประวัติปุ่มวิเศษ ' + fullLabel}
+      const stemX = Math.max(6, Math.min(width - rightInset - 6, anchorX));
+      // A bar beside its badge gets a connector below the row, clear of neighbours and of the corner controls.
+      const elbowY = covered && stemX < covered.right ? covered.bottom + 3
+        : badgeY + badgeH + (Math.abs(centerX - stemX) > badgeW / 2 ? 4 : 0);
+      const dotY = Math.max(badgeY + badgeH + (badgeY < rowY ? 8 : 16), elbowY + 5);
+      return <g key={latest.id} data-history-pin data-history-pin-id={latest.id} data-history-status={latest.status}
+        data-history-ordinal={latest.ordinal} data-history-count={count} data-history-tally={statuses} data-anchor-time={anchor.anchorTime}
+        data-anchor-x={anchorX.toFixed(1)} data-pin-row={0} data-history-selected={selected ? 'true' : undefined}
+        role="button" tabIndex={0}
+        aria-label={count > 1 ? 'เปิดรายการประวัติปุ่มวิเศษ ' + groupLabel : 'เปิดประวัติปุ่มวิเศษ ' + fullLabel}
         style={{cursor: 'pointer', pointerEvents: 'all'}}
-        onClick={event => {event.stopPropagation(); onSelect?.(pin.id);}}
+        onClick={event => {event.stopPropagation(); onSelect?.(ids);}}
         onPointerDown={event => event.stopPropagation()}
         onKeyDown={event => {
           if (event.key === 'Enter' || event.key === ' ') {
-            event.preventDefault(); event.stopPropagation(); onSelect?.(pin.id);
+            event.preventDefault(); event.stopPropagation(); onSelect?.(ids);
           }
         }}>
-        <title>{fullLabel + ' · เปิดผลเดิม'}</title>
-        <line x1={stemX} x2={stemX} y1={badgeY + badgeH} y2={badgeY + badgeH + 15}
+        <title>{count > 1 ? groupLabel + ' · กดเพื่อเลือกดูทีละครั้ง' : fullLabel + ' · เปิดผลเดิม'}</title>
+        <line x1={stemX} x2={stemX} y1={elbowY} y2={dotY - 1}
           stroke={color} strokeOpacity={selected ? 0.95 : 0.65} strokeWidth={selected ? 2 : 1.2} strokeDasharray="2 3"/>
-        {Math.abs(centerX - stemX) > 1 && <line x1={centerX} x2={stemX} y1={badgeY + badgeH} y2={badgeY + badgeH}
-          stroke={color} strokeOpacity={0.55} strokeWidth={1}/>}
-        <circle cx={stemX} cy={badgeY + badgeH + 16} r={selected ? 3.2 : 2.3} fill={color}/>
+        {Math.abs(centerX - stemX) > 1 && <path d={'M' + centerX + ' ' + (badgeY + badgeH) + 'V' + elbowY + 'H' + stemX}
+          fill="none" stroke={color} strokeOpacity={0.55} strokeWidth={1}/>}
+        <circle cx={stemX} cy={dotY} r={selected ? 3.2 : 2.3} fill={color}/>
         <rect x={badgeX} y={badgeY} width={badgeW} height={badgeH} rx={5}
           fill={selected ? '#203047f2' : '#101924f2'} stroke={color}
           strokeWidth={selected ? 2 : 1.2} strokeOpacity={selected ? 1 : 0.82}/>
         <text x={centerX} y={badgeY + badgeH / 2 + 0.5} textAnchor="middle" dominantBaseline="central"
-          fill={color} fontSize={compact ? 9.5 : 10.5} fontWeight={700} style={{pointerEvents: 'none'}}>{badgeLabel}</text>
+          fill="#e2e8f0" fontSize={compact ? 9.5 : 10.5} fontWeight={700} style={{pointerEvents: 'none'}}>
+          {label.map((part, index) => <tspan key={index} fill={part.status && statusColor[part.status]}>{part.text}</tspan>)}</text>
       </g>;
     })}
   </g>;
