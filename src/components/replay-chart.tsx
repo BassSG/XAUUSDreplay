@@ -614,10 +614,15 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
   const historyMarks = historyOverlay && <ChartHistoryOverlayMarks overlay={historyOverlay} width={w} height={paneHeight}
        rightInset={analysisInset} yAt={price=>r.series.priceToCoordinate(price)}/>;
   const magicShown=magic&&magicView&&!magicView.hidden&&magicView.phase!=='failed';
-  // Pins of earlier presses pile up on the same bars, so they step aside for the open plan.
+  // Pins of earlier presses sit on the same bars as the open plan, so they step aside for it.
   const edgeShown=magic&&edgeView&&!edgeView.hidden;
-  const historyPins = historyMarkers.length&&!magicShown&&!edgeShown ? <ChartHistoryPins pins={historyMarkers} selectedId={historyOverlay?.id}
-       width={w} height={paneHeight} rightInset={analysisInset} xAt={timeXAt} onSelect={onHistorySelect}/> : null;
+  const pinsShown=historyMarkers.length>0&&!magicShown&&!edgeShown;
+  // The indicator chip lies over the chart's top left corner, so the pins are told how far it reaches.
+  const corner=pinsShown?Array.from(host.current.closest('.live-chart-stage')?.querySelectorAll('.live-study-legend > *')??[],item=>item.getBoundingClientRect()).filter(box=>box.width>0):[];
+  const plotBox=corner.length?host.current.getBoundingClientRect():null;
+  const keepClear=plotBox&&{right:Math.max(...corner.map(box=>box.right))-plotBox.left,bottom:Math.max(...corner.map(box=>box.bottom))-plotBox.top};
+  const historyPins = pinsShown ? <ChartHistoryPins pins={historyMarkers} selectedId={historyOverlay?.id}
+       width={w} height={paneHeight} rightInset={analysisInset} keepClear={keepClear} xAt={timeXAt} onSelect={onHistorySelect}/> : null;
   const magicWide=w>=640&&!window.matchMedia(compactChartMedia).matches;
   const magicMarks=magicShown&&<MagicMarks plan={magic.plan} setup={magicSetup} progress={magicProgress}
        pinned={magicPinned} width={w} height={paneHeight} leftInset={magicWide&&!magicView.collapsed?308:0} rightInset={analysisInset} narrow={!magicWide}
