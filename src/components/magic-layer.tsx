@@ -3,12 +3,12 @@ import {ArrowDown, ArrowUp, Check, ChevronDown, ChevronUp, Eye, EyeOff, Loader2,
 import {magicGoodText, magicNoTrade, magicPrice, magicSetupName, magicVisibleZones, magicWaitText, scoreMagicSetup, type MagicProgress, type MagicSetup} from '../lib/magic-plan';
 import type {MagicPlan, MagicView} from '../lib/use-magic-plan';
 import './magic.css';
+import {MagicScene, useOverlay} from './magic-scene';
+import {layoutScene, zoneScene, type Frame} from '../lib/magic-chart-layout';
 import {CodexAnswerView, CodexPairAgain, CodexProblem, CodexUnrevoked, CodexUnsaved, codexSameAnswerText, codexWaitingText} from './magic-codex';
 
 export type MagicChartProps = {plan: MagicPlan; onPin: () => void; onRun: () => void};
 
-const colors = {entry: '#f3d082', stop: '#ff9aa2', target: '#80dfd5'};
-const waitingStates: MagicProgress['state'][] = ['waiting', 'broken', 'in-zone'];
 const weakScore = 50;
 
 export function magicProgressText(setup: MagicSetup, state: MagicProgress['state']) {
@@ -41,113 +41,39 @@ export function magicShortState(setup: Pick<MagicSetup, 'kind'>, state: MagicPro
   }
 }
 
-/** Keeps price tags readable when two levels sit close together. */
-export function spread(tags: {y: number; text: string; color: string}[], gap: number) {
-  const sorted = [...tags].sort((a, b) => a.y - b.y).map(tag => ({...tag, at: tag.y}));
-  for (let i = 1; i < sorted.length; i++) sorted[i].at = Math.max(sorted[i].at, sorted[i - 1].at + gap);
-  return sorted;
-}
-
-export function MagicMarks({plan, setup, progress, pinned, width, height, leftInset, rightInset, narrow, lastX, lastPrice, barWidth, xAt, yAt}: {
+export function MagicMarks({plan, setup, progress, pinned, width, height, leftInset, rightInset, narrow, lastX, last, lastPrice, barWidth, xAt, yAt}: {
   plan: MagicPlan; setup?: MagicSetup; progress?: MagicProgress; pinned: boolean; width: number; height: number;
-  leftInset: number; rightInset: number; narrow: boolean; lastX: number | null; lastPrice: number; barWidth: number;
+  leftInset: number; rightInset: number; narrow: boolean; lastX: number | null; last?: Frame['last']; lastPrice: number; barWidth: number;
   xAt: (time: number) => number | null; yAt: (price: number) => number | null;
 }) {
-  const id = useId();
+  const id = useId().replace(/[^a-zA-Z0-9_-]/g, '') + 'scan';
+  const [ref, overlay] = useOverlay();
   const view = plan.view!, basis = view.basis;
-  const edge = width - rightInset;
   // A phone shows only the zone of the chosen plan, so the candles stay readable.
   const zones = !basis ? [] : narrow && setup ? basis.zones.filter(zone => zone.id === setup.zoneId)
     : magicVisibleZones(basis, [plan.main, plan.alt]);
-  const startX = xAt(view.lastBarTime);
-  const p = (value: number) => magicPrice(value, basis?.precision ?? 2);
-  const endX = startX === null || lastX === null ? edge
-    : Math.min(edge, Math.max(startX + barWidth * 28, lastX + barWidth * 10));
+  const scene = setup && progress && zoneScene(setup, progress.state, lastPrice, value => magicPrice(value, basis?.precision ?? 2), pinned, view.mode === 'live');
+  const layout = scene && layoutScene(scene, {width, height, leftInset, rightInset, narrow, lastX, last, price: lastPrice, barWidth, yAt, ...overlay});
+  const endX = layout?.x1 ?? width - rightInset;
+  const sweep = Math.max(120, width * .24);
 
-  const box = (from: number, to: number, className: string) => {
-    const a = yAt(from), b = yAt(to);
-    return startX === null || a === null || b === null || endX <= startX ? null
-      : <rect className={className} x={startX} width={endX - startX} y={Math.min(a, b)} height={Math.max(1, Math.abs(a - b))}/>;
-  };
-
-  let route: {x: number; y: number; step?: string}[] = [];
-  if (setup && progress && lastX !== null) {
-    const span = endX - lastX - 10;
-    const at = (share: number, price: number, step?: string) => {
-      const y = yAt(price);
-      return y === null ? [] : [{x: lastX + span * share, y, step}];
-    };
-    const middle = (setup.entryLow + setup.entryHigh) / 2;
-    const reach = (share: number) => setup.entry + (setup.tp1 - setup.entry) * share;
-    const tail = [...at(.72, setup.tp1, '3'), ...(setup.tp2 === undefined ? [] : [
-      ...at(.8, setup.tp1 - (setup.tp1 - setup.entry) * .22), ...at(1, setup.tp2)])];
-    if (span > 24 && waitingStates.includes(progress.state)) route = [
-      ...at(0, lastPrice),
-      ...(setup.kind === 'breakout' && progress.state === 'waiting' ? at(.18, reach(.35), '1') : []),
-      ...at(.36, middle, setup.kind === 'breakout' && progress.state === 'waiting' ? '2' : '1'),
-      ...(setup.kind === 'pullback' || progress.state !== 'waiting' ? at(.48, reach(.3), '2') : []), ...tail];
-    else if (span > 24 && progress.state === 'active') route = [...at(0, lastPrice), ...tail];
-    else if (span > 24 && progress.state === 'tp1' && setup.tp2 !== undefined) route = [...at(0, lastPrice), ...at(1, setup.tp2)];
-  }
-  const line = route.map((point, i) => (i ? 'L' : 'M') + point.x.toFixed(1) + ' ' + point.y.toFixed(1)).join(' ');
-  const tip = route.at(-1), before = route.at(-2);
-  const angle = tip && before ? Math.atan2(tip.y - before.y, tip.x - before.x) * 180 / Math.PI : 0;
-
-  const tags = setup ? spread([
-    {price: setup.tp2, text: 'TP2', color: colors.target, rr: setup.rr2}, {price: setup.tp1, text: 'TP1', color: colors.target, rr: setup.rr1},
-    {price: setup.entry, text: progress && waitingStates.includes(progress.state) ? 'รอ ' + (setup.side === 'long' ? 'Buy' : 'Sell') : 'เข้า', color: colors.entry}, {price: setup.stop, text: 'SL', color: colors.stop},
-  // Pinned objects carry their own labels; only the live position tool has no TP2.
-  ].filter(tag => !pinned || (view.mode === 'live' && tag.text === 'TP2')).flatMap(tag => {
-    const y = tag.price === undefined ? null : yAt(tag.price);
-    return y === null || y < 0 || y > height ? [] : [{y, color: tag.color,
-      // The price axis beside a phone tag already carries the number.
-      text: tag.text + (narrow && !pinned ? '' : ' ' + p(tag.price!)) + ('rr' in tag && tag.rr !== undefined ? ' · ≤' + tag.rr.toFixed(1) + 'R' : '')}];
-  }), 22) : [];
-
-  return <svg className="magic-overlay" key={view.id} width={width} height={height} aria-hidden="true" data-magic-phase={view.phase}>
+  return <svg ref={ref} className="magic-overlay" key={view.id} width={width} height={height} aria-hidden="true" data-magic-phase={view.phase}>
     <defs>
-      <linearGradient id={id + 'scan'}><stop offset="0" stopColor="#f3d082" stopOpacity="0"/>
+      <linearGradient id={id}><stop offset="0" stopColor="#f3d082" stopOpacity="0"/>
         <stop offset=".85" stopColor="#f3d082" stopOpacity=".2"/><stop offset="1" stopColor="#ffe9b0" stopOpacity=".75"/></linearGradient>
-      <mask id={id + 'draw'} maskUnits="userSpaceOnUse" x="0" y="0" width={width} height={height}>
-        <path className="magic-route-reveal" key={setup?.id} d={line} pathLength={1}/></mask>
     </defs>
     {zones.map((zone, i) => {
       const top = yAt(zone.high), bottom = yAt(zone.low);
       if (top === null || bottom === null || bottom < 0 || top > height) return null;
       const from = Math.max(0, xAt(zone.firstTime) ?? 0);
-      const used = zone.id === setup?.zoneId;
-      const labelX = Math.max(from, leftInset) + 7, y = Math.min(top, bottom);
       return <g key={zone.id} className="magic-zone" data-side={zone.price >= (basis?.price ?? 0) ? 'above' : 'below'}
-        data-used={used || undefined} style={{'--i': i} as CSSProperties}>
-        <rect x={from} width={Math.max(0, endX - from)} y={y} height={Math.max(2, Math.abs(bottom - top))} rx="2"/>
-        {!narrow && y > 14 && <text x={labelX} y={y - 5}>{zone.sources.slice(0, 2).join(' + ')
-          + (zone.sources.length > 2 ? ' +' + (zone.sources.length - 2) : '') + (zone.holds ? ' · รับ/ต้าน ' + zone.holds + ' ครั้ง' : '')}</text>}
+        data-used={zone.id === setup?.zoneId || undefined} style={{'--i': i} as CSSProperties}>
+        <rect x={from} width={Math.max(0, endX - from)} y={Math.min(top, bottom)} height={Math.max(2, Math.abs(bottom - top))} rx="2"/>
       </g>;
     })}
-    {plan.busy && <rect className="magic-scan" key={view.phase} width={Math.max(120, width * .24)} height={height} fill={'url(#' + id + 'scan)'}
-      style={{'--scan-end': width + 'px', '--scan-size': -Math.max(120, width * .24) + 'px'} as CSSProperties}/>}
-    {setup && <g className="magic-plan-marks" key={setup.id}>
-      {!pinned && <>
-        {box(setup.entry, setup.stop, 'magic-box-stop')}
-        {box(setup.entry, setup.tp1, 'magic-box-target')}
-        {setup.tp2 !== undefined && box(setup.tp1, setup.tp2, 'magic-box-target magic-box-far')}
-        {box(setup.entryLow, setup.entryHigh, 'magic-box-entry')}
-      </>}
-      {line && <>
-        <path className="magic-route" d={line} mask={'url(#' + id + 'draw)'}/>
-        {tip && <path className="magic-route-tip" d="M-9 -5 L2 0 L-9 5 Z" transform={'translate(' + tip.x + ' ' + tip.y + ') rotate(' + angle + ')'}/>}
-        {!(narrow && view.collapsed) && route.filter(point => point.step).map(point => <g key={point.step} className="magic-step"
-          transform={'translate(' + point.x + ' ' + point.y + ')'}><circle r="9"/><text dy="4">{point.step}</text></g>)}
-      </>}
-      {tags.map(tag => {
-        const size = tag.text.length * 6.6 + 14;
-        return <g key={tag.text} className="magic-tag" style={{color: tag.color}}>
-          <line x1={Math.max(0, startX ?? 0)} x2={endX} y1={tag.y} y2={tag.y}/>
-          <rect x={edge - size - 4} y={tag.at - 10} width={size} height="20" rx="4"/>
-          <text x={edge - size / 2 - 4} y={tag.at + 4}>{tag.text}</text>
-        </g>;
-      })}
-    </g>}
+    {plan.busy && <rect className="magic-scan" key={view.phase} width={sweep} height={height} fill={'url(#' + id + ')'}
+      style={{'--scan-end': width + 'px', '--scan-size': -sweep + 'px'} as CSSProperties}/>}
+    {scene && layout && <g className="magic-plan-marks" key={setup!.id}><MagicScene scene={scene} layout={layout} width={width} height={height}/></g>}
   </svg>;
 }
 

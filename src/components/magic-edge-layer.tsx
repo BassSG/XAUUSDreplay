@@ -1,13 +1,16 @@
-import type {CSSProperties} from 'react';
+import {useId, type CSSProperties} from 'react';
 import {Check, ChevronDown, ChevronUp, Circle, Eye, EyeOff, Layers, Loader2, Pin, Sparkles, X} from 'lucide-react';
 import {MAGIC_EDGE, magicEdgeRecord, type MagicEdge} from '../lib/magic-edge';
-import {spread, type MagicChartProps} from './magic-layer';
+import {type MagicChartProps} from './magic-layer';
+import {MagicScene, useOverlay} from './magic-scene';
+import {goldScene, layoutScene, type Frame} from '../lib/magic-chart-layout';
 import {visibleCodexAnswer} from '../lib/use-codex-opinion';
 import {CodexAnswerView, CodexPairAgain, CodexProblem, CodexUnrevoked, CodexUnsaved, CodexWaiting, codexWaitingText} from './magic-codex';
 import './magic.css';
 
-const colors = {entry: '#f3d082', stop: '#ff9aa2', target: '#80dfd5'};
-export const magicEdgePrice = (value: number) => value.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+/** A price the plan does not have is a dash: the status line and the card never throw or print NaN. */
+export const magicEdgePrice = (value?: number) => typeof value === 'number' && Number.isFinite(value)
+  ? value.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2}) : '—';
 
 export function magicEdgeStatus(plan: MagicEdge, time: (at: number) => string): {badge: string; tone: 'no' | 'wait' | 'go'; text: string} {
   const p = magicEdgePrice, {levels} = plan;
@@ -16,51 +19,28 @@ export function magicEdgeStatus(plan: MagicEdge, time: (at: number) => string): 
     case 'off': return {badge: 'No trade', tone: 'no', text: 'D1 ยังไม่เป็นขาขึ้น'};
     case 'wait': return {badge: 'รอ', tone: 'wait', text: 'H4 ปิดเหนือ ' + p(plan.trigger)};
     case 'skip': return {badge: 'No trade', tone: 'no', text: 'แท่งใหม่เปิดชิด SL ข้ามไม้นี้'};
-    case 'go': return {badge: 'Buy ได้', tone: 'go', text: plan.validUntil ? 'ใกล้ ' + p(levels!.entry) + ' ถึง ' + time(plan.validUntil)
+    case 'go': return {badge: 'Buy ได้', tone: 'go', text: plan.validUntil ? 'ใกล้ ' + p(levels?.entry) + ' ถึง ' + time(plan.validUntil)
       : 'ยืนยันแล้ว เข้าเมื่อ H4 ถัดไปเปิด'};
-    case 'open': return {badge: 'ถืออยู่', tone: 'go', text: 'เข้า ' + p(levels!.entry) + ' แล้ว · ไม่ไล่ราคา'};
+    case 'open': return {badge: 'ถืออยู่', tone: 'go', text: 'เข้า ' + p(levels?.entry) + ' แล้ว · ไม่ไล่ราคา'};
     default: return {badge: 'จบไม้', tone: plan.result === 'target' ? 'go' : 'no', text: (plan.result === 'target' ? 'ถึง TP แล้ว' : 'ชน SL แล้ว') + ' · รอสัญญาณใหม่'};
   }
 }
 
-export function MagicEdgeMarks({magic, pinned, width, height, rightInset, narrow, lastX, barWidth, xAt, yAt}: {
-  magic: MagicChartProps; pinned: boolean; width: number; height: number; rightInset: number; narrow: boolean; lastX: number | null; barWidth: number;
-  xAt: (time: number) => number | null; yAt: (price: number) => number | null;
+export function MagicEdgeMarks({magic, pinned, width, height, leftInset, rightInset, narrow, lastX, last, price, barWidth, time, yAt}: {
+  magic: MagicChartProps; pinned: boolean; width: number; height: number; leftInset: number; rightInset: number; narrow: boolean;
+  lastX: number | null; last?: Frame['last']; price: number; barWidth: number; time: (at: number) => string; yAt: (price: number) => number | null;
 }) {
-  const {view, plan} = magic.plan.edge, edge = width - rightInset, sweep = Math.max(120, width * .24);
-  const shown = plan && ['go', 'open', 'done'].includes(plan.state) ? plan.levels : undefined;
-  const from = shown && xAt(shown.openedAt ?? shown.signalTime);
-  const start = from === null || from === undefined ? null : Math.max(0, from);
-  const end = Math.min(edge, Math.max((start ?? 0) + barWidth * 28, (lastX ?? 0) + barWidth * 14));
-  const box = (a: number, b: number, className: string) => {
-    const y1 = yAt(a), y2 = yAt(b);
-    return start === null || y1 === null || y2 === null || end <= start ? null
-      : <rect className={className} x={start} width={end - start} y={Math.min(y1, y2)} height={Math.max(1, Math.abs(y1 - y2))}/>;
-  };
-  const lines = !plan ? [] : shown ? pinned ? [] : [
-    {price: shown.target, text: 'TP', color: colors.target}, {price: shown.entry, text: 'Buy', color: colors.entry}, {price: shown.stop, text: 'SL', color: colors.stop}]
-    : plan.state === 'wait' ? [{price: plan.trigger, text: 'รอ H4 ปิดเหนือ', color: colors.entry}]
-      : plan.state === 'off' && plan.trendAbove ? [{price: plan.trendAbove, text: 'รอ D1 ปิดเหนือ', color: colors.entry}] : [];
-  const tags = spread(lines.flatMap(({price, text, color}) => {
-    const y = yAt(price);
-    // On a phone the price axis beside the tag already carries the number.
-    return y === null || y < 0 || y > height ? [] : [{y, color, text: text + (narrow && shown ? '' : ' ' + magicEdgePrice(price))}];
-  }), 22);
-  return <svg className="magic-overlay" key={view!.id} width={width} height={height} aria-hidden="true" data-magic-edge={plan?.state ?? 'loading'}>
-    <defs><linearGradient id="magic-edge-scan"><stop offset="0" stopColor="#f3d082" stopOpacity="0"/>
+  const {view, plan} = magic.plan.edge, sweep = Math.max(120, width * .24);
+  const id = useId().replace(/[^a-zA-Z0-9_-]/g, '') + 'edge-scan';
+  const [ref, overlay] = useOverlay();
+  const scene = plan && goldScene(plan, price, magicEdgeStatus(plan, time).text, pinned, magicEdgePrice);
+  const layout = scene && layoutScene(scene, {width, height, leftInset, rightInset, narrow, lastX, last, price, barWidth, yAt, ...overlay});
+  return <svg ref={ref} className="magic-overlay" key={view!.id} width={width} height={height} aria-hidden="true" data-magic-edge={plan?.state ?? 'loading'}>
+    <defs><linearGradient id={id}><stop offset="0" stopColor="#f3d082" stopOpacity="0"/>
       <stop offset=".85" stopColor="#f3d082" stopOpacity=".2"/><stop offset="1" stopColor="#ffe9b0" stopOpacity=".75"/></linearGradient></defs>
-    {view!.phase === 'loading' && <rect className="magic-scan" width={sweep} height={height} fill="url(#magic-edge-scan)"
+    {view!.phase === 'loading' && <rect className="magic-scan" width={sweep} height={height} fill={'url(#' + id + ')'}
       style={{'--scan-end': width + 'px', '--scan-size': -sweep + 'px'} as CSSProperties}/>}
-    {plan && <g className="magic-plan-marks" opacity={plan.state === 'done' ? .45 : undefined}>
-      {shown && !pinned && <>{box(shown.entry, shown.stop, 'magic-box-stop')}{box(shown.entry, shown.target, 'magic-box-target')}</>}
-      {tags.map(tag => {
-        const size = tag.text.length * 6.8 + 14;
-        return <g key={tag.text} className="magic-tag" data-wait={!shown || undefined} style={{color: tag.color}}>
-          <line x1={shown ? start ?? 0 : 0} x2={shown ? end : edge} y1={tag.y} y2={tag.y}/>
-          <rect x={edge - size - 4} y={tag.at - 10} width={size} height="20" rx="4"/>
-          <text x={edge - size / 2 - 4} y={tag.at + 4}>{tag.text}</text></g>;
-      })}
-    </g>}
+    {scene && layout && <g className="magic-plan-marks"><MagicScene scene={scene} layout={layout} width={width} height={height}/></g>}
   </svg>;
 }
 
