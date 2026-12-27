@@ -331,7 +331,8 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
       settledThrough: !replaying && minuteBased && market.minuteTime ? market.minuteTime + 60 : undefined,
       minutes: replaying ? undefined : market.minutes,
       // The feed keeps the last candle before a market break to itself until the next tick.
-      marketClosed: tradingStopped(market.quote, market.minuteTime)});
+      marketClosed: tradingStopped(market.quote, market.minuteTime),
+      settling: !replaying && (!market.quote || market.minutes.length <= shortPageSize)});
   const magicActions = useRef<MagicActions | null>(null);
   const historyContext = useMemo<DeskHistoryContext | null>(() => {
     if (symbol !== 'XAUUSD') return null;

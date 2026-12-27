@@ -3,11 +3,11 @@ import type {Bar, Drawing} from './engine.ts';
 import type {ChartAnalysis} from './chart-analysis.ts';
 import type {MagicBar} from './magic-plan.ts';
 import type {MagicStart, PaperFeed} from './use-magic-plan.ts';
-import {goldQuestion} from './codex-helper.ts';
+import {goldQuestion, isVpsPaired} from './codex-helper.ts';
 import {useCodexOpinion} from './use-codex-opinion.ts';
 import {MAGIC_EDGE, evaluateMagicEdge, magicEdgeBars, magicEdgeDrawings, magicEdgeGroup, magicEdgeOverdue, magicEdgeTooEarly, type MagicEdgeSource} from './magic-edge.ts';
 
-const keptScopes = 8, loadMs = 10000, minute = 60000;
+const keptScopes = 8, loadMs = 10000, settleMs = 10000, minute = 60000;
 const compact = '(max-width: 720px), (orientation: landscape) and (max-height: 500px) and (pointer: coarse)';
 export type MagicEdgeView = {id: number; asOf: number; mode: ChartAnalysis['mode']; phase: 'loading' | 'ready';
   hidden: boolean; collapsed: boolean; source?: MagicEdgeSource};
@@ -86,13 +86,24 @@ export function useMagicEdge(scope: string, now: number, bars: readonly Bar[], f
     }); });
   }, [owed, view, scope, lastH4, clock, again]);
 
-  const question = view?.phase === 'ready' && plan && plan.state !== 'data' && known
+  // Right after the page opens the live feed can still close a candle, and Codex must not get the numbers from before it.
+  // A feed that stays away does not hold the question for long, and without a pairing nothing is sent: the form shows at once.
+  const [waited, setWaited] = useState<number>();
+  const settling = Boolean(live && view?.phase === 'ready' && plan && plan.state !== 'data' && feed?.settling && waited !== view.id);
+  useEffect(() => {
+    if (!settling) return;
+    let left = false;
+    const go = () => { if (!left) setWaited(view?.id); }, timer = setTimeout(go, settleMs);
+    void isVpsPaired().then(paired => { if (!paired) go(); });
+    return () => { left = true; clearTimeout(timer); };
+  }, [settling, view?.id]);
+  const question = view?.phase === 'ready' && plan && plan.state !== 'data' && known && !settling
     ? goldQuestion(plan, known, view.mode === 'replay' ? clock : undefined) : undefined;
   const codex = useCodexOpinion(scope, view?.id, question);
 
   const levels = plan && ['go', 'open'].includes(plan.state) ? plan.levels : undefined;
   return {
-    view, plan, start, codex, busy: view?.phase === 'loading' || codex.busy,
+    view, plan, start, codex, settling, busy: view?.phase === 'loading' || codex.busy,
     /** The group of the pinned objects, so undo on the chart also undoes the pinned state. */
     group: levels && magicEdgeGroup(levels),
     drawings: (scoped?: Partial<Pick<Drawing, 'scope' | 'chartPeriod'>>) => view && levels && bars.length

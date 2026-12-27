@@ -5,7 +5,7 @@ import {type MagicChartProps} from './magic-layer';
 import {MagicScene, useOverlay} from './magic-scene';
 import {goldScene, layoutScene, type Frame} from '../lib/magic-chart-layout';
 import {visibleCodexAnswer} from '../lib/use-codex-opinion';
-import {CodexAnswerView, CodexPairAgain, CodexProblem, CodexUnrevoked, CodexUnsaved, CodexWaiting, codexWaitingText} from './magic-codex';
+import {CodexAnswerView, CodexPairAgain, CodexProblem, CodexUnrevoked, CodexUnsaved, CodexWaiting, codexSettlingText, codexWaitingText} from './magic-codex';
 import './magic.css';
 
 /** A price the plan does not have is a dash: the status line and the card never throw or print NaN. */
@@ -70,6 +70,7 @@ export function MagicEdgeCard({magic, pinned, narrow, time, style}: {
         : answer ? <><span>{codex.stale ? 'คำตอบเก่า · ' : 'Codex · '}{answer.value.headline}</span>{codex.stale && <button type="button" onClick={codex.ask}>ถามใหม่</button>}</>
           : <><span>{asked.error}</span><button type="button" onClick={codex.ask}>ลองใหม่</button><CodexPairAgain onPairMode={codex.openPair}/></>}
     </p>}
+    {!asked && edge.settling && <p className="magic-dock-codex" role="status"><span>{codexSettlingText}</span><Loader2 size={15} aria-hidden="true"/></p>}
     {asked && <CodexUnsaved/>}
     {unrevoked}
   </section>;
@@ -105,6 +106,7 @@ export function MagicEdgeCard({magic, pinned, narrow, time, style}: {
           <button type="button" onClick={codex.ask}>ถามใหม่</button></div>
         : <p className="magic-card-status" role="status">{asked.phase === 'asking' ? codexWaitingText
           : answer ? 'Codex · ' + answer.value.headline : asked.error}</p>)}
+    {!asked && edge.settling && <p className="magic-card-status" role="status">{codexSettlingText}</p>}
     {plan && !collapsed && <>
       {asked?.phase === 'asking' && <CodexWaiting/>}
       {answer && <CodexAnswerView headline={answer.value.headline} summary={answer.value.summary} watchTitle="จุดที่ต้องดู" watch={answer.value.watch}

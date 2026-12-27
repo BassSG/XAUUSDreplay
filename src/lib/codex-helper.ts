@@ -16,6 +16,7 @@ const legacyStorageKey = 'xau-codex-vps-v1';
 const removedKey = 'xau-codex-vps-removed';
 const idbName = 'xau-codex-vps-auth', idbStore = 'device', idbKey = 'current';
 const baseHeaders = {'X-XAUUSD-Helper': '1'};
+/** Pairing and status only wait for the connection: with Tailscale off the address stays silent, so running out of time there means unreachable. */
 const statusMs = 10_000, pairMs = 12_000, askMs = 105_000, storageOpenMs = 3_000;
 const RESERVED_PORTS = new Set([80, 8443, 10000]);
 const TAILNET_HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.ts\.net$/;
@@ -384,9 +385,7 @@ export async function pairVps(rawUrl: string, code: string, deviceName = 'Mobile
     cache: 'no-store',
     redirect: 'error',
     signal: AbortSignal.timeout(pairMs),
-  }).catch((error: Error) => {
-    throw new CodexError(error?.name === 'TimeoutError' ? 'codex_timeout' : 'vps_unreachable');
-  });
+  }).catch(() => { throw new CodexError('vps_unreachable'); });
   const data = await response.json().catch(() => null) as Record<string, unknown> | null;
   if (!response.ok || !data?.ok || typeof data.deviceId !== 'string') {
     throw new CodexError(typeof data?.error === 'string' ? data.error : 'invalid_pair_code', data?.message);
@@ -496,9 +495,7 @@ async function verifyVpsReady(pair: StoredPair): Promise<Status> {
     cache: 'no-store',
     redirect: 'error',
     signal: AbortSignal.timeout(statusMs),
-  }).catch((error: Error) => {
-    throw new CodexError(error?.name === 'TimeoutError' ? 'codex_timeout' : 'vps_unreachable');
-  });
+  }).catch(() => { throw new CodexError('vps_unreachable'); });
   const data = await response.json().catch(() => null) as (Status & {error?: string}) | null;
   if (response.status === 401 && data?.error === 'device_revoked') {
     if (!wasReplaced(pair)) await forgetPair(pair.deviceId);
@@ -612,5 +609,7 @@ export function goldQuestion(plan: MagicEdge, known: {h4: readonly MagicBar[]; f
   const payload: GoldPlan = {state: plan.state, votes: plan.votes, trigger: plan.trigger, lastClosedAt: plan.lastClosedAt,
     estimate: plan.estimate === true, trendAbove: plan.trendAbove, price,
     levels: levels && {entry: levels.entry, stop: levels.stop, target: levels.target}};
-  return {payload, key: [plan.state, plan.trigger.toFixed(2), levels?.signalTime ?? '', plan.result ?? '', replayAt ?? ''].join('|')};
+  return {payload, key: [plan.state, plan.trigger.toFixed(2), levels?.signalTime ?? '', plan.result ?? '',
+    // The answer quotes these too: the D1 numbers move with each new day, and an estimated entry becomes a real one.
+    plan.votes, plan.trendAbove?.toFixed(2) ?? '', plan.estimate === true, replayAt ?? ''].join('|')};
 }

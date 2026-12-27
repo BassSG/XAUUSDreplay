@@ -50,7 +50,7 @@ export function magicFramePeriods(seconds: number): AnalysisPeriod[] {
   return (['15m', '1h', '4h', '1d', '1w'] as const).filter(period => analysisPeriods[period] > seconds).slice(0, MAGIC_LIMITS.frames);
 }
 
-export function magicInput(chart: ChartAnalysis, bars: readonly Bar[], drawings: readonly Drawing[],
+export function magicInput(chart: ChartAnalysis, bars: readonly Pick<Bar, 'time' | 'open' | 'high' | 'low' | 'close'>[], drawings: readonly Drawing[],
   frames: {timeframeSeconds: number; bars: readonly Pick<Bar, 'time' | 'open' | 'high' | 'low' | 'close'>[]}[],
   livePrice?: number): MagicInput {
   const through = chart.lastClosedTime ?? chart.bars.at(-1)!.time;
