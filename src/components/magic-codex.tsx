@@ -24,6 +24,9 @@ export function CodexUnrevoked({message, onClose}: {message?: string; onClose: (
 
 export const codexSameAnswerText = 'แท่งปิดเดิม · ใช้คำตอบเดิม (ไม่ส่งซ้ำ)';
 
+/** Filled into the pairing form of a new device. Only a starting value: it can be edited, and a stored pairing keeps its own address. */
+const defaultVpsUrl = 'https://win-q8884bo9dqs.tail70c5e1.ts.net:8444';
+
 /** The way back to pairing on the phone bar, where the full failure notice does not fit. */
 export function CodexPairAgain({onPairMode}: {onPairMode: () => void}) {
   return <button type="button" aria-label="จับคู่อุปกรณ์ใหม่" title="จับคู่อุปกรณ์ใหม่" onClick={ignoreClickEvent(onPairMode)}>จับคู่ใหม่</button>;
@@ -34,7 +37,7 @@ export function CodexProblem({pair, message, requestId, onAsk, onPairMode, onRul
   pair: boolean; message?: string; requestId?: string; onAsk: () => void; onPairMode?: () => void; onRules?: () => void;
 }) {
   const existing = getPairedVps();
-  const [vpsUrl, setVpsUrl] = useState(existing?.url ?? '');
+  const [vpsUrl, setVpsUrl] = useState(existing?.url ?? defaultVpsUrl);
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [pairError, setPairError] = useState('');

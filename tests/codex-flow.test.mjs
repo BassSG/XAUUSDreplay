@@ -59,7 +59,7 @@ const replaced = {window: globalThis, document: page, HTMLIFrameElement: class {
 const originals = new Map();
 const realIdb = globalThis.indexedDB;
 
-let vite, helper, useMagicPlan, EdgeCard, ZoneCard, AnswerView, React, createRoot, render, root, plan;
+let vite, helper, useMagicPlan, EdgeCard, ZoneCard, AnswerView, ProblemView, React, createRoot, render, root, plan;
 before(async () => {
   for (const [name, value] of Object.entries(replaced)) {
     originals.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
@@ -71,7 +71,7 @@ before(async () => {
   useMagicPlan = (await vite.ssrLoadModule('/src/lib/use-magic-plan.ts')).useMagicPlan;
   EdgeCard = (await vite.ssrLoadModule('/src/components/magic-edge-layer.tsx')).MagicEdgeCard;
   ZoneCard = (await vite.ssrLoadModule('/src/components/magic-layer.tsx')).MagicCard;
-  AnswerView = (await vite.ssrLoadModule('/src/components/magic-codex.tsx')).CodexAnswerView;
+  ({CodexAnswerView: AnswerView, CodexProblem: ProblemView} = await vite.ssrLoadModule('/src/components/magic-codex.tsx'));
   React = (await import('react')).default;
   createRoot = (await import('react-dom/client')).createRoot;
   render = (await import('react-dom/server')).renderToStaticMarkup;
@@ -695,4 +695,20 @@ test('the card keeps room for its footer when a button is scrolled into view, an
   assert.match(css, /\.magic-card:has\(\.magic-codex-unrevoked\) \.magic-actions \{position: static;\}/);
   // A phone has a fixed bar at the bottom of the page: what is scrolled into view has to stop above it.
   assert.match(css, /@media \(max-width: 900px\) \{\s*html:has\(\.magic-card, \.magic-dock\) \{scroll-padding-bottom: calc\(88px \+ env\(safe-area-inset-bottom\)\);\}/);
+});
+
+/** The address the pairing form opens with, read from the drawn form itself. */
+const formAddress = () => render(React.createElement(ProblemView, {pair: true, onAsk: noop}))
+  .match(/<input type="url"[^>]* value="([^"]*)"/)?.[1];
+
+test('the pairing form of a new device opens with the VPS address filled in', () => {
+  const address = 'https://win-q8884bo9dqs.tail70c5e1.ts.net:8444';
+  assert.equal(helper.getPairedVps(), null);
+  assert.equal(formAddress(), address);
+  assert.equal(helper.validateVpsUrl(formAddress()), address);
+});
+
+test('the pairing form keeps the address of the existing pairing', async () => {
+  await pair();
+  assert.equal(formAddress(), ORIGIN);
 });
