@@ -1,0 +1,698 @@
+import test, {after, afterEach, before} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import 'fake-indexeddb/auto';
+import {fileURLToPath} from 'node:url';
+import {createServer} from 'vite';
+import {brokerTimeToUtc} from '../src/lib/engine.ts';
+import {paperTradingDay} from '../src/lib/paper-trade.ts';
+import {magicBarsAfter, trackMagicSetup} from '../src/lib/magic-plan.ts';
+
+// Drives the real magic hooks with real React and the real helper against a fake VPS whose answers the test releases by hand.
+const ORIGIN = 'https://vps-box.tailnet.ts.net:8444';
+const model = {configuredModelId: 'gpt-6.2-sol', configuredEffort: 'high'};
+const runtime = {accountLocked: true, accountVerified: true, authType: 'chatgpt_oauth'};
+
+const vps = {asks: [], devices: 0, unpair: undefined, unpairFails: false, revoked: false};
+const json = (body, status = 200) => new Response(JSON.stringify(body), {status});
+async function fakeFetch(url, options = {}) {
+  const path = new URL(url).pathname;
+  if (path === '/api/codex/pair') return json({ok: true, deviceId: 'dev_' + String(++vps.devices).padStart(8, '0'), label: 'Browser', ...model});
+  if (path === '/api/codex/status') return vps.revoked ? json({error: 'device_revoked', message: 'อุปกรณ์นี้ถูกเพิกถอนแล้ว'}, 401)
+    : json({service: 'xauusd-tv-codex-helper', mode: 'codex', ready: true, ...model, ...runtime});
+  if (path === '/api/codex/unpair') { await vps.unpair?.released; return vps.unpairFails ? json({error: 'busy'}, 503) : json({ok: true, revoked: true}); }
+  assert.equal(path, '/api/codex/ask');
+  return new Promise(resolve => {
+    const ask = {
+      body: JSON.parse(options.body), open: true,
+      answer(headline, ids = []) {
+        ask.open = false;
+        resolve(json({ok: true, mock: false, modelVerified: true, verificationSource: 'codex_app_server', modelId: model.configuredModelId,
+          effort: 'high', ...runtime, requestId: 'XAU-AABB1122',
+          opinion: {headline, summary: 'สรุป', reasons: [], watch: [], caution: 'ระวัง'},
+          reading: {source: 'ai', main: ids[0], stance: 'wait', headline, story: 'เรื่อง', why: [], caution: ''}}));
+      },
+      fail() { ask.open = false; resolve(json({error: 'busy', message: 'ตัวช่วยกำลังยุ่ง'}, 429)); },
+    };
+    vps.asks.push(ask);
+  });
+}
+
+function holdUnpair() {
+  let release;
+  vps.unpair = {released: new Promise(resolve => { release = resolve; })};
+  return release;
+}
+
+const store = () => {
+  const map = new Map();
+  return {getItem: key => map.get(key) ?? null, setItem: (key, value) => map.set(key, String(value)), removeItem: key => map.delete(key)};
+};
+// React renders a component that returns null without a page: these few members are all it reads.
+const noop = () => {};
+const page = {nodeType: 9, addEventListener: noop, removeEventListener: noop, activeElement: null};
+const container = () => ({nodeType: 1, nodeName: 'DIV', tagName: 'DIV', namespaceURI: 'http://www.w3.org/1999/xhtml', ownerDocument: page,
+  addEventListener: noop, removeEventListener: noop, textContent: ''});
+
+const replaced = {window: globalThis, document: page, HTMLIFrameElement: class {}, IS_REACT_ACT_ENVIRONMENT: true, fetch: fakeFetch,
+  localStorage: store(), sessionStorage: store(), matchMedia: () => ({matches: false, addEventListener: noop, removeEventListener: noop})};
+const originals = new Map();
+const realIdb = globalThis.indexedDB;
+
+let vite, helper, useMagicPlan, EdgeCard, ZoneCard, AnswerView, React, createRoot, render, root, plan;
+before(async () => {
+  for (const [name, value] of Object.entries(replaced)) {
+    originals.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    Object.defineProperty(globalThis, name, {configurable: true, writable: true, value});
+  }
+  vite = await createServer({configFile: false, root: fileURLToPath(new URL('..', import.meta.url)), logLevel: 'error', appType: 'custom',
+    optimizeDeps: {noDiscovery: true, include: []}, server: {middlewareMode: true, watch: null, ws: false, hmr: false}});
+  helper = await vite.ssrLoadModule('/src/lib/codex-helper.ts');
+  useMagicPlan = (await vite.ssrLoadModule('/src/lib/use-magic-plan.ts')).useMagicPlan;
+  EdgeCard = (await vite.ssrLoadModule('/src/components/magic-edge-layer.tsx')).MagicEdgeCard;
+  ZoneCard = (await vite.ssrLoadModule('/src/components/magic-layer.tsx')).MagicCard;
+  AnswerView = (await vite.ssrLoadModule('/src/components/magic-codex.tsx')).CodexAnswerView;
+  React = (await import('react')).default;
+  createRoot = (await import('react-dom/client')).createRoot;
+  render = (await import('react-dom/server')).renderToStaticMarkup;
+});
+after(async () => {
+  await vite?.close();
+  for (const [name, descriptor] of originals) {
+    if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+    else delete globalThis[name];
+  }
+});
+afterEach(async () => {
+  globalThis.indexedDB = realIdb;
+  vps.unpair = undefined;
+  vps.unpairFails = false;
+  vps.revoked = false;
+  // Nothing may stay on its way into the next test.
+  await React.act(async () => {
+    for (const ask of vps.asks.filter(item => item.open)) ask.fail();
+    await new Promise(resolve => setTimeout(resolve, 30));
+  });
+  await React.act(async () => root?.unmount());
+  root = undefined;
+  vps.asks.length = 0;
+  await helper.clearPairedVps();
+});
+
+const tick = (ms = 20) => React.act(() => new Promise(resolve => setTimeout(resolve, ms)));
+async function until(check, what) {
+  for (let i = 0; i < 300; i++) {
+    if (check()) return;
+    await tick(5);
+  }
+  assert.fail('never happened: ' + what);
+}
+const act = fn => React.act(async () => { fn(); });
+
+const pair = () => helper.pairVps(ORIGIN, 'ABCDE-12345');
+const brokenIdb = {open() {
+  const request = {};
+  queueMicrotask(() => request.onerror?.());
+  return request;
+}};
+/** Pairs while this device cannot save anything. */
+async function pairUnsaved() {
+  globalThis.indexedDB = brokenIdb;
+  try { return await pair(); } finally { globalThis.indexedDB = realIdb; }
+}
+
+// The gold chart: a flat market, then one H4 close above the 55-candle high while D1 rises.
+const H4 = 14400, calendar = [];
+for (let day = Date.parse('2023-01-03') / 86400000; calendar.length < 420; day++) if (paperTradingDay(day)) calendar.push(day);
+const slots = calendar.slice(300).flatMap(day => [0, 4, 8, 12, 16, 20].map(hour => brokerTimeToUtc(day * 86400 + hour * 3600)));
+const d1 = calendar.map((day, i) => ({time: brokerTimeToUtc(day * 86400), open: 100 + i * .1, high: 101 + i * .1, low: 99 + i * .1, close: 100 + i * .1}));
+const h4 = slots.map((time, i) => ({time, open: 100, high: i === 300 ? 103.5 : 101, low: 99, close: i === 300 ? 103 : 100}));
+const goldAt = slots[300] + H4 + 60;
+
+// Any other symbol gets the zone plan.
+const step = 900, first = 1_700_000_100;
+const wave = count => Array.from({length: count}, (_, i) => {
+  const at = n => 2000 + Math.sin(n / 6) * 12, open = at(i), close = at(i + 1);
+  return {time: first + i * step, open, high: Math.max(open, close) + .8, low: Math.min(open, close) - .8, close};
+});
+
+const kinds = {
+  gold: {
+    // A Replay step inside the same H4 candle, and one where the next candle has closed.
+    now: goldAt, later: goldAt + 600, changed: slots[301] + H4 + 60,
+    press: (now, mode = 'replay') => ({chart: {symbol: 'XAUUSD', label: 'XAU/USD', mode, timeframeSeconds: H4, pricePrecision: 2, asOf: now, bars: [], indicators: []},
+      // As the chart does, only candles closed by the press.
+      bars: [], drawings: [], loadContext: async period => period === '4h' ? h4.filter(bar => bar.time + H4 <= now) : d1.filter(bar => bar.time + 86400 <= now)}),
+    view: () => plan.edge.view, state: () => plan.edge.codex.state?.phase,
+    ask: () => plan.edge.codex.ask(), openPair: () => plan.edge.codex.openPair(), unpairButton: () => plan.edge.codex.openPair,
+    collapse: () => plan.edge.toggleCollapsed(), stale: () => plan.edge.codex.stale,
+    headline: () => plan.edge.codex.state?.answer?.value.headline,
+    tree: narrow => EdgeCard({magic: {plan, onPin() {}, onRun() {}}, pinned: false, narrow, time: String, style: {}}),
+    card: narrow => render(kinds.gold.tree(narrow)),
+    reply: (ask, headline) => ask.answer(headline),
+  },
+  zone: {
+    now: wave(200).at(-1).time + step + 60, later: wave(203).at(-1).time + step + 60, changed: wave(203).at(-1).time + step + 60,
+    press: (now, mode = 'replay') => {
+      const bars = wave(Math.floor((now - first - 60) / step));
+      return {chart: {symbol: 'EURUSD', label: 'EUR/USD', mode, timeframeSeconds: step, pricePrecision: 2, asOf: now, bars, indicators: []}, bars, drawings: []};
+    },
+    view: () => plan.view, state: () => plan.view?.codex ?? (plan.view?.phase === 'ready' ? 'done' : plan.view?.phase),
+    ask: () => plan.retry(), openPair: () => plan.openPair(), unpairButton: () => plan.openPair,
+    collapse: () => plan.toggleCollapsed(),
+    headline: () => plan.view?.codex ? undefined : plan.view?.reading?.headline,
+    tree: narrow => {
+      // The chart tells the card how far the price has come since the press.
+      const setup = plan.active, basis = plan.view?.basis;
+      const progress = setup && basis ? trackMagicSetup(setup, magicBarsAfter([], basis, plan.now)) : undefined;
+      return ZoneCard({magic: {plan, onPin() {}, onRun() {}}, progress, pinned: false, narrow, time: '', label: '15m', style: {}});
+    },
+    card: narrow => render(kinds.zone.tree(narrow)),
+    reply: (ask, headline) => ask.answer(headline, plan.view.basis.setups.map(setup => setup.id)),
+  },
+};
+
+/** Opens a chart at `now`; `move` steps Replay on. */
+async function open(kind) {
+  let setNow, setScope;
+  function Probe() {
+    const [now, update] = React.useState(kind.now);
+    const [scope, change] = React.useState('chart');
+    setNow = update;
+    setScope = change;
+    plan = useMagicPlan(scope, now, []);
+    return null;
+  }
+  root = createRoot(container());
+  await act(() => root.render(React.createElement(Probe)));
+  const chart = {now: kind.now};
+  chart.press = async (mode) => {
+    // start() stays pending until the answer arrives, so it is not awaited.
+    await act(() => { void plan.start(kind.press(chart.now, mode)); });
+  };
+  chart.move = async now => { chart.now = now; await act(() => setNow(now)); };
+  chart.show = async scope => { await act(() => setScope(scope)); };
+  return chart;
+}
+const asked = count => until(() => vps.asks.length >= count, count + ' asks, saw ' + vps.asks.length);
+const shows = (kind, headline) => until(() => kind.headline() === headline, 'answer ' + headline);
+const pairForm = /data-phase="pair"/;
+
+async function answered(kind, headline = 'คำตอบแรก') {
+  await pair();
+  const chart = await open(kind);
+  await chart.press();
+  await asked(1);
+  await act(() => kind.reply(vps.asks[0], headline));
+  await shows(kind, headline);
+  return chart;
+}
+
+for (const [name, kind] of Object.entries(kinds)) {
+  test(name + ': a slow unpair and a question asked while waiting still end on the pairing form', async () => {
+    const chart = await answered(kind);
+    const release = holdUnpair(), opened = kind.unpairButton(); // The button keeps the handler it was drawn with.
+    const unpairing = helper.unpairVps();
+    await chart.move(kind.later);
+    if (name === 'gold') await act(() => kind.ask());
+    else await chart.press();
+    await asked(2);
+    await React.act(async () => { release(); opened((await unpairing).message); });
+    await until(() => pairForm.test(kind.card(false)), 'pairing form after unpair');
+    await act(() => kind.reply(vps.asks[1], 'คำตอบช้า'));
+    await tick();
+    assert.equal(kind.state(), 'pair', 'the late answer must not replace the form');
+    assert.match(kind.card(false), pairForm);
+    assert.doesNotMatch(kind.card(false), /คำตอบช้า|คำตอบแรก/);
+    assert.equal(vps.asks.length, 2);
+  });
+
+  for (const [late, finish] of [['answer', ask => kind.reply(ask, 'คำตอบช้า')], ['failure', ask => ask.fail()]]) {
+    test(name + ': the pairing form opens at once and a late ' + late + ' does not replace it', async () => {
+      await pair();
+      const chart = await open(kind);
+      await chart.press();
+      await asked(1);
+      await act(() => kind.openPair());
+      assert.match(kind.card(false), pairForm, 'opened while the request is still on its way');
+      await act(() => finish(vps.asks[0]));
+      await tick();
+      assert.equal(kind.state(), 'pair');
+      assert.match(kind.card(false), pairForm);
+      assert.doesNotMatch(kind.card(false), /คำตอบช้า|ตัวช่วยกำลังยุ่ง/);
+    });
+  }
+
+  test(name + ': pairing again asks at once while the old request is still on its way', async () => {
+    await pair();
+    const chart = await open(kind);
+    await chart.press();
+    await asked(1);
+    await act(() => kind.openPair());
+    await pair();
+    await act(() => kind.ask()); // What the form does after pairing.
+    await asked(2);
+    await act(() => kind.reply(vps.asks[1], 'คำตอบใหม่'));
+    await shows(kind, 'คำตอบใหม่');
+    await act(() => kind.reply(vps.asks[0], 'คำตอบช้า'));
+    await tick();
+    assert.equal(kind.headline(), 'คำตอบใหม่');
+    assert.equal(vps.asks.length, 2);
+  });
+
+  test(name + ': pressing the button again after opening the form does not send the same question twice', async () => {
+    await pair();
+    const chart = await open(kind);
+    await chart.press();
+    await asked(1);
+    await act(() => kind.openPair());
+    await chart.press();
+    await tick(40);
+    assert.equal(vps.asks.length, 1);
+    await act(() => kind.reply(vps.asks[0], 'คำตอบ'));
+    await shows(kind, 'คำตอบ');
+  });
+
+  test(name + ': quick repeated presses send one request and the last press gets the answer', async () => {
+    await pair();
+    const chart = await open(kind);
+    await chart.press();
+    await chart.press();
+    await asked(1);
+    await chart.press();
+    await tick(40);
+    await act(() => { kind.ask(); kind.ask(); });
+    await tick(40);
+    assert.equal(vps.asks.length, 1);
+    await act(() => kind.reply(vps.asks[0], 'คำตอบ'));
+    await shows(kind, 'คำตอบ');
+  });
+
+  test(name + ': a new candle marks the answer old and the next answer clears the mark', async () => {
+    const chart = await answered(kind);
+    assert.doesNotMatch(kind.card(false), /คำตอบเก่า/);
+    await chart.move(kind.later);
+    assert.match(kind.card(false), /คำตอบเก่า/);
+    // "Ask again": the gold card asks at once, the zone card presses the button again.
+    if (name === 'gold') await act(() => kind.ask());
+    else await chart.press();
+    await asked(2);
+    assert.doesNotMatch(kind.card(false), /คำตอบแรก/, 'the old answer is not shown for the new question');
+    await act(() => kind.reply(vps.asks[1], 'คำตอบใหม่'));
+    await shows(kind, 'คำตอบใหม่');
+    assert.doesNotMatch(kind.card(false), /คำตอบเก่า/);
+    assert.equal(vps.asks.length, 2);
+  });
+
+  test(name + ': pressing again while the question changed asks the new one and never leaves the card without a status', async () => {
+    await pair();
+    const chart = await open(kind);
+    await chart.press();
+    await asked(1);
+    await chart.move(kind.changed);
+    await chart.press();
+    await asked(2);
+    await act(() => kind.reply(vps.asks[0], 'คำตอบช้า'));
+    await tick();
+    assert.notEqual(kind.headline(), 'คำตอบช้า');
+    await act(() => kind.reply(vps.asks[1], 'คำตอบใหม่'));
+    await shows(kind, 'คำตอบใหม่');
+    assert.equal(vps.asks.length, 2);
+  });
+}
+
+const find = (node, match) => Array.isArray(node) ? node.map(item => find(item, match)).find(Boolean)
+  : node?.props ? match(node) ? node : find(node.props.children, match) : undefined;
+
+/** Draws the card's answer with the card's own props and returns a press of its unpair button, so the real handler runs. */
+async function unpairPress(kind) {
+  const view = find(kind.tree(false), node => node.type === AnswerView);
+  assert.ok(view, 'the card shows an answer');
+  let drawn;
+  function Probe() {
+    drawn = AnswerView(view.props);
+    return null;
+  }
+  const host = createRoot(container());
+  await act(() => host.render(React.createElement(Probe)));
+  const button = find(drawn, node => String(node.props.className).includes('magic-codex-unpair'));
+  return async release => {
+    let done;
+    await act(() => { done = button.props.onClick(); });
+    return async () => {
+      await React.act(async () => { release?.(); await done; });
+      await act(() => host.unmount());
+    };
+  };
+}
+
+for (const [name, kind] of Object.entries(kinds)) {
+  test(name + ': a late unpair reply leaves the answer of the new pairing alone', async () => {
+    const chart = await answered(kind);
+    const release = holdUnpair(), finish = await (await unpairPress(kind))(release);
+    await chart.move(kind.later);
+    vps.revoked = true; // The VPS has already dropped the old device when the next question arrives.
+    if (name === 'gold') await act(() => kind.ask());
+    else await chart.press();
+    await until(() => pairForm.test(kind.card(false)), 'pairing form after revocation');
+    vps.revoked = false;
+    const fresh = await pair();
+    await act(() => kind.ask()); // What the form does after pairing.
+    await asked(2);
+    await act(() => kind.reply(vps.asks[1], 'คำตอบใหม่'));
+    await shows(kind, 'คำตอบใหม่');
+
+    await finish();
+    await tick();
+    assert.equal(helper.getPairedVps()?.deviceId, fresh.deviceId);
+    assert.equal(kind.headline(), 'คำตอบใหม่');
+    for (const narrow of [false, true]) assert.doesNotMatch(kind.card(narrow), pairForm);
+    await chart.press(); // The magic button again keeps this answer.
+    await tick(40);
+    assert.equal(vps.asks.length, 2);
+  });
+
+  for (const [when, storage, message] of [
+    ['', undefined, /ยกเลิกการจับคู่ทั้งบนเครื่องนี้และฝั่ง VPS แล้ว/],
+    [' even if the stored copy cannot be deleted', brokenIdb, /ยังลบข้อมูลที่เก็บไว้ไม่สำเร็จ/],
+  ]) {
+    test(name + ': the unpair button opens the pairing form with its message' + when, async () => {
+      await answered(kind);
+      const press = await unpairPress(kind);
+      if (storage) globalThis.indexedDB = storage;
+      await (await press())();
+      await until(() => pairForm.test(kind.card(false)), 'pairing form after unpair');
+      assert.match(kind.card(false), message);
+      assert.equal(helper.getPairedVps(), null);
+      assert.equal(vps.asks.length, 1);
+    });
+  }
+}
+
+const warning = /รีโหลดหรือปิดหน้านี้/;
+const everySize = (kind, expected, when) => {
+  for (const narrow of [false, true]) {
+    const html = kind.card(narrow);
+    (expected ? assert.match : assert.doesNotMatch)(html, warning, when + (narrow ? ' (phone)' : ' (wide)'));
+  }
+};
+
+for (const [name, kind] of Object.entries(kinds)) {
+  test(name + ': an unsaved pairing is warned about while waiting, answered and failed, open or collapsed', async () => {
+    assert.equal((await pairUnsaved()).persistence, 'memory');
+    const chart = await open(kind);
+    await chart.press();
+    await asked(1);
+    const bothStates = async when => {
+      everySize(kind, true, when + ', open');
+      await act(() => kind.collapse());
+      everySize(kind, true, when + ', collapsed');
+      await act(() => kind.collapse());
+    };
+    await bothStates('waiting');
+    await act(() => kind.reply(vps.asks[0], 'คำตอบ'));
+    await shows(kind, 'คำตอบ');
+    await bothStates('answered');
+    await chart.move(kind.later);
+    if (name === 'gold') await act(() => kind.ask());
+    else await chart.press();
+    await asked(2);
+    await act(() => vps.asks[1].fail());
+    await until(() => kind.state() === 'failed', 'failure');
+    await bothStates('failed');
+  });
+
+  test(name + ': a saved pairing shows no warning, and the warning leaves with a saved re-pair or an unpair', async () => {
+    await pair();
+    const chart = await open(kind);
+    await chart.press();
+    await asked(1);
+    everySize(kind, false, 'saved, waiting');
+    await act(() => kind.reply(vps.asks[0], 'คำตอบ'));
+    await shows(kind, 'คำตอบ');
+    everySize(kind, false, 'saved, answered');
+
+    await pairUnsaved();
+    await act(() => kind.collapse());
+    everySize(kind, true, 'unsaved');
+    await pair();
+    await act(() => kind.collapse());
+    everySize(kind, false, 'saved again');
+
+    await pairUnsaved();
+    const opened = kind.unpairButton();
+    await React.act(async () => { opened((await helper.unpairVps()).message); });
+    everySize(kind, false, 'unpaired');
+  });
+}
+
+test('gold: a press after a step that leaves the question unchanged waits for the request already sent', async () => {
+  await pair();
+  const chart = await open(kinds.gold);
+  await chart.press();
+  await asked(1);
+  await chart.move(kinds.gold.later);
+  await chart.press();
+  await tick(40);
+  assert.equal(vps.asks.length, 1);
+  assert.equal(kinds.gold.state(), 'asking', 'the new view shows it is waiting');
+  await act(() => kinds.gold.reply(vps.asks[0], 'คำตอบ'));
+  await shows(kinds.gold, 'คำตอบ');
+});
+
+test('gold: the collapsed wide card offers to ask again about an old answer', async () => {
+  const chart = await answered(kinds.gold);
+  await act(() => kinds.gold.collapse());
+  assert.doesNotMatch(kinds.gold.card(false), /ถามใหม่/);
+  await chart.move(kinds.gold.later);
+  for (const narrow of [false, true]) assert.match(kinds.gold.card(narrow), /คำตอบเก่า[\s\S]*<button type="button">ถามใหม่<\/button>/);
+});
+
+// The VPS can fail to confirm that a replaced pairing was revoked. The answer of the new pairing must stay, with a small notice.
+const unconfirmed = /ยังไม่ยืนยันการเพิกถอนตัวเดิมฝั่ง VPS/;
+const notice = /magic-codex-unrevoked/;
+
+/** An unpair pressed under the first pairing answers only after a second pairing has its own answer. */
+async function replacedWhileUnpairing(kind, fails) {
+  const chart = await answered(kind);
+  const release = holdUnpair(), finish = await (await unpairPress(kind))(release);
+  await chart.move(kind.later);
+  vps.revoked = true;
+  if (kind === kinds.gold) await act(() => kind.ask());
+  else await chart.press();
+  await until(() => pairForm.test(kind.card(false)), 'pairing form after revocation');
+  vps.revoked = false;
+  await pair();
+  await act(() => kind.ask());
+  await asked(2);
+  await act(() => kind.reply(vps.asks[1], 'คำตอบใหม่'));
+  await shows(kind, 'คำตอบใหม่');
+  vps.unpairFails = fails;
+  await finish();
+  await tick();
+  return chart;
+}
+
+/** Every layout of the card: phone and wide, open and collapsed. */
+async function everyLayout(kind, check) {
+  for (const collapsed of [false, true]) {
+    if (collapsed) await act(() => kind.collapse());
+    for (const narrow of [false, true]) check(kind.card(narrow), (narrow ? 'phone' : 'wide') + (collapsed ? ', collapsed' : ', open'));
+  }
+  await act(() => kind.collapse());
+}
+const part = (kind, name) => find(kind.tree(false), node => typeof node.type === 'function' && node.type.name === name);
+
+for (const [name, kind] of Object.entries(kinds)) {
+  test(name + ': an unconfirmed revocation of the replaced pairing is shown beside the new answer until closed', async () => {
+    await replacedWhileUnpairing(kind, true);
+    await everyLayout(kind, (html, layout) => {
+      assert.match(html, notice, layout);
+      assert.match(html, unconfirmed, layout);
+      // A collapsed wide zone card never shows the answer box, only where price is.
+      assert.match(html, name === 'zone' && layout === 'wide, collapsed' ? /magic-where|data-state=/ : /คำตอบใหม่|magic-picks/, layout);
+      assert.doesNotMatch(html, pairForm, layout);
+    });
+    assert.equal(vps.asks.length, 2);
+    const note = part(kind, 'CodexUnrevoked');
+    await act(() => find(note.type(note.props), node => node.type === 'button').props.onClick());
+    await everyLayout(kind, (html, layout) => assert.doesNotMatch(html, notice, layout));
+  });
+
+  test(name + ': a confirmed revocation of the replaced pairing shows no notice', async () => {
+    await replacedWhileUnpairing(kind, false);
+    await everyLayout(kind, (html, layout) => assert.doesNotMatch(html, notice, layout));
+  });
+
+  test(name + ': an unpair the VPS does not confirm, with no newer pairing, opens the form without the notice', async () => {
+    await answered(kind);
+    const press = await unpairPress(kind);
+    vps.unpairFails = true;
+    await (await press())();
+    await until(() => pairForm.test(kind.card(false)), 'pairing form after unpair');
+    assert.match(kind.card(false), /ยังไม่ยืนยันการเพิกถอนฝั่ง VPS/);
+    assert.doesNotMatch(kind.card(false), notice);
+  });
+
+  test(name + ': unpairing while another chart is open leaves no answer on this one', async () => {
+    const chart = await answered(kind);
+    await chart.show('other chart');
+    await act(async () => { await helper.unpairVps(); });
+    await tick();
+    await chart.show('chart');
+    await until(() => pairForm.test(kind.card(false)), 'pairing form on the first chart');
+    await everyLayout(kind, (html, layout) => assert.doesNotMatch(html, /คำตอบแรก|magic-codex-unpair/, layout));
+    assert.equal(vps.asks.length, 1);
+  });
+
+  test(name + ': the rule plan asked for after an unpair carries no old answer, and a new press keeps it away', async () => {
+    const chart = await answered(kind);
+    await (await (await unpairPress(kind))())();
+    await until(() => pairForm.test(kind.card(false)), 'pairing form after unpair');
+    await act(() => part(kind, 'CodexProblem').props.onRules());
+    assert.doesNotMatch(kind.card(false), /คำตอบแรก|magic-codex-unpair/);
+    await chart.press();
+    await tick(60);
+    assert.doesNotMatch(kind.card(false), /คำตอบแรก|magic-codex-unpair/);
+    assert.match(kind.card(false), pairForm);
+    assert.equal(vps.asks.length, 1);
+  });
+
+  test(name + ': the collapse button is gone while the pairing form is shown', async () => {
+    await answered(kind);
+    const collapse = /aria-label="(ย่อแผน|ขยายแผน)"/;
+    assert.match(kind.card(false), collapse);
+    await act(() => kind.openPair());
+    for (const narrow of [false, true]) assert.doesNotMatch(kind.card(narrow), collapse);
+    await act(() => kind.collapse());
+    for (const narrow of [false, true]) {
+      assert.match(kind.card(narrow), pairForm);
+      assert.doesNotMatch(kind.card(narrow), collapse);
+    }
+  });
+
+  test(name + ': a press brings the card into view once, and later redraws leave the page where it is', async () => {
+    await pair();
+    const chart = await open(kind);
+    const scrolls = [];
+    const element = {scrollIntoView: options => scrolls.push(options)};
+    const draw = narrow => {
+      const {ref} = kind.tree(narrow).props;
+      assert.equal(typeof ref, 'function', 'the card watches for being drawn');
+      ref(element);
+      ref(null);
+      ref(element);
+    };
+    await chart.press();
+    await asked(1);
+    await act(() => kind.reply(vps.asks[0], 'คำตอบ'));
+    await shows(kind, 'คำตอบ');
+    for (const narrow of [false, true]) {
+      draw(narrow);
+      assert.deepEqual(scrolls.splice(0), [{block: 'nearest', inline: 'nearest'}], narrow ? 'phone' : 'wide');
+      draw(narrow);
+      assert.deepEqual(scrolls, [], 'no second scroll without a press');
+      await chart.press();
+      await tick(60);
+    }
+  });
+}
+
+test('gold: the footer does not float over the pairing form', async () => {
+  await answered(kinds.gold);
+  assert.doesNotMatch(kinds.gold.card(false), /data-pairing/);
+  await act(() => kinds.gold.openPair());
+  for (const narrow of [false, true]) assert.match(kinds.gold.card(narrow), /<footer class="magic-actions magic-edge-actions" data-pairing="true">/);
+});
+
+test('zone: the collapsed card says the answer is old and offers to ask again', async () => {
+  const chart = await answered(kinds.zone);
+  await act(() => kinds.zone.collapse());
+  for (const narrow of [false, true]) assert.doesNotMatch(kinds.zone.card(narrow), /คำตอบเก่า|ถามใหม่/);
+  await chart.move(kinds.zone.later);
+  for (const narrow of [false, true]) {
+    assert.match(kinds.zone.card(narrow), /คำตอบเก่า · คำตอบแรก[\s\S]*<button type="button">ถามใหม่<\/button>/, narrow ? 'phone' : 'wide');
+  }
+});
+
+test('zone: asking again on unchanged candles says it is the same answer, keeps its details and sends nothing', async () => {
+  const chart = await answered(kinds.zone);
+  const same = /แท่งปิดเดิม · ใช้คำตอบเดิม \(ไม่ส่งซ้ำ\)/;
+  const details = /ตอบใน \d+ วิ · รหัส XAU-AABB1122/;
+  assert.match(kinds.zone.card(false), details);
+  assert.doesNotMatch(kinds.zone.card(false), same);
+  await chart.move(kinds.zone.now + 60);
+  assert.match(kinds.zone.card(false), /คำตอบเก่า/);
+  await chart.press();
+  await until(() => same.test(kinds.zone.card(false)), 'same answer notice');
+  assert.match(kinds.zone.card(false), details);
+  await everyLayout(kinds.zone, (html, layout) => assert.match(html, same, layout));
+  assert.doesNotMatch(kinds.zone.card(false), /คำตอบเก่า/);
+  assert.equal(vps.asks.length, 1);
+  // Old again after the next step: the old mark takes over from the notice.
+  await chart.move(kinds.zone.now + 120);
+  await everyLayout(kinds.zone, (html, layout) => {
+    assert.match(html, /คำตอบเก่า/, layout);
+    assert.doesNotMatch(html, same, layout);
+  });
+});
+
+test('zone: the same-answer notice stays when the plan has already ended, so asking again never looks ignored', async () => {
+  const chart = await answered(kinds.zone);
+  const same = /แท่งปิดเดิม · ใช้คำตอบเดิม \(ไม่ส่งซ้ำ\)/;
+  await chart.move(kinds.zone.now + 60);
+  await chart.press();
+  await until(() => same.test(kinds.zone.card(false)), 'same answer notice');
+  const ended = narrow => render(ZoneCard({magic: {plan, onPin() {}, onRun() {}}, progress: {...trackMagicSetup(plan.active, []), state: 'stopped'},
+    pinned: false, narrow, time: '', label: '15m', style: {}}));
+  for (const collapsed of [false, true]) {
+    if (collapsed) await act(() => kinds.zone.collapse());
+    for (const narrow of [false, true]) {
+      assert.match(ended(narrow), /คำตอบเก่า/, narrow ? 'phone' : 'wide');
+      assert.match(ended(narrow), same, (narrow ? 'phone' : 'wide') + (collapsed ? ', collapsed' : ', open'));
+    }
+  }
+  assert.equal(vps.asks.length, 1);
+});
+
+/** XAUUSD with enough candles for both plans, so one chart can go from the gold card to the zones and back. */
+const bothPlans = () => {
+  const bars = wave(200).map((bar, i) => ({...bar, time: goldAt - 60 - (200 - i) * step}));
+  return {chart: {symbol: 'XAUUSD', label: 'XAU/USD', mode: 'replay', timeframeSeconds: step, pricePrecision: 2, asOf: goldAt, bars, indicators: []},
+    bars, drawings: [], loadContext: async period => period === '4h' ? h4.filter(bar => bar.time + H4 <= goldAt)
+      : period === '1d' ? d1.filter(bar => bar.time + 86400 <= goldAt) : []};
+};
+
+test('unpairing on the zone card leaves no old gold answer behind', async () => {
+  await pair();
+  const chart = await open(kinds.gold);
+  await act(() => { void plan.start(bothPlans()); });
+  await asked(1);
+  await act(() => vps.asks[0].answer('คำตอบทอง'));
+  await shows(kinds.gold, 'คำตอบทอง');
+  plan.edge.preferZones(); // What "ดูโซนเดิม" does.
+  await act(() => { void plan.start(bothPlans()); });
+  await asked(2);
+  await act(() => kinds.zone.reply(vps.asks[1], 'คำตอบโซน'));
+  await shows(kinds.zone, 'คำตอบโซน');
+  await (await (await unpairPress(kinds.zone))())();
+  await until(() => pairForm.test(kinds.zone.card(false)), 'pairing form on the zone card');
+  await act(() => { void plan.start(bothPlans()); });
+  await until(() => plan.edge.view && pairForm.test(kinds.gold.card(false)), 'pairing form on the gold card');
+  for (const narrow of [false, true]) assert.doesNotMatch(kinds.gold.card(narrow), /คำตอบทอง|magic-codex-unpair/);
+  assert.equal(vps.asks.length, 2);
+  // The rule levels are still one tap away on the pairing form.
+  await act(() => plan.edge.codex.showRules());
+  assert.match(kinds.gold.card(false), /magic-edge-checks/);
+  assert.match(kinds.gold.card(false), pairForm);
+});
+
+test('the card keeps room for its footer when a button is scrolled into view, and lets go of it for pairing', () => {
+  const css = readFileSync(new URL('../src/components/magic.css', import.meta.url), 'utf8');
+  assert.match(css, /\.magic-card \{[^}]*scroll-padding-bottom: 56px;/);
+  assert.match(css, /\.magic-card \.magic-actions\[data-pairing\] \{position: static;\}/);
+  // The notice is read where it appears, so the footer does not float over it either.
+  assert.match(css, /\.magic-card:has\(\.magic-codex-unrevoked\) \.magic-actions \{position: static;\}/);
+  // A phone has a fixed bar at the bottom of the page: what is scrolled into view has to stop above it.
+  assert.match(css, /@media \(max-width: 900px\) \{\s*html:has\(\.magic-card, \.magic-dock\) \{scroll-padding-bottom: calc\(88px \+ env\(safe-area-inset-bottom\)\);\}/);
+});

@@ -26,6 +26,8 @@
   position: absolute; z-index: 8; box-sizing: border-box; display: flex; flex-direction: column; gap: 8px;
   padding: 8px 10px 10px; border: 1px solid #4a4433; border-radius: 10px; background: #121a26f5; color: #dfe7f1;
   box-shadow: 0 10px 30px #0008; font-size: 14px; line-height: 1.5; overflow: hidden auto; overscroll-behavior: contain;
+  /* The footer floats over the bottom edge: a button scrolled or tabbed into view has to stop above it. */
+  scroll-padding-bottom: 56px;
   scrollbar-width: thin; scrollbar-color: #465469 transparent; animation: magic-appear .25s both;
 }
 .magic-card :is(p, h3, ol, ul, dl, dd) {margin: 0; padding: 0;}
@@ -75,6 +77,14 @@
 .magic-card .magic-brief button {min-height: 26px; font-size: 12px;}
 .magic-actions {position: sticky; bottom: -10px; flex: none; margin: 0 -10px -10px; padding: 4px 10px 10px; background: #121a26; display: grid; grid-template-columns: minmax(0, 1fr) 40px; gap: 6px;}
 .magic-card .magic-actions button {padding: 0 6px; white-space: nowrap;}
+/* A floating footer would sit on the code field and the submit button of a small card. */
+.magic-card .magic-actions[data-pairing] {position: static;}
+/* The revocation notice is read where it appears, not through the footer. */
+.magic-card:has(.magic-codex-unrevoked) .magic-actions {position: static;}
+/* The phone's bar (83px at 390px, its long label wraps) is fixed over the bottom of the page: a card or field scrolled into view has to stop above it. */
+@media (max-width: 900px) {
+  html:has(.magic-card, .magic-dock) {scroll-padding-bottom: calc(88px + env(safe-area-inset-bottom));}
+}
 .magic-card .magic-pin {border-color: #a78d58; background: #e5c688; color: #1a1608; font-weight: 700;}
 .magic-card .magic-pin:hover:not(:disabled) {background: #f3d79c;}
 .magic-card .magic-pin:disabled {background: #2b281d; color: #f3d082;}
@@ -181,11 +191,50 @@
 .magic-card .magic-codex-buttons .magic-pin {padding: 0 14px;}
 .magic-card button.magic-link {padding: 0 2px; border: 0; background: none; color: #a9b8ca; font-size: 12px; text-decoration: underline; text-underline-offset: 3px;}
 .magic-card button.magic-link:hover {background: none; color: #fff;}
+.magic-codex-pair {gap: 7px;}
+.magic-codex-pair > p:not(.magic-codex-title) {color: #ffc9a3; font-weight: 600;}
+.magic-codex-field {display: grid; gap: 3px; font-size: 12px; color: #b9c7d8;}
+.magic-codex-field input {
+  box-sizing: border-box; width: 100%; min-width: 0; min-height: 36px; padding: 6px 9px;
+  border: 1px solid #3a475a; border-radius: 7px; background: #101722; color: #e8edf5;
+  font: inherit; font-size: 13px;
+}
+.magic-codex-field input:focus-visible {outline: 2px solid #e5c688; outline-offset: 1px; border-color: #a78d58;}
+.magic-codex-meta {display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px;}
+.magic-codex-meta small, .magic-codex-req {color: #93a4ba; font-size: 11.5px; line-height: 1.45; font-variant-numeric: tabular-nums;}
+.magic-card button.magic-codex-unpair {min-height: 24px; font-size: 11.5px; gap: 4px;}
+.magic-card-retry {display: flex; flex: none; flex-wrap: wrap; gap: 6px;}
+.magic-card-retry p {flex: 0 0 100%; min-width: 0; overflow-wrap: anywhere;}
+.magic-card-retry button {flex: 1 1 auto;}
 .magic-more {flex: none; font-size: 12.5px;}
 .magic-more summary {padding: 4px 0; color: #a9b8ca; cursor: pointer;}
 .magic-more[open] {display: grid; gap: 7px;}
 .magic-dock .magic-dock-codex {flex: 0 0 100%; justify-content: space-between; min-height: 28px; padding: 2px 5px;}
 .magic-dock-codex span {overflow: hidden; min-width: 0; text-overflow: ellipsis; white-space: nowrap;}
 .magic-dock .magic-dock-codex svg {animation: magic-spin .9s linear infinite;}
-.magic-dock:has(.magic-dock-codex) {flex-wrap: wrap;}
+.magic-dock:has(.magic-dock-codex, .magic-dock-problem) {flex-wrap: wrap;}
+/* A failure needs its whole reason and every way on, so the text takes its own row above the buttons. */
+.magic-dock .magic-dock-codex[data-failed] {flex-wrap: wrap; gap: 4px;}
+.magic-dock-codex[data-failed] span {flex: 0 0 100%; overflow: visible; white-space: normal;}
+.magic-dock .magic-dock-problem {flex: 0 0 100%; box-sizing: border-box; padding: 4px 5px 0;}
+.magic-dock .magic-dock-codex[data-failed] button, .magic-dock .magic-dock-problem ~ button:not(.magic-dock-tool) {flex: 1 1 auto; padding: 0 6px;}
 @media (prefers-reduced-motion: reduce) {.magic-codex-wait svg {animation: none;}}
+/* The pairing could not be stored on this device: on the phone bar it takes its own row. */
+.magic-codex-unsaved {display: flex; flex: none; align-items: flex-start; gap: 6px; margin: 0; padding: 5px 8px; border: 1px solid #7a5a2a; border-radius: 8px; background: #2a2114; color: #ffc9a3; font-size: 12px; line-height: 1.45;}
+.magic-codex-unsaved svg {flex: none; margin-top: 2px;}
+/* The card resets the padding of its paragraphs, so the box has to ask for its own again. */
+.magic-card .magic-codex-unsaved {padding: 5px 8px;}
+.magic-dock:has(.magic-codex-unsaved) {flex-wrap: wrap;}
+.magic-dock .magic-codex-unsaved {flex: 0 0 100%; box-sizing: border-box; align-items: flex-start; padding: 5px 8px; font-size: 12px;}
+.magic-dock .magic-codex-unsaved svg {color: inherit; animation: none;}
+.magic-codex-pair:focus-visible {outline: 2px solid #e5c688; outline-offset: -2px;}
+.magic-codex-same {color: #f3d082; font-size: 12px; font-weight: 700;}
+/* The replaced pairing was not confirmed as revoked: a strip above the answer, closed by the trader. */
+.magic-codex-unrevoked {display: flex; flex: none; align-items: flex-start; gap: 6px; margin: 0; padding: 5px 8px; border: 1px solid #7a5a2a; border-radius: 8px; background: #2a2114; color: #ffc9a3; font-size: 12px; line-height: 1.45; overflow-wrap: anywhere;}
+.magic-codex-unrevoked > svg {flex: none; margin-top: 2px;}
+.magic-codex-unrevoked span {flex: 1; min-width: 0;}
+.magic-card .magic-codex-unrevoked {padding: 5px 8px;}
+.magic-card .magic-codex-unrevoked button, .magic-dock .magic-codex-unrevoked button {flex: none; width: 32px; min-height: 32px; padding: 0; border-color: transparent; background: none; color: inherit;}
+.magic-dock:has(.magic-codex-unrevoked) {flex-wrap: wrap;}
+.magic-dock .magic-codex-unrevoked {flex: 0 0 100%; box-sizing: border-box; align-items: flex-start; padding: 5px 8px; font-size: 12px;}
+.magic-dock .magic-codex-unrevoked svg {color: inherit; animation: none;}

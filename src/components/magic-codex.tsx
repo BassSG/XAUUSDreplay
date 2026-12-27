@@ -1,35 +1,137 @@
-import {Loader2, RotateCcw, TriangleAlert} from 'lucide-react';
-import {codexName} from '../lib/codex-helper';
+import {useEffect, useRef, useState, type FormEvent} from 'react';
+import {Link2, Loader2, RotateCcw, TriangleAlert, Unlink, X} from 'lucide-react';
+import {CodexError, codexName, getPairedVps, pairVps, unpairVps} from '../lib/codex-helper';
+import {ignoreClickEvent} from '../lib/codex-pairing-ui';
 
-export const codexWaitingText = 'Codex กำลังอ่าน…';
+export const codexWaitingText = 'Codex บน VPS กำลังอ่าน…';
 export function CodexWaiting() {
   return <div className="magic-codex" data-phase="asking" role="status">
-    <p className="magic-codex-wait"><Loader2 size={16} aria-hidden="true"/><span>{codexWaitingText}<small>ปกติไม่เกินครึ่งนาที</small></span></p>
+    <p className="magic-codex-wait"><Loader2 size={16} aria-hidden="true"/><span>{codexWaitingText}<small>ปกติใช้เวลาไม่เกิน 90 วินาที</small></span></p>
   </div>;
 }
 
-/** Why there is no answer, or what the browser is about to ask. The rule plan stays one tap away. */
-export function CodexProblem({intro, message, onAsk, onRules}: {intro: boolean; message?: string; onAsk: () => void; onRules?: () => void}) {
-  return <div className="magic-codex" data-phase={intro ? 'intro' : 'failed'} role={intro ? 'status' : 'alert'}>
-    <p className="magic-codex-title">{intro ? 'ต่อกับ Codex บนเครื่องคุณ' : 'ยังไม่ได้คำตอบจาก Codex'}</p>
-    <p>{intro ? 'ปุ่มวิเศษถาม Codex ผ่านตัวช่วยที่เปิดในเครื่องนี้ เบราว์เซอร์อาจถามสิทธิ์เข้าเครือข่ายในเครื่อง ให้กดอนุญาต' : message}</p>
+/** Says so wherever the answer shows while this device could not store the pairing: it then lasts only as long as the page. */
+export function CodexUnsaved() {
+  return getPairedVps()?.persistence === 'memory' ? <p className="magic-codex-unsaved" role="status">
+    <TriangleAlert size={14} aria-hidden="true"/><span>บันทึกคู่ในเครื่องไม่ได้ ใช้ได้ตอนนี้ แต่ถ้ารีโหลดหรือปิดหน้านี้ต้องจับคู่ใหม่</span></p> : null;
+}
+
+/** The VPS did not confirm that the replaced pairing was revoked. The answer of the new pairing stays, so this is only a strip. */
+export function CodexUnrevoked({message, onClose}: {message?: string; onClose: () => void}) {
+  return message ? <p className="magic-codex-unrevoked" role="status"><TriangleAlert size={14} aria-hidden="true"/><span>{message}</span>
+    <button type="button" aria-label="ปิดข้อความเพิกถอน" title="ปิดข้อความ" onClick={onClose}><X size={14} aria-hidden="true"/></button></p> : null;
+}
+
+export const codexSameAnswerText = 'แท่งปิดเดิม · ใช้คำตอบเดิม (ไม่ส่งซ้ำ)';
+
+/** The way back to pairing on the phone bar, where the full failure notice does not fit. */
+export function CodexPairAgain({onPairMode}: {onPairMode: () => void}) {
+  return <button type="button" aria-label="จับคู่อุปกรณ์ใหม่" title="จับคู่อุปกรณ์ใหม่" onClick={ignoreClickEvent(onPairMode)}>จับคู่ใหม่</button>;
+}
+
+/** Private VPS pairing form or failure notice. The rule plan stays one tap away. */
+export function CodexProblem({pair, message, requestId, onAsk, onPairMode, onRules}: {
+  pair: boolean; message?: string; requestId?: string; onAsk: () => void; onPairMode?: () => void; onRules?: () => void;
+}) {
+  const existing = getPairedVps();
+  const [vpsUrl, setVpsUrl] = useState(existing?.url ?? '');
+  const [code, setCode] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [pairError, setPairError] = useState('');
+  const pairForm = useRef<HTMLFormElement>(null);
+
+  useEffect(() => {
+    if (!pair) return;
+    const form = pairForm.current;
+    // The button that opened the form left with the old view. Keep the keyboard here, without opening a phone keyboard.
+    if (form && document.activeElement === document.body) form.focus({preventScroll: true});
+    const card = form?.closest<HTMLElement>('.magic-card');
+    if (!form || !card) return;
+    const top = form.getBoundingClientRect().top - card.getBoundingClientRect().top + card.scrollTop - 8;
+    card.scrollTop = Math.max(0, Math.min(top, card.scrollHeight - card.clientHeight));
+  }, [pair, message]);
+
+  async function submitPair(event: FormEvent) {
+    event.preventDefault();
+    if (busy) return;
+    setPairError('');
+    setBusy(true);
+    try {
+      await pairVps(vpsUrl, code, /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent) ? 'Mobile' : 'Browser');
+      setCode('');
+      onAsk();
+    } catch (error) {
+      setPairError(error instanceof CodexError ? error.message : 'จับคู่อุปกรณ์ไม่สำเร็จ');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (pair) {
+    return <form ref={pairForm} tabIndex={-1} className="magic-codex magic-codex-pair" data-phase="pair" role="region" aria-label="จับคู่อุปกรณ์กับตัวช่วย VPS" onSubmit={submitPair}>
+      <p className="magic-codex-title">จับคู่กับตัวช่วย Codex บน VPS</p>
+      <p>{message || 'เชื่อมต่อผ่าน HTTPS ส่วนตัว (Tailscale) เท่านั้น ไม่เรียกเครื่องบ้านหรือ AI ตัวอื่น'}</p>
+      <label className="magic-codex-field">
+        <span>ที่อยู่ HTTPS ส่วนตัวของ VPS (*.ts.net)</span>
+        <input type="url" inputMode="url" autoComplete="off" spellCheck={false} required
+          placeholder="https://win-vps.tailnet.ts.net:8444" value={vpsUrl} onChange={e => setVpsUrl(e.target.value)}/>
+      </label>
+      <label className="magic-codex-field">
+        <span>รหัสจับคู่ครั้งเดียวจาก EBot</span>
+        <input type="text" autoComplete="one-time-code" spellCheck={false} required
+          placeholder="XXXXX-XXXXX" value={code} onChange={e => setCode(e.target.value)}/>
+      </label>
+      {pairError && <p className="magic-codex-caution" role="alert"><TriangleAlert size={14} aria-label="คำเตือน"/><span>{pairError}</span></p>}
+      <div className="magic-codex-buttons">
+        <button type="submit" className="magic-pin" disabled={busy}>
+          {busy ? <Loader2 size={14} className="magic-edge-spin"/> : <Link2 size={14}/>}{busy ? 'กำลังจับคู่…' : 'จับคู่และถาม Codex'}
+        </button>
+        {onRules && <button type="button" className="magic-link" onClick={onRules}>ดูแผนจากกฎ</button>}
+      </div>
+    </form>;
+  }
+
+  return <div className="magic-codex" data-phase="failed" role="alert">
+    <p className="magic-codex-title">ยังไม่ได้คำตอบจาก Codex บน VPS</p>
+    <p>{message}</p>
+    {requestId && <small className="magic-codex-req">รหัสคำขอ: {requestId}</small>}
     <div className="magic-codex-buttons">
-      <button type="button" className="magic-pin" onClick={onAsk}>{!intro && <RotateCcw size={14}/>}{intro ? 'ต่อกับตัวช่วย' : 'ลองใหม่'}</button>
+      <button type="button" className="magic-pin" onClick={onAsk}><RotateCcw size={14}/>ลองใหม่</button>
+      {onPairMode && <button type="button" className="magic-link" onClick={ignoreClickEvent(onPairMode)}>จับคู่อุปกรณ์ใหม่</button>}
       {onRules && <button type="button" className="magic-link" onClick={onRules}>ดูแผนจากกฎ</button>}
     </div>
   </div>;
 }
 
-export function CodexAnswerView({headline, summary, watchTitle, watch, caution, model, seconds, stale, onAsk}: {
-  headline: string; summary: string; watchTitle: string; watch: string[]; caution: string; model?: string; seconds?: number; stale: boolean; onAsk: () => void;
+export function CodexAnswerView({headline, summary, watchTitle, watch, caution, model, seconds, requestId, stale, note, onAsk, onUnpaired, onUnrevoked}: {
+  headline: string; summary: string; watchTitle: string; watch: string[]; caution: string;
+  model?: string; seconds?: number; requestId?: string; stale: boolean; note?: string; onAsk: () => void; onUnpaired?: (note?: string) => void;
+  onUnrevoked?: (message: string) => void;
 }) {
+  const [unpairing, setUnpairing] = useState(false);
+  async function handleUnpair() {
+    if (unpairing) return;
+    setUnpairing(true);
+    try {
+      const res = await unpairVps();
+      // A pairing made while the VPS was answering replaced this one, so what is on screen stays.
+      if (!getPairedVps()) onUnpaired?.(res.message);
+      else if (!res.vpsRevoked) onUnrevoked?.(res.message);
+    } finally { setUnpairing(false); }
+  }
   return <div className="magic-codex" data-phase="done" data-stale={stale || undefined}>
     {stale && <p className="magic-codex-stale" role="status"><b>คำตอบเก่า</b><span>แผนหรือเวลาเปลี่ยนแล้ว</span>
       <button type="button" onClick={onAsk}><RotateCcw size={14}/>ถาม Codex ใหม่</button></p>}
+    {note && <p className="magic-codex-same" role="status">{note}</p>}
     <p className="magic-codex-title">{headline}</p>
     {summary && <p>{summary}</p>}
     {watch.length > 0 && <div><h3>{watchTitle}</h3><ul>{watch.map(item => <li key={item}>{item}</li>)}</ul></div>}
     {caution && <p className="magic-codex-caution"><TriangleAlert size={14} aria-label="คำเตือน"/><span>{caution}</span></p>}
-    <small>Codex · {codexName(model)}{seconds ? ' · ตอบใน ' + seconds + ' วิ' : ''}</small>
+    <div className="magic-codex-meta">
+      <small>Codex · {codexName(model)}{seconds ? ' · ตอบใน ' + seconds + ' วิ' : ''}{requestId ? ' · รหัส ' + requestId : ''}</small>
+      {onUnpaired && <button type="button" className="magic-link magic-codex-unpair" disabled={unpairing} onClick={handleUnpair} title="ยกเลิกการจับคู่อุปกรณ์นี้">
+        <Unlink size={12} aria-hidden="true"/>ยกเลิกจับคู่
+      </button>}
+    </div>
   </div>;
 }

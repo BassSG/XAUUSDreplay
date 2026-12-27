@@ -5,7 +5,7 @@ import {MAGIC_LIMITS, buildMagicBasis, magicTimeframe, repeatMagicReading, syste
   type MagicReading, type MagicSetup} from './magic-plan.ts';
 import {magicFramePeriods, magicInput} from './magic-source.ts';
 import {useMagicEdge} from './use-magic-edge.ts';
-import {CodexError, askZone, needsHelperIntro} from './codex-helper.ts';
+import {CodexError, askZone, getPairedVps, isVpsPaired} from './codex-helper.ts';
 import {advancePaper, paperClosedH4, paperH4Aligned, paperNeedsD1, startPaper, type PaperState} from './paper-trade.ts';
 
 const keptScopes = 8;
@@ -30,8 +30,8 @@ export type MagicView = {
   id: number; asOf: number; mode: ChartAnalysis['mode']; lastBarTime: number;
   phase: 'frames' | 'thinking' | 'ready' | 'failed';
   barCount: number; frames: string[]; missing: string[]; input?: MagicInput; basis?: MagicBasis; reading?: MagicReading; repeated?: boolean; error?: string;
-  /** Codex has not answered: the card asks to connect, or says why, until the trader asks for the rule plan. */
-  codex?: 'intro' | 'failed'; showRules?: boolean; seconds?: number;
+  /** Codex has not answered: the card asks to pair with VPS, or says why, until the trader asks for the rule plan. */
+  codex?: 'pair' | 'failed'; codexErrorCode?: string; requestId?: string; showRules?: boolean; seconds?: number;
   choice: 'main' | 'alt'; hidden: boolean; collapsed: boolean;
   /** Drawing group per plan, so undo on the chart also undoes the pinned state. */
   pinned: Record<string, string>;
@@ -74,9 +74,20 @@ export function useMagicPlan(scope: string, now: number, bars: readonly Bar[], c
   const queued = queue?.chartKey === chartKey ? queue.state : undefined;
   const [views, setViews] = useState<Record<string, MagicView>>({});
   const run = useRef(0);
+  // Counts the Codex reads of each chart. Only the latest may change the card, and opening the pairing form drops it too.
+  const reads = useRef<Record<string, number>>({});
   const stored = views[scope];
   // Rewinding Replay before the press must not show a plan from the future.
-  const view = stored && now >= stored.asOf ? stored : undefined;
+  const kept = stored && now >= stored.asOf ? stored : undefined;
+  // Without a pairing no answer stays on a card, whichever card or chart the unpair was pressed on.
+  const unpaired = kept?.phase === 'ready' && !kept.codex && kept.reading?.source === 'ai' && !getPairedVps();
+  const view = useMemo<MagicView | undefined>(() => !unpaired || !kept?.basis ? kept
+    : {...kept, reading: systemMagicReading(kept.basis), codex: 'pair', codexErrorCode: 'not_paired', error: undefined, requestId: undefined, repeated: undefined},
+  [kept, unpaired]);
+  /** What the VPS could not confirm about a replaced pairing. It stays until closed, on whichever card is open. */
+  const [revokeNote, setRevokeNote] = useState<string>();
+  /** Set by a press: the next card drawn is brought into view, which a phone can otherwise open below the fold. */
+  const unseen = useRef(false);
 
   const change = (target: string, id: number, part: Partial<MagicView>) => setViews(current =>
     current[target]?.id === id ? {...current, [target]: {...current[target], ...part}} : current);
@@ -149,17 +160,25 @@ export function useMagicPlan(scope: string, now: number, bars: readonly Bar[], c
     }).catch(()=>{setPaperError('โหลดข้อมูล D1 ใหม่ไม่ได้ · จะลองอีกครั้ง');});
   },[bars,now,paperStored,paperKey,paperLive,feed?.settledThrough]);
 
-  async function read(target: string, id: number, input: MagicInput, basis: MagicBasis, connect = false) {
-    change(target, id, {phase: 'thinking', error: undefined, codex: undefined, showRules: false});
+  async function read(target: string, id: number, input: MagicInput, basis: MagicBasis) {
+    const turn = reads.current[target] = (reads.current[target] ?? 0) + 1;
+    const settle = (part: Partial<MagicView>) => { if (reads.current[target] === turn) change(target, id, part); };
+    change(target, id, {phase: 'thinking', error: undefined, codex: undefined, codexErrorCode: undefined, requestId: undefined, showRules: false});
     // Without Codex only the rule plan exists, and it is never shown as an AI answer.
-    const rules = (codex: 'intro' | 'failed', error?: string) =>
-      change(target, id, {phase: 'ready', reading: systemMagicReading(basis), codex, error});
+    const rules = (codex: 'pair' | 'failed', error?: string, codexErrorCode?: string, requestId?: string) =>
+      settle({phase: 'ready', reading: systemMagicReading(basis), codex, error, codexErrorCode, requestId});
+    const paired = await isVpsPaired();
+    // The pairing form or a newer press took over while the pairing was read.
+    if (reads.current[target] !== turn) return;
+    if (!paired) return rules('pair', undefined, 'not_paired');
     try {
-      if (!connect && await needsHelperIntro()) return rules('intro');
       const answer = await askZone(input);
-      change(target, id, {phase: 'ready', reading: answer.value, seconds: answer.seconds});
+      settle({phase: 'ready', reading: answer.value, seconds: answer.seconds, requestId: answer.requestId});
     } catch (error) {
-      rules('failed', error instanceof CodexError ? error.message : 'Codex ตอบไม่สำเร็จ');
+      const code = error instanceof CodexError ? error.code : 'codex_failed';
+      const requestId = error instanceof CodexError ? error.requestId : undefined;
+      const needsPair = code === 'not_paired' || code === 'device_revoked' || code === 'device_unauthorized';
+      rules(needsPair ? 'pair' : 'failed', error instanceof CodexError ? error.message : 'Codex ตอบไม่สำเร็จ', code, requestId);
     }
   }
 
@@ -171,6 +190,7 @@ export function useMagicPlan(scope: string, now: number, bars: readonly Bar[], c
   async function start(press: MagicStart) {
     const {chart, bars, drawings, livePrice, loadContext} = press;
     const target = scope, id = ++run.current, before = view;
+    unseen.current = true;
     setQueue(undefined);
     // Gold uses the plan that held up in the backtest; zones remain for other symbols and short histories.
     if (await edge.start(press)) { closeZones(target); return; }
@@ -202,8 +222,20 @@ export function useMagicPlan(scope: string, now: number, bars: readonly Bar[], c
     change(target, id, {input, basis, frames: shown,
       missing: frames.map(frame => magicTimeframe(frame.timeframeSeconds)).filter(name => !shown.includes(name))});
     const same = repeatMagicReading(before, input, basis);
-    if (same) change(target, id, {phase: 'ready', reading: same, repeated: true});
+    if (same) change(target, id, {phase: 'ready', reading: same, repeated: true, seconds: before!.seconds, requestId: before!.requestId});
     else await read(target, id, input, basis);
+  }
+
+  /** Shows the pairing form for the chart's latest plan, even when an older render's button calls this. */
+  function openPair(note?: string) {
+    reads.current[scope] = (reads.current[scope] ?? 0) + 1;
+    setViews(current => {
+      const shown = current[scope];
+      // Without candles yet there is nothing to ask about: the press reaches the form by itself.
+      if (!shown?.basis) return current;
+      return {...current, [scope]: {...shown, phase: 'ready', reading: systemMagicReading(shown.basis), repeated: undefined,
+        codex: 'pair', error: note, codexErrorCode: 'not_paired', requestId: undefined, showRules: false}};
+    });
   }
 
   const setup = (which: 'main' | 'alt'): MagicSetup | undefined =>
@@ -219,7 +251,16 @@ export function useMagicPlan(scope: string, now: number, bars: readonly Bar[], c
     busy: edge.busy || view?.phase === 'frames' || view?.phase === 'thinking',
     main: setup('main'), alt: setup('alt'),
     active: view?.choice === 'alt' ? setup('alt') ?? setup('main') : setup('main'),
-    retry: () => { if (view?.input && view.basis) void read(scope, view.id, view.input, view.basis, true); },
+    retry: () => { if (view?.input && view.basis && view.phase !== 'thinking') void read(scope, view.id, view.input, view.basis); },
+    openPair,
+    revokeNote,
+    noteRevoke: (message?: string) => setRevokeNote(message),
+    /** The card's ref. It scrolls only after a press, and only as far as needed. */
+    reveal: (card: HTMLElement | null) => {
+      if (!card || !unseen.current) return;
+      unseen.current = false;
+      card.scrollIntoView({block: 'nearest', inline: 'nearest'});
+    },
     showRules: () => update({showRules: true}),
     choose: (choice: MagicView['choice']) => update({choice, hidden: false}),
     toggleHidden: () => update({hidden: !view?.hidden}),
