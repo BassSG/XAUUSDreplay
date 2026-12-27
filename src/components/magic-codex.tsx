@@ -3,7 +3,7 @@ import {Link2, Loader2, RotateCcw, TriangleAlert, Unlink, X} from 'lucide-react'
 import {CodexError, codexName, getPairedVps, pairVps, unpairVps} from '../lib/codex-helper';
 import {ignoreClickEvent} from '../lib/codex-pairing-ui';
 
-export const codexWaitingText = 'Codex บน VPS กำลังอ่าน…';
+export const codexWaitingText = 'Codex บน VPS กำลังอ่าน…', codexSettlingText = 'รอราคาล่าสุดก่อนถาม Codex…';
 export function CodexWaiting() {
   return <div className="magic-codex" data-phase="asking" role="status">
     <p className="magic-codex-wait"><Loader2 size={16} aria-hidden="true"/><span>{codexWaitingText}<small>ปกติใช้เวลาไม่เกิน 90 วินาที</small></span></p>

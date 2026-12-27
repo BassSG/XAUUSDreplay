@@ -188,6 +188,25 @@ test('every failure (unauthorized, network down, wrong account, missing/wrong mo
   }
 });
 
+test('an address that never answers is reported as no connection; only a slow answer from Codex is called slow', async () => {
+  const silent = path => {
+    fakeVps();
+    const answered = globalThis.fetch;
+    globalThis.fetch = (url, init) => String(url).endsWith(path) ? Promise.reject(new DOMException('signal timed out', 'TimeoutError')) : answered(url, init);
+  };
+  const offline = error => error.code === 'vps_unreachable' && error.message.includes('Tailscale');
+  silent('/pair');
+  await assert.rejects(pairVps(VPS, 'ABCDE-12345'), offline);
+  assert.equal(await isVpsPaired(), false);
+  fakeVps();
+  await pairVps(VPS, 'ABCDE-12345');
+  silent('/status');
+  await assert.rejects(askGold(plan), offline);
+  assert.equal(await isVpsPaired(), true, 'the pairing survives a lost connection');
+  silent('/ask');
+  await assert.rejects(askGold(plan), {code: 'codex_timeout'});
+});
+
 test('zone plan: only an AI answer with verified model/effort/account/requestId is accepted', async () => {
   const step = 900, bars = Array.from({length: 200}, (_, i) => {
     const at = n => 2000 + Math.sin(n / 6) * 12, open = at(i), close = at(i + 1);
@@ -221,7 +240,8 @@ test('gold question: nothing later than the chart, and the key changes with the 
   assert.equal(payload.price, 2001);
   assert.deepEqual(payload.levels, {entry: 2000, stop: 1980, target: 2040});
   assert.equal(goldQuestion({...edge, lastClosedAt: 200}, {h4: [{close: 2010}]}).key, key);
-  for (const change of [{state: 'open'}, {trigger: 2001}, {result: 'target'}, {levels: {...edge.levels, signalTime: 91}}])
+  for (const change of [{state: 'open'}, {trigger: 2001}, {result: 'target'}, {levels: {...edge.levels, signalTime: 91}},
+    {votes: edge.votes - 1}, {trendAbove: 2050}, {estimate: !edge.estimate}])
     assert.notEqual(goldQuestion({...edge, ...change}, known).key, key);
   assert.notEqual(goldQuestion(edge, known, 500).key, goldQuestion(edge, known, 560).key);
 });

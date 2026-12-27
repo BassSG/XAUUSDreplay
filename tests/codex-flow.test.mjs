@@ -140,9 +140,9 @@ const kinds = {
   gold: {
     // A Replay step inside the same H4 candle, and one where the next candle has closed.
     now: goldAt, later: goldAt + 600, changed: slots[301] + H4 + 60,
-    press: (now, mode = 'replay') => ({chart: {symbol: 'XAUUSD', label: 'XAU/USD', mode, timeframeSeconds: H4, pricePrecision: 2, asOf: now, bars: [], indicators: []},
+    press: (now, mode = 'replay', close = 103) => ({chart: {symbol: 'XAUUSD', label: 'XAU/USD', mode, timeframeSeconds: H4, pricePrecision: 2, asOf: now, bars: [], indicators: []},
       // As the chart does, only candles closed by the press.
-      bars: [], drawings: [], loadContext: async period => period === '4h' ? h4.filter(bar => bar.time + H4 <= now) : d1.filter(bar => bar.time + 86400 <= now)}),
+      bars: [], drawings: [], loadContext: async period => period === '4h' ? h4.filter(bar => bar.time + H4 <= now).map((bar, i) => i === 300 ? {...bar, close} : bar) : d1.filter(bar => bar.time + 86400 <= now)}),
     view: () => plan.edge.view, state: () => plan.edge.codex.state?.phase,
     ask: () => plan.edge.codex.ask(), openPair: () => plan.edge.codex.openPair(), unpairButton: () => plan.edge.codex.openPair,
     collapse: () => plan.edge.toggleCollapsed(), stale: () => plan.edge.codex.stale,
@@ -174,24 +174,27 @@ const kinds = {
 
 /** Opens a chart at `now`; `move` steps Replay on. */
 async function open(kind) {
-  let setNow, setScope;
+  let setNow, setScope, setFeed;
   function Probe() {
     const [now, update] = React.useState(kind.now);
     const [scope, change] = React.useState('chart');
+    const [feed, pass] = React.useState();
     setNow = update;
     setScope = change;
-    plan = useMagicPlan(scope, now, []);
+    setFeed = pass;
+    plan = useMagicPlan(scope, now, [], scope, feed);
     return null;
   }
   root = createRoot(container());
   await act(() => root.render(React.createElement(Probe)));
   const chart = {now: kind.now};
-  chart.press = async (mode) => {
+  chart.press = async (mode, close) => {
     // start() stays pending until the answer arrives, so it is not awaited.
-    await act(() => { void plan.start(kind.press(chart.now, mode)); });
+    await act(() => { void plan.start(kind.press(chart.now, mode, close)); });
   };
   chart.move = async now => { chart.now = now; await act(() => setNow(now)); };
   chart.show = async scope => { await act(() => setScope(scope)); };
+  chart.feed = async feed => { await act(() => setFeed(feed)); };
   return chart;
 }
 const asked = count => until(() => vps.asks.length >= count, count + ' asks, saw ' + vps.asks.length);
@@ -663,6 +666,56 @@ const bothPlans = () => {
       : period === '1d' ? d1.filter(bar => bar.time + 86400 <= goldAt) : []};
 };
 
+test('zone: a Replay that has just started gets its older candles instead of "fewer than 30"', async () => {
+  const full = bothPlans(), asked = [];
+  const early = older => ({...full, bars: full.bars.slice(-5), chart: {...full.chart, bars: full.chart.bars.slice(-5)},
+    loadContext: async (period, chart, signal, need) => { if (period === '15m') asked.push(need); return period === '15m' ? older : full.loadContext(period); }});
+  let seen;
+  const planned = () => until(() => plan.view && plan.view.id !== seen && (plan.view.basis || plan.view.phase === 'failed'), 'zone plan').then(() => { seen = plan.view.id; });
+  await open(kinds.gold);
+  for (const [older, bars] of [[full.bars, 200], [[], 5]]) {
+    plan.edge.preferZones();
+    await act(() => { void plan.start(early(older)); });
+    await planned();
+    assert.equal(plan.view.barCount, bars);
+    if (bars === 5) assert.match(plan.view.error, /ยังไม่ถึง 30 แท่ง/);
+    else {
+      assert.equal(plan.view.error, undefined);
+      const times = plan.view.input.bars.map(bar => bar[0]);
+      assert.deepEqual(times, full.bars.map(bar => bar.time));
+    }
+  }
+  assert.deepEqual(asked, [300, 300]);
+  // A live chart with enough candles of its own asks for none.
+  plan.edge.preferZones();
+  await act(() => { void plan.start({...early([]), bars: full.bars, chart: {...full.chart, mode: 'live'}}); });
+  await planned();
+  assert.equal(asked.length, 2);
+  assert.equal(plan.view.barCount, 200);
+});
+
+test('zone: candles that Replay left out, such as the last one before a weekend, are read from the history', async () => {
+  const full = bothPlans(), times = full.bars.map(bar => bar.time), kept = full.bars.filter((_, i) => i !== 120 && i < 198);
+  const start = async mode => {
+    const seen = plan?.view?.id;
+    plan.edge.preferZones();
+    await act(() => { void plan.start({...full, bars: kept, chart: {...full.chart, mode, bars: kept.slice(-24), lastClosedTime: times[197]},
+      loadContext: async period => period === '15m' ? full.bars : full.loadContext(period)}); });
+    await until(() => plan.view && plan.view.id !== seen && plan.view.basis, 'zone plan');
+    return plan.view;
+  };
+  await open(kinds.gold);
+  const replay = await start('replay');
+  assert.deepEqual(replay.input.bars.map(bar => bar[0]), times);
+  assert.equal(replay.input.price, full.bars.at(-1).close);
+  assert.equal(replay.lastBarTime, times.at(-1));
+  assert.equal(replay.barCount, 200);
+  // Live, only the chart knows which candle is closed.
+  const live = await start('live');
+  assert.equal(live.input.bars.at(-1)[0], times[197]);
+  assert.equal(live.lastBarTime, times[197]);
+});
+
 test('unpairing on the zone card leaves no old gold answer behind', async () => {
   await pair();
   const chart = await open(kinds.gold);
@@ -711,4 +764,110 @@ test('the pairing form of a new device opens with the VPS address filled in', ()
 test('the pairing form keeps the address of the existing pairing', async () => {
   await pair();
   assert.equal(formAddress(), ORIGIN);
+});
+
+test('gold: another timeframe pressed while Codex is still reading waits for the same answer', async () => {
+  await pair();
+  const chart = await open(kinds.gold);
+  await chart.press('live');
+  await asked(1);
+  await chart.show('another timeframe');
+  assert.equal(kinds.gold.view(), undefined, 'no press on this chart yet');
+  await chart.move(kinds.gold.later);
+  await chart.press('live', 103.2); // The price moved on, so what is sent would differ.
+  await until(() => kinds.gold.state() === 'asking', 'waiting on the second chart');
+  await tick(40);
+  assert.equal(vps.asks.length, 1, 'the VPS answers one question at a time, so a second one would be turned away as busy');
+  await act(() => kinds.gold.reply(vps.asks[0], 'คำตอบ'));
+  await shows(kinds.gold, 'คำตอบ');
+  await chart.show('chart');
+  assert.equal(kinds.gold.headline(), 'คำตอบ', 'the first chart has it too');
+});
+
+test('gold: a press before the first live quote shows the plan at once and asks when the quote is here', async () => {
+  await pair();
+  const chart = await open(kinds.gold), feed = {key: 'live', symbol: 'XAUUSD', timeframeSeconds: H4, calendar: 'eightcap'};
+  await chart.feed({...feed, settling: true});
+  await chart.press('live');
+  await until(() => kinds.gold.view()?.phase === 'ready' && plan.edge.plan, 'the plan');
+  await tick(40);
+  assert.equal(vps.asks.length, 0, 'the feed can still close a candle and move the numbers Codex quotes');
+  assert.match(kinds.gold.card(false), /รอราคาล่าสุดก่อนถาม Codex/);
+  await act(() => kinds.gold.collapse());
+  assert.match(kinds.gold.card(true), /magic-dock-codex.*รอราคาล่าสุดก่อนถาม Codex/, 'the small bar on a phone says so too');
+  await chart.feed(feed);
+  await asked(1);
+  assert.doesNotMatch(kinds.gold.card(false), /รอราคาล่าสุดก่อนถาม Codex/);
+  await act(() => kinds.gold.reply(vps.asks[0], 'คำตอบ'));
+  await shows(kinds.gold, 'คำตอบ');
+  assert.equal(vps.asks.length, 1);
+});
+
+test('gold: a live feed that never answers does not keep the question back for good', async t => {
+  await pair();
+  const chart = await open(kinds.gold), wait = globalThis.setTimeout;
+  t.after(() => { globalThis.setTimeout = wait; });
+  let given;
+  globalThis.setTimeout = (run, ms, ...rest) => ms === 10_000 ? (given = run, wait(() => {}, 0)) : wait(run, ms, ...rest);
+  await chart.feed({key: 'live', symbol: 'XAUUSD', timeframeSeconds: H4, calendar: 'eightcap', settling: true});
+  await chart.press('live');
+  await until(() => given, 'the limit');
+  assert.equal(vps.asks.length, 0);
+  await act(() => given());
+  await asked(1);
+});
+
+test('gold: a device without a pairing sees the form at once, also before the first live quote', async () => {
+  const chart = await open(kinds.gold);
+  await chart.feed({key: 'live', symbol: 'XAUUSD', timeframeSeconds: H4, calendar: 'eightcap', settling: true});
+  await chart.press('live');
+  await until(() => kinds.gold.state() === 'pair', 'the pairing form');
+  assert.doesNotMatch(kinds.gold.card(false), /รอราคาล่าสุดก่อนถาม Codex/);
+  assert.equal(vps.asks.length, 0);
+});
+
+test('gold: a Replay press does not wait for the live quote', async () => {
+  await pair();
+  const chart = await open(kinds.gold);
+  await chart.feed({key: 'live-replay', symbol: 'XAUUSD', timeframeSeconds: H4, calendar: 'eightcap', settling: true});
+  await chart.press('replay');
+  await asked(1);
+});
+
+test('gold: an answer already given is shown on the other timeframes, and an unpair clears it on all of them', async () => {
+  await pair();
+  const chart = await open(kinds.gold);
+  await chart.press('live');
+  await asked(1);
+  await act(() => kinds.gold.reply(vps.asks[0], 'คำตอบ'));
+  await shows(kinds.gold, 'คำตอบ');
+  for (const scope of ['second', 'third', 'chart']) {
+    await chart.show(scope);
+    await chart.press('live', 103.2);
+    await shows(kinds.gold, 'คำตอบ');
+    assert.doesNotMatch(kinds.gold.card(false), /คำตอบเก่า/);
+  }
+  assert.equal(vps.asks.length, 1);
+  const opened = kinds.gold.unpairButton();
+  await React.act(async () => { opened((await helper.unpairVps()).message); });
+  for (const scope of ['second', 'third', 'chart']) {
+    await chart.show(scope);
+    assert.match(kinds.gold.card(false), pairForm, scope);
+  }
+  assert.equal(vps.asks.length, 1);
+});
+
+test('gold: a failed question on one timeframe is asked again by the next press on another', async () => {
+  await pair();
+  const chart = await open(kinds.gold);
+  await chart.press('live');
+  await asked(1);
+  await act(() => vps.asks[0].fail());
+  await until(() => kinds.gold.state() === 'failed', 'failure');
+  await chart.show('another timeframe');
+  await chart.press('live');
+  await asked(2);
+  await act(() => kinds.gold.reply(vps.asks[1], 'คำตอบ'));
+  await shows(kinds.gold, 'คำตอบ');
+  assert.equal(vps.asks.length, 2);
 });

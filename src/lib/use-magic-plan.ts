@@ -17,7 +17,9 @@ export type PaperFeed = {key: string; symbol: string; timeframeSeconds: number; 
   /** False while the chart shows backup or archive bars instead of its own session. */
   active?: boolean; settledThrough?: number;
   /** Live only: the newest closed 1m candles, the same ones whatever timeframe is open, and whether trading has stopped after them. */
-  minutes?: readonly Bar[]; marketClosed?: boolean};
+  minutes?: readonly Bar[]; marketClosed?: boolean;
+  /** Live only: the first quote or the minutes back to the last H4 candle are still on their way, so that candle may not count as closed yet. */
+  settling?: boolean};
 const paperBars = (bars: readonly Bar[], calendar?: ChartAnalysis['calendar']) =>
   calendar === 'utc' ? bars : bars.filter(bar => paperH4Aligned(bar.time));
 const paperSignature = (state: PaperState) => JSON.stringify([state.books, state.cursor, state.lastBarTime, state.h4.length, state.d1.length]);
@@ -205,13 +207,21 @@ export function useMagicPlan(scope: string, now: number, bars: readonly Bar[], c
     const signal = AbortSignal.timeout(7500);
     const deadline = new Promise<ChartAnalysisContextSource['bars']>(resolve =>
       signal.addEventListener('abort', () => resolve([]), {once: true}));
-    const frames = await Promise.all(magicFramePeriods(chart.timeframeSeconds).map(async period => {
-      const timeframeSeconds = analysisPeriods[period];
-      const loaded = loadContext ? await Promise.race([loadContext(period, chart, signal, MAGIC_LIMITS.frameBars).catch(() => []), deadline]) : [];
+    const load = async (period: AnalysisPeriod, need: number) =>
+      loadContext ? Promise.race([loadContext(period, chart, signal, need).catch(() => []), deadline]) : [];
+    // Replay leaves out candles whose minutes have a gap, such as the last one before a weekend, and right after its start
+    // the older ones are still on their way. Both come from the history.
+    const own = (chart.mode === 'replay' || base.bars.length < 30) && (Object.keys(analysisPeriods) as AnalysisPeriod[]).find(period => analysisPeriods[period] === chart.timeframeSeconds);
+    const [stored, frames] = await Promise.all([own ? load(own, MAGIC_LIMITS.bars) : [], Promise.all(magicFramePeriods(chart.timeframeSeconds).map(async period => {
+      const timeframeSeconds = analysisPeriods[period], loaded = await load(period, MAGIC_LIMITS.frameBars);
       return {timeframeSeconds, bars: loaded.length >= 4 ? loaded
         : chart.contextFrames?.find(frame => frame.timeframeSeconds === timeframeSeconds)?.bars ?? []};
-    }));
-    const input = magicInput(chart, bars, drawings, frames, livePrice);
+    }))]);
+    const all = [...new Map([...stored, ...bars].map(bar => [bar.time, bar])).values()].sort((a, b) => a.time - b.time);
+    // The live chart alone decides which candle counts as closed: its minutes can still be on their way.
+    const last = chart.mode === 'replay' ? Math.max(chart.lastClosedTime ?? 0, stored.at(-1)?.time ?? 0) : 0;
+    const input = magicInput(last ? {...chart, lastClosedTime: last} : chart, all, drawings, frames, livePrice);
+    if (stored.length) change(target, id, {barCount: input.bars.length, lastBarTime: input.bars.at(-1)?.[0] ?? chart.asOf});
     const basis = input.bars.length >= 30 ? buildMagicBasis(input) : null;
     if (!basis?.setups.length) {
       change(target, id, {phase: 'failed', error: input.bars.length < 30
