@@ -13,6 +13,7 @@ import type {DeskHistoryOverlayData, DeskHistoryPinData} from '../lib/desk-histo
 import {MagicCard, MagicMarks, type MagicChartProps} from './magic-layer';
 import {magicBarsAfter, trackMagicSetup} from '../lib/magic-plan';
 import {MagicEdgeCard, MagicEdgeMarks} from './magic-edge-layer';
+import {useGoldLotSettings} from '../lib/use-gold-lot-settings';
 import {magicWhenText} from '../lib/magic-when';
 import {mt5RunningClose} from '../lib/forex-feed';
 import {drawingsBesidePlan} from '../lib/magic-source';
@@ -161,6 +162,7 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
  },[magicSetup,magicView?.basis,bars,magicNow]);
  const magicPinned=Boolean(magicSetup&&drawings.some(drawing=>drawing.group===magicView?.pinned[magicSetup.id]));
  const edgeView=magic?.plan.edge.view,edgePlan=magic?.plan.edge.plan,edgeGroup=magic?.plan.edge.group;
+ const goldLots=useGoldLotSettings();
  const edgeOption=edgeView?.choice==='alt'?edgePlan?.alt??edgePlan?.main:edgePlan?.main;
  const edgePinned=Boolean(edgeGroup&&drawings.some(drawing=>drawing.group===edgeGroup));
  const edgeTarget=edgeOption?.exit.kind==='tp'?edgeOption.exit.target:edgePlan?.levels?.target;
@@ -654,7 +656,7 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
        leftInset={magicWide&&!edgeView.collapsed?308:0} rightInset={analysisInset} narrow={!magicWide}
        lastX={bars.length?scale.logicalToCoordinate((bars.length-1) as Logical):null} last={bars.at(-1)} price={bars.at(-1)?.close??0}
        barWidth={scale.options().barSpacing} time={edgeTime}
-       yAt={price=>r.series.priceToCoordinate(price)}/>;
+       yAt={price=>r.series.priceToCoordinate(price)} lotSettings={goldLots}/>;
   pendingLabelsRef.current={layouts:labelLayouts,w,h:paneHeight};
   if(labelCanvasRef.current)drawPineLabelsCanvas(labelCanvasRef.current,labelLayouts,w,paneHeight);
   return <>
@@ -890,7 +892,7 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
    const runningClose=forming?lastClose:mt5&&magicNow!==undefined?mt5RunningClose(magicNow,seconds):undefined;
    const confirmed=magicProgress?.time,entry={closeAt:magicView?.mode==='live'&&runningClose!==undefined&&magicNow!==undefined?magicWhenText(realTime(runningClose),realTime(magicNow)):undefined,
     fresh:confirmed!==undefined&&confirmed===(forming?bars.at(-2):lastBar)?.time};
-   if(!magicView)return <MagicEdgeCard magic={magic} pinned={edgePinned} narrow={narrow} style={style} time={edgeTime} price={bars.at(-1)?.close}/>;
+   if(!magicView)return <MagicEdgeCard magic={magic} pinned={edgePinned} narrow={narrow} style={style} time={edgeTime} price={bars.at(-1)?.close} lotSettings={goldLots}/>;
    const shownClose=Math.min(magicView.asOf,candleWindow(magicView.lastBarTime,seconds,instrument.calendar).close);
    return <MagicCard magic={magic} progress={magicProgress} pinned={magicPinned} narrow={narrow} label={instrument.label} entry={entry}
     time={'แท่งปิดล่าสุด '+(magicView.mode==='replay'&&mt5?rawDateFmt.format(shownClose*1000):dateFmt.format(realTime(shownClose)*1000))}

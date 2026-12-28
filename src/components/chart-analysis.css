@@ -268,7 +268,7 @@
 .desk-wait-chip {flex: none; color: #fde68a; background: #78350f; border-radius: .4rem; padding: .2rem .65rem; font-size: .9rem;}
 .desk-wait-chip[data-state="REJECT"] {background: #5d2433; color: #ffd1d8;}
 .desk-wait-chip[data-state="PASS"] {background: #14532d; color: #bbf7d0;}
-.desk-wait-chip[data-state="NO-TRADE"] {background: #334155; color: #e2e8f0;}
+.desk-wait-chip[data-state="NO-TRADE"], .desk-wait-chip[data-state="PRACTICE"] {background: #334155; color: #e2e8f0;}
 .desk-short-reason {margin: .3rem 0 .55rem; color: #e2e8f0; font-size: 1rem; font-weight: 600; line-height: 1.45;}
 .desk-focus {margin: .35rem 0 .65rem; padding: clamp(.65rem, 1.8vw, .9rem) clamp(.7rem, 2vw, .95rem);
   border: 1px solid #536a83; border-inline-start: 3px solid #e5c688; border-radius: .55rem; background: #152232;}
@@ -566,7 +566,7 @@
 .desk-history-status[data-state="PASS"] { color: #bbf7d0; background: #14532d; border-color: #2d7a55; }
 .desk-history-status[data-state="WAIT"] { color: #fde68a; background: #4a3212; border-color: #82602a; }
 .desk-history-status[data-state="REJECT"] { color: #ffd1d8; background: #5d2433; border-color: #8f4557; }
-.desk-history-status[data-state="NO-TRADE"] { color: #e2e8f0; background: #334155; border-color: #56677f; }
+.desk-history-status[data-state="NO-TRADE"], .desk-history-status[data-state="PRACTICE"] { color: #e2e8f0; background: #334155; border-color: #56677f; }
 .desk-history-item-head time { margin-inline-start: auto; color: #9fb0c4; font-size: 10.5px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .desk-history-headline { color: #f2f5f9; font-size: 13px; line-height: 1.35; }
 .desk-history-reason { color: #c5d1e0; font-size: 12px; line-height: 1.4; }

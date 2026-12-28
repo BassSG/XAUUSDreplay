@@ -5,6 +5,9 @@ import {PlanMatrix} from './chart-analysis-desk-panel';
 import type {DeskHistoryController, DeskHistoryEntry} from '../lib/use-desk-history';
 import type {DeskHistoryGoldOption, DeskHistoryRecord} from '../lib/desk-history';
 import {tallyHistoryStatuses} from '../lib/history-pin-groups';
+import {goldHistoryDisplay, goldHistoryAnswered} from '../lib/gold-card-display';
+import {goldLegSideTag, goldPracticeStatusLabel, isGoldPractice} from '../lib/magic-real-use';
+import {deskHistoryStatusText} from '../lib/desk-history';
 
 const clock = new Intl.DateTimeFormat('th-TH', {
   timeZone: 'Asia/Bangkok', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
@@ -31,9 +34,14 @@ const price = (value: number, precision: number) => new Intl.NumberFormat('en-US
   minimumFractionDigits: precision, maximumFractionDigits: precision,
 }).format(value);
 
-function goldOptionSummary(opt: DeskHistoryGoldOption, precision: number) {
-  const side = opt.side === 'long' ? 'Buy' : 'Sell';
-  const status = opt.status === 'ready' ? 'เข้าได้' : 'รอ';
+const practiceLabel = 'ซ้อม · ไม่ใช้เงินจริง';
+
+function goldOptionSummary(opt: DeskHistoryGoldOption, record: DeskHistoryRecord) {
+  const precision = record.basis.pricePrecision, {mode} = record.context;
+  const side = goldLegSideTag(opt, mode);
+  // A press whose saved result is not a pass must not read "enter" on a plan line.
+  const status = isGoldPractice(opt, mode) ? goldPracticeStatusLabel(opt, opt.status, mode)
+    : opt.status !== 'ready' ? 'รอ' : record.snapshot.status === 'PASS' ? 'เข้าได้' : 'มีสัญญาณ ดูผลด้านบน';
   const about = opt.estimate ? '≈' : '';
   const exit = opt.exitKind === 'tp' && opt.target !== undefined
     ? 'ออกที่เป้า' + about + ' ' + price(opt.target, precision)
@@ -47,11 +55,12 @@ export function historyLevelSummary(record: DeskHistoryRecord) {
   const gold = record.snapshot.goldPlan;
   if (gold) {
     if (gold.main) {
-      return 'หลัก: ' + goldOptionSummary(gold.main, precision) +
-        (gold.alt ? ' | สำรอง: ' + goldOptionSummary(gold.alt, precision) : '');
+      return 'หลัก: ' + goldOptionSummary(gold.main, record) +
+        (gold.alt ? ' | สำรอง: ' + goldOptionSummary(gold.alt, record) : '');
     }
     if (gold.state === 'open') {
-      return 'ไม้จำลองของระบบเปิดครบ ' + gold.systemPositions.length + ' ช่อง · ยังไม่เปิดไม้ใหม่';
+      return 'ไม้จำลองของระบบเปิดครบ ' + gold.systemPositions.length + ' ช่อง' +
+        (goldHistoryAnswered(record.snapshot.headline) ? '' : ' · ยังไม่เปิดไม้ใหม่');
     }
     return gold.reason ?? 'พัก · ข้อมูล H4/D1 ไม่ครบ';
   }
@@ -77,6 +86,7 @@ function HistoryItem({view, selected, onSelect}: {view: DeskHistoryEntry; select
   const {record, followUp, anchorLoaded, expiredSinceClick} = view;
   const snapshot = record.snapshot;
   const levels = historyLevelSummary(record);
+  const shown = goldHistoryDisplay(record);
   const context = record.context;
   const anchorText = (day.format(record.anchorBarTime * 1000) === day.format(record.asOf * 1000)
     ? '' : day.format(record.anchorBarTime * 1000) + ' ') + clock.format(record.anchorBarTime * 1000);
@@ -85,15 +95,16 @@ function HistoryItem({view, selected, onSelect}: {view: DeskHistoryEntry; select
       data-history-record data-history-id={record.id} data-history-status={snapshot.status}
       data-history-ordinal={record.ordinal} data-history-anchor-time={record.anchorBarTime}
       data-anchor-loaded={anchorLoaded ? 'true' : 'false'} data-follow-up-state={followUp.state}
-      onClick={onSelect} aria-label={'เปิดผลเดิม #' + record.ordinal + ' · ' + statusLabel[snapshot.status] +
+      onClick={onSelect} aria-label={'เปิดผลเดิม #' + record.ordinal + ' · ' +
+        (shown.status === 'PRACTICE' ? practiceLabel : statusLabel[shown.status]) +
         ' · ' + ictMs(record.clickedAt)}>
       <span className="desk-history-item-head">
         <span className="desk-history-ordinal">#{record.ordinal}</span>
-        <strong className="desk-history-status" data-state={snapshot.status}>{snapshot.status}</strong>
+        <strong className="desk-history-status" data-state={shown.status}>{deskHistoryStatusText(shown.status)}</strong>
         <time>{ictMs(record.clickedAt)}</time>
       </span>
-      <strong className="desk-history-headline">{snapshot.headline}</strong>
-      <span className="desk-history-reason">{snapshot.shortReason}</span>
+      <strong className="desk-history-headline">{shown.headline}</strong>
+      <span className="desk-history-reason">{shown.text(snapshot.shortReason)}</span>
       {levels && <span className="desk-history-levels" data-history-levels>{levels}</span>}
       <span className="desk-history-anchor">แท่งอ้างอิง {anchorText} ICT · {tfLabel(context.timeframeSeconds)} · {modeLabel(context.mode)}
         {anchorLoaded ? '' : ' · อยู่นอกช่วงแท่งที่โหลด'}{expiredSinceClick ? ' · หมดอายุแล้ว (อ่านประวัติได้)' : ''}</span>
@@ -178,6 +189,7 @@ function HistorySnapshotView({view}: {view: DeskHistoryEntry}) {
   const s = record.snapshot;
   const focus = s.focus;
   const context = record.context;
+  const shown = goldHistoryDisplay(record);
   const reference = s.reference;
   const lines = s.chart.lines;
   return <section className="chart-analysis-history-detail" data-history-detail data-history-id={record.id}
@@ -192,15 +204,15 @@ function HistorySnapshotView({view}: {view: DeskHistoryEntry}) {
     </div>
     <div className="desk-executive" data-desk-phase={s.phase} data-desk-status={s.status} data-desk-focus-kind={focus.kind}>
       <div className="desk-executive-head">
-        <h3>{s.headline}</h3>
-        <strong className="desk-wait-chip" data-state={s.status}>{s.status}</strong>
+        <h3>{shown.headline}</h3>
+        <strong className="desk-wait-chip" data-state={shown.status}>{deskHistoryStatusText(shown.status)}</strong>
       </div>
-      <p className="desk-short-reason" data-desk-reason>{s.shortReason}</p>
-      <p className="muted" data-history-next-step><strong>ขั้นถัดไป ณ ตอนกด:</strong> {s.nextStep}</p>
+      <p className="desk-short-reason" data-desk-reason>{shown.text(s.shortReason)}</p>
+      <p className="muted" data-history-next-step><strong>ขั้นถัดไป ณ ตอนกด:</strong> {shown.text(s.nextStep)}</p>
       <section className="desk-focus" data-desk-focus data-focus-kind={focus.kind}
         data-observation-side={focus.observation?.side} aria-label="ภาพแผน ณ ตอนกด">
-        <h4 data-desk-next>{focus.title}</h4>
-        {focus.note && !focus.observation && <p className="desk-focus-note">{focus.note}</p>}
+        <h4 data-desk-next>{s.goldPlan ? shown.headline : focus.title}</h4>
+        {focus.note && !focus.observation && <p className="desk-focus-note">{shown.text(focus.note)}</p>}
         {focus.observation && <div className="desk-observation" data-desk-observation
           data-zone-low={focus.observation.side === 'upper' ? focus.observation.edgeText : focus.observation.barrierText}
           data-zone-high={focus.observation.side === 'upper' ? focus.observation.barrierText : focus.observation.edgeText}>
@@ -242,9 +254,9 @@ function HistorySnapshotView({view}: {view: DeskHistoryEntry}) {
       {s.goldPlan && <section className="desk-active-plan" data-history-gold-plan data-gold-state={s.goldPlan.state}>
         <h4>แผนทอง H4 สองแผนคู่ ณ ตอนกด</h4>
         {([['แผนหลัก', s.goldPlan.main], ['แผนสำรอง', s.goldPlan.alt]] as const).map(([title, opt]) => opt && <div key={opt.id} data-history-gold-option={opt.role}>
-          <p><strong>{title}:</strong> {opt.label} · {goldOptionSummary(opt, record.basis.pricePrecision)} · เสี่ยง {opt.riskR}R</p>
-          <p className="muted"><strong>เงื่อนไข:</strong> {opt.condition}</p>
-          <p className="muted"><strong>จุดยกเลิก:</strong> {opt.invalidation}</p>
+          <p><strong>{title}:</strong> {opt.label} · {goldOptionSummary(opt, record)} · เสี่ยง {opt.riskR}R</p>
+          <p className="muted"><strong>เงื่อนไข:</strong> {shown.text(opt.condition)}</p>
+          <p className="muted"><strong>จุดยกเลิก:</strong> {shown.text(opt.invalidation)}</p>
           {opt.sellNote && <p className="muted"><strong>ข้อควรระวัง:</strong> {opt.sellNote}</p>}
         </div>)}
         {s.goldPlan.state === 'data' && <p className="muted">{s.goldPlan.reason ?? 'โหลดแท่ง H4/D1 ไม่ครบ · ยังไม่ตัดสิน'}</p>}
@@ -300,9 +312,9 @@ function HistorySnapshotView({view}: {view: DeskHistoryEntry}) {
         <summary>เส้นและระดับที่แสดงบนกราฟ ณ ตอนกด ({lines.length})</summary>
         <ul className="chart-analysis-desk-list">{lines.map((line, index) => <li key={index}
           data-history-line={line.kind} data-low={line.low} data-high={line.high}>
-          {line.label} · {line.low === line.high ? line.low : line.low + '–' + line.high} ({line.kind})</li>)}</ul>
+          {shown.practice ? 'ซ้อม ' : ''}{line.label} · {line.low === line.high ? line.low : line.low + '–' + line.high} ({line.kind})</li>)}</ul>
       </details>}
-      <p className="desk-attribution"><strong>เหตุผล ณ ตอนกด:</strong> {s.reason}</p>
+      <p className="desk-attribution"><strong>เหตุผล ณ ตอนกด:</strong> {shown.text(s.reason)}</p>
     </div>
     <section className="desk-history-followup-block" data-history-detail-followup data-follow-up-state={followUp.state}
       aria-label="เหตุการณ์ภายหลังแยกจากผล ณ ตอนกด">
@@ -318,8 +330,8 @@ function HistorySnapshotView({view}: {view: DeskHistoryEntry}) {
 function HistoryGroupList({group, onSelect}: {group: readonly DeskHistoryEntry[]; onSelect: (id: string) => void}) {
   return <section className="desk-history-group" data-history-group>
     <p className="desk-history-group-tally" data-history-group-tally>
-      {tallyHistoryStatuses(group.map(view => view.record.snapshot.status)).map(({status, count}) =>
-        <strong key={status} className="desk-history-status" data-state={status}>{status} {count} ครั้ง</strong>)}
+      {tallyHistoryStatuses(group.map(view => goldHistoryDisplay(view.record).status)).map(({status, count}) =>
+        <strong key={status} className="desk-history-status" data-state={status}>{deskHistoryStatusText(status)} {count} ครั้ง</strong>)}
     </p>
     <ol className="desk-history-list" data-history-group-list>
       {group.map(view => <HistoryItem key={view.record.id} view={view} selected={false} onSelect={() => onSelect(view.record.id)}/>)}

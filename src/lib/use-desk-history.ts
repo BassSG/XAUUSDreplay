@@ -8,6 +8,7 @@ import {
   type DeskHistorySaveInput,
 } from './desk-history.ts';
 import {loadDeskHistoryValue, saveDeskHistoryRecord} from './storage.ts';
+import {goldHistoryDisplay} from './gold-card-display.ts';
 
 export type DeskHistoryEntry = {
   record: DeskHistoryRecord;
@@ -197,12 +198,16 @@ export function useDeskHistory(input: {
   const backToGroup = useCallback(() => setSelectedId(null), []);
   const pins = useMemo<DeskHistoryPinData[]>(() => pinsVisible ? views.filter(view => view.anchorLoaded).map(view => ({
     id: view.record.id, ordinal: view.record.ordinal, anchorTime: view.record.anchorBarTime,
-    status: view.record.snapshot.status,
+    status: goldHistoryDisplay(view.record).status,
   })) : [], [views, pinsVisible]);
-  const overlay = useMemo<DeskHistoryOverlayData | null>(() => pinsVisible && selected ? {
-    id: selected.record.id, anchorTime: selected.record.anchorBarTime, status: selected.record.snapshot.status,
-    title: selected.record.snapshot.headline, lines: selected.record.snapshot.chart.lines,
-  } : null, [selected, pinsVisible]);
+  const overlay = useMemo<DeskHistoryOverlayData | null>(() => {
+    if (!pinsVisible || !selected) return null;
+    const shown = goldHistoryDisplay(selected.record), {lines} = selected.record.snapshot.chart;
+    return {
+      id: selected.record.id, anchorTime: selected.record.anchorBarTime, status: shown.status, title: shown.headline,
+      lines: shown.practice ? lines.map(line => ({...line, tone: 'neutral' as const, label: 'ซ้อม ' + line.label})) : lines,
+    };
+  }, [selected, pinsVisible]);
 
   return {
     context: contextRef.current, contextKey, views, selectedId, selected, select, group, openPins, backToGroup, save, pins, overlay,

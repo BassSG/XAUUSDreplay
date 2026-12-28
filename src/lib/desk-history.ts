@@ -610,16 +610,19 @@ export function appendDeskHistoryRecord(existing: readonly DeskHistoryRecord[], 
   return {record, records: mergeDeskHistory(existing, [record], limit)};
 }
 
+/** How a saved press is shown: a practice-only gold plan never wears a pass or wait colour. */
+export type DeskHistoryDisplayStatus = DeskBriefStatus | 'PRACTICE';
+export const deskHistoryStatusText = (status: DeskHistoryDisplayStatus) => status === 'PRACTICE' ? 'ซ้อม' : status;
 export type DeskHistoryPinData = {
   id: string;
   ordinal: number;
   anchorTime: number;
-  status: DeskBriefStatus;
+  status: DeskHistoryDisplayStatus;
 };
 export type DeskHistoryOverlayData = {
   id: string;
   anchorTime: number;
-  status: DeskBriefStatus;
+  status: DeskHistoryDisplayStatus;
   title: string;
   lines: DeskChartLine[];
 };

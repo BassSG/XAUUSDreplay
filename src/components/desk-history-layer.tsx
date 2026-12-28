@@ -1,4 +1,4 @@
-import type {DeskHistoryOverlayData, DeskHistoryPinData} from '../lib/desk-history';
+import {deskHistoryStatusText, type DeskHistoryOverlayData, type DeskHistoryPinData} from '../lib/desk-history';
 import {groupHistoryPins} from '../lib/history-pin-groups';
 import type {DeskChartLine} from '../lib/desk-watch-brief';
 
@@ -6,7 +6,7 @@ const clock = new Intl.DateTimeFormat('th-TH', {
   timeZone: 'Asia/Bangkok', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
 });
 const statusColor: Record<string, string> = {
-  PASS: '#86efac', WAIT: '#f3d082', REJECT: '#ffa8af', 'NO-TRADE': '#cbd5e1',
+  PASS: '#86efac', WAIT: '#f3d082', REJECT: '#ffa8af', 'NO-TRADE': '#cbd5e1', PRACTICE: '#a8b3c2',
 };
 /** Outline of a badge that stands for presses with different statuses, so no single status colours it. */
 const mixedColor = '#94a3b8';
@@ -59,8 +59,8 @@ export function ChartHistoryPins({pins, selectedId, width, height, rightInset, k
   return <g className="chart-history-pins" data-history-pins>
     {groups.map(({latest, anchor, anchorX, ids, count, tally, label, selected, badgeX, badgeW}) => {
       const color = tally.length > 1 ? mixedColor : statusColor[latest.status] ?? '#f3d082';
-      const fullLabel = '#' + latest.ordinal + ' ' + latest.status + ' ' + clock.format(latest.anchorTime * 1000);
-      const statuses = tally.map(item => item.status + ' ' + item.count).join(' · ');
+      const fullLabel = '#' + latest.ordinal + ' ' + deskHistoryStatusText(latest.status) + ' ' + clock.format(latest.anchorTime * 1000);
+      const statuses = tally.map(item => deskHistoryStatusText(item.status) + ' ' + item.count).join(' · ');
       const groupLabel = count + ' ครั้ง · ' + statuses + ' · ล่าสุด ' + fullLabel;
       const centerX = badgeX + badgeW / 2;
       const stemX = Math.max(6, Math.min(width - rightInset - 6, anchorX));
@@ -146,7 +146,7 @@ export function ChartHistoryOverlayMarks({overlay, width, height, rightInset, yA
       paintOrder="stroke" stroke="#10151d" strokeWidth={3}>{'ประวัติ · ' + line.label}</text>)}
     <text x={right} y={Math.max(14, height - 6)} textAnchor="end" fill="#cbd5e1" fontSize={9.5} fontWeight={600}
       paintOrder="stroke" stroke="#10151d" strokeWidth={3}>
-      {'ประวัติ ณ ตอนกด · ' + overlay.status + ' · ' + clock.format(overlay.anchorTime * 1000) + ' ICT'}
+      {'ประวัติ ณ ตอนกด · ' + deskHistoryStatusText(overlay.status) + ' · ' + clock.format(overlay.anchorTime * 1000) + ' ICT'}
     </text>
   </g>;
 }
