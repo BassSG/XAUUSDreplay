@@ -38,7 +38,7 @@
 .magic-card-tools {display: flex; flex: none; gap: 2px;}
 .magic-card .magic-card-tools button {width: 32px; min-height: 32px; padding: 0; border-color: transparent; background: none; color: #a9b8ca;}
 .magic-card .magic-card-tools button:hover {background: #243044; color: #fff;}
-.magic-card-status {display: flex; align-items: baseline; gap: 7px; color: #b9c7d8; font-size: 13px;}
+.magic-card-status {display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 7px; color: #b9c7d8; font-size: 13px;}
 .magic-card-status i {flex: none; width: 8px; height: 8px; border-radius: 50%; background: #f3d082;}
 .magic-card-status:is([data-state='active'], [data-state='tp1'], [data-state='tp2']) i {background: #3bd1ad;}
 .magic-card-status:is([data-state='stopped'], [data-state='cancelled'], [data-state='missed']) i {background: #ef6b79;}
@@ -180,7 +180,9 @@
 .magic-system-positions li b {color: #dfe7f1; font-size: 12.5px;}
 .magic-system-positions li small {color: #93a4ba; font-size: 11.5px;}
 .magic-system-positions li p {color: #c9d5e4; font-size: 12px;}
-.magic-codex-stance {display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px;}
+.magic-codex-stance {display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-size: 12px;}
+.magic-codex-stance .magic-codex-time {margin-left: auto;}
+.magic-codex-choice {flex: 0 0 100%;}
 .magic-codex-stance b {padding: 1px 7px; border-radius: 5px; background: #4a3d1c; color: #f3d082;}
 .magic-codex[data-stance='play'] .magic-codex-stance b {background: #14594b; color: #a9f2e3;}
 .magic-codex[data-stance='avoid'] .magic-codex-stance b {background: #43232b; color: #ffb3b9;}
@@ -226,8 +228,10 @@
 .magic-more {flex: none; font-size: 12.5px;}
 .magic-more summary {padding: 4px 0; color: #a9b8ca; cursor: pointer;}
 .magic-more[open] {display: grid; gap: 7px;}
-.magic-dock .magic-dock-codex {flex: 0 0 100%; justify-content: space-between; min-height: 28px; padding: 2px 5px;}
-.magic-dock-codex span {overflow: hidden; min-width: 0; text-overflow: ellipsis; white-space: nowrap;}
+.magic-dock .magic-dock-codex {flex: 0 0 100%; justify-content: space-between; min-height: 28px; padding: 2px 5px; gap: 4px 8px;}
+.magic-dock .magic-dock-codex:has(button) {flex-wrap: wrap;}
+.magic-dock-codex span {flex: 1; overflow: hidden; min-width: 0; text-overflow: ellipsis; white-space: nowrap;}
+.magic-codex-time {flex: none; color: #9fb0c5; font-size: 11.5px; white-space: nowrap; font-variant-numeric: tabular-nums;}
 .magic-dock .magic-dock-codex svg {animation: magic-spin .9s linear infinite;}
 .magic-dock:has(.magic-dock-codex, .magic-dock-problem) {flex-wrap: wrap;}
 /* A failure needs its whole reason and every way on, so the text takes its own row above the buttons. */
@@ -245,7 +249,6 @@
 .magic-dock .magic-codex-unsaved {flex: 0 0 100%; box-sizing: border-box; align-items: flex-start; padding: 5px 8px; font-size: 12px;}
 .magic-dock .magic-codex-unsaved svg {color: inherit; animation: none;}
 .magic-codex-pair:focus-visible {outline: 2px solid #e5c688; outline-offset: -2px;}
-.magic-codex-same {color: #f3d082; font-size: 12px; font-weight: 700;}
 /* The replaced pairing was not confirmed as revoked: a strip above the answer, closed by the trader. */
 .magic-codex-unrevoked {display: flex; flex: none; align-items: flex-start; gap: 6px; margin: 0; padding: 5px 8px; border: 1px solid #7a5a2a; border-radius: 8px; background: #2a2114; color: #ffc9a3; font-size: 12px; line-height: 1.45; overflow-wrap: anywhere;}
 .magic-codex-unrevoked > svg {flex: none; margin-top: 2px;}

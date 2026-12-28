@@ -22,7 +22,16 @@ export function CodexUnrevoked({message, onClose}: {message?: string; onClose: (
     <button type="button" aria-label="ปิดข้อความเพิกถอน" title="ปิดข้อความ" onClick={onClose}><X size={14} aria-hidden="true"/></button></p> : null;
 }
 
-export const codexSameAnswerText = 'แท่งปิดเดิม · ใช้คำตอบเดิม (ไม่ส่งซ้ำ)';
+const bangkokClock = new Intl.DateTimeFormat('th-TH', {
+  timeZone: 'Asia/Bangkok', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+});
+
+/** Thai wall-clock time when Codex answered. In Replay, labels it distinctly from the chart clock. */
+export function codexAnalyzedLabel(answeredAt?: number, mode?: 'live' | 'replay'): string | undefined {
+  if (typeof answeredAt !== 'number' || !Number.isFinite(answeredAt) || answeredAt <= 0) return undefined;
+  const hhmm = bangkokClock.format(new Date(answeredAt));
+  return mode === 'replay' ? `วิเคราะห์เมื่อ ${hhmm} (เวลาจริง)` : `วิเคราะห์เมื่อ ${hhmm}`;
+}
 
 /** Filled into the pairing form of a new device. Only a starting value: it can be edited, and a stored pairing keeps its own address. */
 const defaultVpsUrl = 'https://win-q8884bo9dqs.tail70c5e1.ts.net:8444';
@@ -116,13 +125,14 @@ export function CodexProblem({pair, message, requestId, onAsk, onPairMode, onRul
   </div>;
 }
 
-export function CodexAnswerView({headline, summary, reasons, stance, choiceLabel, watchTitle, watch, caution, model, seconds, requestId, stale, note, onAsk, onUnpaired, onUnrevoked}: {
+export function CodexAnswerView({headline, summary, reasons, stance, choiceLabel, watchTitle, watch, caution, model, seconds, requestId, answeredAt, mode, stale, onAsk, onUnpaired, onUnrevoked}: {
   headline: string; summary: string; reasons?: string[]; stance?: 'play' | 'wait' | 'avoid'; choiceLabel?: string; watchTitle: string; watch: string[]; caution: string;
-  model?: string; seconds?: number; requestId?: string; stale: boolean; note?: string; onAsk: () => void; onUnpaired?: (note?: string) => void;
+  model?: string; seconds?: number; requestId?: string; answeredAt?: number; mode?: 'live' | 'replay'; stale: boolean; onAsk: () => void; onUnpaired?: (note?: string) => void;
   onUnrevoked?: (message: string) => void;
 }) {
   const [unpairing, setUnpairing] = useState(false);
   const stanceLabel = stance === 'play' ? 'เล่นได้' : stance === 'avoid' ? 'ยังไม่เล่น' : stance === 'wait' ? 'รอเงื่อนไข' : undefined;
+  const analyzed = codexAnalyzedLabel(answeredAt, mode);
   async function handleUnpair() {
     if (unpairing) return;
     setUnpairing(true);
@@ -136,8 +146,8 @@ export function CodexAnswerView({headline, summary, reasons, stance, choiceLabel
   return <div className="magic-codex" data-phase="done" data-stale={stale || undefined} data-stance={stance}>
     {stale && <p className="magic-codex-stale" role="status"><b>คำตอบเก่า</b><span>แผนหรือเวลาเปลี่ยนแล้ว</span>
       <button type="button" onClick={onAsk}><RotateCcw size={14}/>ถาม Codex ใหม่</button></p>}
-    {note && <p className="magic-codex-same" role="status">{note}</p>}
-    {stanceLabel && <p className="magic-codex-stance"><b>{stanceLabel}</b>{choiceLabel && <span>{choiceLabel}</span>}</p>}
+    {stanceLabel ? <p className="magic-codex-stance"><b>{stanceLabel}</b>{analyzed && <small className="magic-codex-time">{analyzed}</small>}{choiceLabel && <span className="magic-codex-choice">{choiceLabel}</span>}</p>
+      : analyzed && <p className="magic-codex-stance"><small className="magic-codex-time">{analyzed}</small></p>}
     <p className="magic-codex-title">{headline}</p>
     {summary && <p>{summary}</p>}
     {reasons && reasons.length > 0 && <div><h3>เหตุผล</h3><ul>{reasons.map(item => <li key={item}>{item}</li>)}</ul></div>}

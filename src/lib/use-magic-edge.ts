@@ -10,7 +10,7 @@ import {MAGIC_EDGE, evaluateMagicEdge, magicEdgeBars, magicEdgeDrawings, magicEd
 const keptScopes = 8, loadMs = 10000, settleMs = 10000, minute = 60000;
 const compact = '(max-width: 720px), (orientation: landscape) and (max-height: 500px) and (pointer: coarse)';
 export type MagicEdgeView = {id: number; asOf: number; mode: ChartAnalysis['mode']; phase: 'loading' | 'ready';
-  choice: 'main' | 'alt'; hidden: boolean; collapsed: boolean; source?: MagicEdgeSource};
+  choice: 'main' | 'alt'; hidden: boolean; collapsed: boolean; livePrice?: number; source?: MagicEdgeSource};
 export type MagicEdgeStartResult = {used: false} | {used: true; plan: MagicEdge | undefined; asOf: number; stale?: boolean};
 type Load = {id: number; chart: ChartAnalysis; loadContext: NonNullable<MagicStart['loadContext']>};
 
@@ -65,14 +65,15 @@ export function useMagicEdge(scope: string, now: number, bars: readonly Bar[], f
 
   /** False (`{used: false}`) when this chart needs the zone plan instead: another symbol, too little history, or the trader asked for it.
    *  Only the trader's own choice keeps the gold plan, for the other timeframes. */
-  async function start({chart, loadContext}: MagicStart): Promise<MagicEdgeStartResult> {
+  async function start({chart, livePrice, loadContext}: MagicStart): Promise<MagicEdgeStartResult> {
     const target = scope, wantsZones = skip.current;
     skip.current = false;
     if (wantsZones) return {used: false};
     if (!loadContext || chart.symbol?.toUpperCase() !== 'XAUUSD' || chart.calendar === 'utc') { remove(target); return {used: false}; }
     const id = --run.current, load = {id, chart, loadContext};
+    const quote = chart.mode === 'live' && typeof livePrice === 'number' && Number.isFinite(livePrice) && livePrice > 0 ? livePrice : undefined;
     setViews(current => ({...Object.fromEntries(Object.entries(current).filter(([key]) => key !== target).slice(1 - keptScopes)),
-      [target]: {id, asOf: chart.asOf, mode: chart.mode, phase: 'loading', choice: 'main', hidden: false, collapsed: matchMedia(compact).matches}}));
+      [target]: {id, asOf: chart.asOf, mode: chart.mode, phase: 'loading', choice: 'main', hidden: false, collapsed: matchMedia(compact).matches, livePrice: quote}}));
     loads.current[target] = load;
     const source = await loadSource(load, chart.asOf);
     if (loads.current[target]?.id !== id) return {used: true, plan: undefined, asOf: chart.asOf, stale: true};
@@ -129,8 +130,9 @@ export function useMagicEdge(scope: string, now: number, bars: readonly Bar[], f
     void isVpsPaired().then(paired => { if (!paired) go(); });
     return () => { left = true; clearTimeout(timer); };
   }, [settling, view?.id]);
+  const liveQuote = view?.mode === 'live' ? (feed?.livePrice ?? view.livePrice) : undefined;
   const question = view?.phase === 'ready' && plan && plan.state !== 'data' && known && !settling
-    ? goldQuestion(plan, known, view.mode === 'replay' ? clock : undefined) : undefined;
+    ? goldQuestion(plan, known, view.mode === 'replay' ? clock : undefined, liveQuote) : undefined;
   const shown = view && view.id !== covered;
   const codex = useCodexOpinion(scope, shown ? view.id : undefined, shown ? question : undefined);
 

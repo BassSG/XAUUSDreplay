@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {buildMagicBasis, magicBarsAfter, magicGoodText, magicInputSchema, magicNoTrade, magicZoneWhen, magicReadingSchema, magicSetupNow, repeatMagicReading, scoreMagicSetup, systemMagicReading, trackMagicSetup,
+import * as magicPlan from '../src/lib/magic-plan.ts';
+import {buildMagicBasis, magicBarsAfter, magicGoodText, magicInputSchema, magicNoTrade, magicZoneWhen, magicReadingSchema, magicSetupNow, scoreMagicSetup, systemMagicReading, trackMagicSetup,
   verifiedMagicText, verifyMagicAnswer} from '../src/lib/magic-plan.ts';
 import {drawingsBesidePlan, magicDrawings, magicFramePeriods, magicInput, magicMarks} from '../src/lib/magic-source.ts';
 import {OPENROUTER_MODEL, OPENROUTER_URL, answerMagic, magicMessages, readMagic} from '../server/magic-plan.ts';
@@ -140,17 +141,13 @@ test('a gold plan starts at 100 and loses the tested points for each gap', () =>
   assert.equal(magicGoodText(plan, at({}, 'down')), 'M15 หนุน Buy · โซนเอาอยู่มาแล้ว 2 ครั้ง');
 });
 
-test('pressing again on the same candles keeps the AI choice; new candles ask again', () => {
-  const before = {input: input(), basis, reading: verifyMagicAnswer(good(), basis, 'm')};
-  assert.ok(before.reading?.alt);
-  const again = input({asOf: input().asOf + 5, price: input().price + .01}), next = buildMagicBasis(again);
-  const kept = repeatMagicReading(before, again, next);
-  const same = (id, other) => assert.equal(next.setups.find(item => item.id === id).entry, basis.setups.find(item => item.id === other).entry);
-  same(kept.main, before.reading.main);
-  same(kept.alt, before.reading.alt);
-  assert.equal(repeatMagicReading(before, input({bars: input().bars.slice(1)}), basis), null);
-  assert.equal(repeatMagicReading({...before, reading: systemMagicReading(basis)}, input(), basis), null);
-  assert.equal(repeatMagicReading(undefined, input(), basis), null);
+test('zone plan removes repeatMagicReading reuse helper and recomputes basis with latest price on the same closed candles', () => {
+  assert.equal('repeatMagicReading' in magicPlan, false, 'unused repeatMagicReading helper must be removed');
+  const again = input({asOf: input().asOf + 5, price: input().price + 2});
+  const next = buildMagicBasis(again);
+  assert.ok(next?.setups.length);
+  assert.equal(next.price, again.price);
+  assert.equal(next.asOf, again.asOf);
 });
 
 test('a wick from before the press cannot trigger the plan', () => {

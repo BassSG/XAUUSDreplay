@@ -1,7 +1,7 @@
 import {useEffect, useMemo, useRef, useState} from 'react';
 import type {Bar, Drawing} from './engine.ts';
 import {analysisPeriods, type AnalysisPeriod, type ChartAnalysis, type ChartAnalysisContextSource} from './chart-analysis.ts';
-import {MAGIC_LIMITS, buildMagicBasis, magicTimeframe, repeatMagicReading, systemMagicReading, type MagicBasis, type MagicInput,
+import {MAGIC_LIMITS, buildMagicBasis, magicTimeframe, systemMagicReading, type MagicBasis, type MagicInput,
   type MagicReading, type MagicSetup} from './magic-plan.ts';
 import {magicFramePeriods, magicInput} from './magic-source.ts';
 import {useMagicEdge} from './use-magic-edge.ts';
@@ -18,7 +18,7 @@ export type PaperFeed = {key: string; symbol: string; timeframeSeconds: number; 
   /** False while the chart shows backup or archive bars instead of its own session. */
   active?: boolean; settledThrough?: number;
   /** Live only: the newest closed 1m candles, the same ones whatever timeframe is open, and whether trading has stopped after them. */
-  minutes?: readonly Bar[]; marketClosed?: boolean;
+  minutes?: readonly Bar[]; marketClosed?: boolean; livePrice?: number;
   /** Replay only: the finest tape candles cut at the Replay cursor, identical across every timeframe (1m..D1). */
   subBars?: {bars: readonly Bar[]; seconds: number};
   /** Live only: the first quote or the minutes back to the last H4 candle are still on their way, so that candle may not count as closed yet. */
@@ -35,9 +35,9 @@ export type MagicStartOutcome = {kind: 'gold'; plan: MagicEdge | undefined; asOf
 export type MagicView = {
   id: number; asOf: number; mode: ChartAnalysis['mode']; lastBarTime: number;
   phase: 'frames' | 'thinking' | 'ready' | 'failed';
-  barCount: number; frames: string[]; missing: string[]; input?: MagicInput; basis?: MagicBasis; reading?: MagicReading; repeated?: boolean; error?: string;
+  barCount: number; frames: string[]; missing: string[]; input?: MagicInput; basis?: MagicBasis; reading?: MagicReading; error?: string;
   /** Codex has not answered: the card asks to pair with VPS, or says why, until the trader asks for the rule plan. */
-  codex?: 'pair' | 'failed'; codexErrorCode?: string; requestId?: string; showRules?: boolean; seconds?: number;
+  codex?: 'pair' | 'failed'; codexErrorCode?: string; requestId?: string; showRules?: boolean; seconds?: number; answeredAt?: number;
   choice: 'main' | 'alt'; hidden: boolean; collapsed: boolean;
   /** Drawing group per plan, so undo on the chart also undoes the pinned state. */
   pinned: Record<string, string>;
@@ -94,12 +94,13 @@ export function useMagicPlan(scope: string, now: number, bars: readonly Bar[], c
   }, [queue, chartKey]);
   const queued = queue?.chartKey === chartKey ? queue.state : undefined;
   const run = useRef(0);
+  const latest = useRef<Record<string, number>>({});
   // Counts the Codex reads of each chart. Only the latest may change the card, and opening the pairing form drops it too.
   const reads = useRef<Record<string, number>>({});
   // Without a pairing no answer stays on a card, whichever card or chart the unpair was pressed on.
   const unpaired = kept?.phase === 'ready' && !kept.codex && kept.reading?.source === 'ai' && !getPairedVps();
   const zones = useMemo<MagicView | undefined>(() => !unpaired || !kept?.basis ? kept
-    : {...kept, reading: systemMagicReading(kept.basis), codex: 'pair', codexErrorCode: 'not_paired', error: undefined, requestId: undefined, repeated: undefined},
+    : {...kept, reading: systemMagicReading(kept.basis), codex: 'pair', codexErrorCode: 'not_paired', error: undefined, requestId: undefined, answeredAt: undefined},
   [kept, unpaired]);
   const view = edge.view ? undefined : zones;
   /** What the VPS could not confirm about a replaced pairing. It stays until closed, on whichever card is open. */
@@ -184,17 +185,17 @@ export function useMagicPlan(scope: string, now: number, bars: readonly Bar[], c
   async function read(target: string, id: number, input: MagicInput, basis: MagicBasis) {
     const turn = reads.current[target] = (reads.current[target] ?? 0) + 1;
     const settle = (part: Partial<MagicView>) => { if (reads.current[target] === turn) change(target, id, part); };
-    change(target, id, {phase: 'thinking', error: undefined, codex: undefined, codexErrorCode: undefined, requestId: undefined, showRules: false});
+    change(target, id, {phase: 'thinking', reading: undefined, seconds: undefined, answeredAt: undefined, error: undefined, codex: undefined, codexErrorCode: undefined, requestId: undefined, showRules: false});
     // Without Codex only the rule plan exists, and it is never shown as an AI answer.
     const rules = (codex: 'pair' | 'failed', error?: string, codexErrorCode?: string, requestId?: string) =>
-      settle({phase: 'ready', reading: systemMagicReading(basis), codex, error, codexErrorCode, requestId});
+      settle({phase: 'ready', reading: systemMagicReading(basis), codex, error, codexErrorCode, requestId, answeredAt: undefined});
     const paired = await isVpsPaired();
     // The pairing form or a newer press took over while the pairing was read.
     if (reads.current[target] !== turn) return;
     if (!paired) return rules('pair', undefined, 'not_paired');
     try {
       const answer = await askZone(input);
-      settle({phase: 'ready', reading: answer.value, seconds: answer.seconds, requestId: answer.requestId});
+      settle({phase: 'ready', reading: answer.value, seconds: answer.seconds, requestId: answer.requestId, answeredAt: answer.answeredAt});
     } catch (error) {
       const code = error instanceof CodexError ? error.code : 'codex_failed';
       const requestId = error instanceof CodexError ? error.requestId : undefined;
@@ -205,17 +206,20 @@ export function useMagicPlan(scope: string, now: number, bars: readonly Bar[], c
 
   /** This chart's zone plan, and those opened over the same gold plan on its other timeframes. */
   function closeZones(target = scope) {
+    delete latest.current[target];
     setViews(current => Object.fromEntries(Object.entries(current).filter(([key, item]) => key !== target && item.over?.scope !== goldScope)));
   }
 
   async function start(press: MagicStart): Promise<MagicStartOutcome> {
     const {chart, bars, drawings, livePrice, loadContext} = press;
-    const target = scope, id = ++run.current, before = view, over = gold.view && {scope: goldScope, id: gold.view.id};
+    const target = scope, id = ++run.current, over = gold.view && {scope: goldScope, id: gold.view.id};
+    latest.current[target] = id;
     unseen.current = true;
     setQueue(undefined);
     // Gold uses the plan that held up in the backtest; zones remain for other symbols and short histories.
     const goldOutcome = await edge.start(press);
     if (goldOutcome.used) { closeZones(target); return {kind: 'gold', plan: goldOutcome.plan, asOf: goldOutcome.asOf, stale: goldOutcome.stale}; }
+    if (latest.current[target] !== id) return {kind: 'zone'};
     const base = magicInput(chart, bars, drawings, [], livePrice);
     setViews(current => {
       const others = Object.entries(current).filter(([key]) => key !== target).slice(1 - keptScopes);
@@ -251,11 +255,10 @@ export function useMagicPlan(scope: string, now: number, bars: readonly Bar[], c
       return {kind: 'zone'};
     }
     const shown = input.frames.map(frame => magicTimeframe(frame.timeframeSeconds));
+    if (latest.current[target] !== id) return {kind: 'zone'};
     change(target, id, {input, basis, frames: shown,
       missing: frames.map(frame => magicTimeframe(frame.timeframeSeconds)).filter(name => !shown.includes(name))});
-    const same = repeatMagicReading(before, input, basis);
-    if (same) change(target, id, {phase: 'ready', reading: same, repeated: true, seconds: before!.seconds, requestId: before!.requestId});
-    else await read(target, id, input, basis);
+    await read(target, id, input, basis);
     return {kind: 'zone'};
   }
 
@@ -266,7 +269,7 @@ export function useMagicPlan(scope: string, now: number, bars: readonly Bar[], c
       const shown = current[scope];
       // Without candles yet there is nothing to ask about: the press reaches the form by itself.
       if (!shown?.basis) return current;
-      return {...current, [scope]: {...shown, phase: 'ready', reading: systemMagicReading(shown.basis), repeated: undefined,
+      return {...current, [scope]: {...shown, phase: 'ready', reading: systemMagicReading(shown.basis), answeredAt: undefined,
         codex: 'pair', error: note, codexErrorCode: 'not_paired', requestId: undefined, showRules: false}};
     });
   }

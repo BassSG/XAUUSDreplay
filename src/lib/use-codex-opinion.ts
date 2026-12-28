@@ -17,9 +17,9 @@ export function visibleCodexAnswer(ask: CodexAsk | undefined) {
 }
 
 /**
- * Codex's reading of the gold plan from the private VPS helper. It is asked once per press;
- * duplicate clicks while in flight are ignored, and an answer about an earlier plan is marked old.
- * Every timeframe shows the same gold plan, so a press there takes the answer another chart has or still waits for.
+ * Codex's reading of the gold plan from the private VPS helper. Every press after a finished answer asks fresh
+ * with the latest plan and price; duplicate clicks while in flight wait for that request, and an answer about an
+ * earlier plan is marked old. Switching timeframes keeps the latest answer without asking again.
  * Opening the pairing form drops the request on its way, so its answer cannot cover the form.
  */
 export function useCodexOpinion(scope: string, viewId: number | undefined, question: {payload: GoldPlan; key: string} | undefined) {
@@ -53,6 +53,7 @@ export function useCodexOpinion(scope: string, viewId: number | undefined, quest
       const shown = charts().map(chart => [chart, {viewId: pressed.current[chart], key, seq, showRules: false, ...part}]);
       setAsks(all => ({...all, ...Object.fromEntries(shown)}));
     };
+    if (getPairedVps()) show({phase: 'asking'});
     const paired = await isVpsPaired();
     // A newer question or the pairing form took over while the pairing was read.
     if (!charts().length) return;
@@ -90,12 +91,7 @@ export function useCodexOpinion(scope: string, viewId: number | undefined, quest
 
   useEffect(() => {
     if (viewId === undefined || !question || pressed.current[scope] === viewId) return;
-    // The same plan pressed again, on this chart or another timeframe, keeps the answer it already has.
-    const same = Object.values(asks).filter(item => item.phase === 'done' && item.key === question.key).sort((a, b) => b.seq - a.seq)[0];
-    if (same) {
-      pressed.current[scope] = viewId;
-      setAsks(all => ({...all, [scope]: {...same, viewId}}));
-    } else void ask();
+    void ask();
   }, [scope, viewId, question?.key]);
 
   return {

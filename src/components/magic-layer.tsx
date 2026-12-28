@@ -5,7 +5,7 @@ import type {MagicPlan, MagicView} from '../lib/use-magic-plan';
 import './magic.css';
 import {MagicScene, useOverlay} from './magic-scene';
 import {layoutScene, zoneScene, type Frame} from '../lib/magic-chart-layout';
-import {CodexAnswerView, CodexPairAgain, CodexProblem, CodexUnrevoked, CodexUnsaved, codexSameAnswerText, codexWaitingText} from './magic-codex';
+import {CodexAnswerView, CodexPairAgain, CodexProblem, CodexUnrevoked, CodexUnsaved, codexAnalyzedLabel, codexWaitingText} from './magic-codex';
 
 export type MagicChartProps = {plan: MagicPlan; onPin: () => void; onRun: () => void};
 
@@ -124,15 +124,15 @@ export function MagicCard({magic, progress, pinned, narrow, time, label, entry, 
   const askAgain = () => { plan.edge.preferZones(); magic.onRun(); };
   // A collapsed card shows no answer box, so what must be known about the answer gets its own line.
   const answered = view.phase === 'ready' && !held && setup && progress ? ai : undefined;
-  // Asked again on the same candles: nothing was sent. An ended plan is still marked old, so both can show.
-  const same = view.repeated && !moved ? codexSameAnswerText : undefined;
+  const analyzed = ai ? codexAnalyzedLabel(view.answeredAt, view.mode) : undefined;
+  const busyText = view.phase === 'thinking' ? codexWaitingText : 'กำลังอ่านกราฟ…';
   const unrevoked = <CodexUnrevoked message={plan.revokeNote} onClose={() => plan.noteRevoke()}/>;
   const problem = view.phase === 'ready' && held && <CodexProblem pair={held === 'pair'} message={view.error} requestId={view.requestId} onAsk={plan.retry} onPairMode={plan.openPair} onRules={plan.showRules}/>;
 
   if (narrow && view.collapsed && held !== 'pair') {
     const over = !progress || ['tp2', 'stopped', 'cancelled', 'missed'].includes(progress.state);
     return <section ref={plan.reveal} className="magic-dock" aria-label="แผนจากปุ่มวิเศษ" style={{left: style.left, bottom: style.bottom, width: style.width}}>
-      {plan.busy && <p role="status"><Loader2 size={16} aria-hidden="true"/>กำลังอ่านกราฟ…</p>}
+      {plan.busy && <p role="status"><Loader2 size={16} aria-hidden="true"/>{busyText}</p>}
       {view.phase === 'failed' && <><p role="alert">{view.error}</p>
         <button type="button" onClick={magic.onRun}><RotateCcw size={15}/>ลองใหม่</button></>}
       {view.phase === 'ready' && held && <><p className="magic-dock-problem" role="alert">{view.error}</p>
@@ -157,8 +157,8 @@ export function MagicCard({magic, progress, pinned, narrow, time, label, entry, 
           onClick={plan.toggleCollapsed}><ChevronUp size={18}/></button>
       </>}
       <button type="button" className="magic-dock-tool" aria-label="ปิดแผน" title="ปิดแผน" onClick={plan.close}><X size={17}/></button>
-      {answered && stale && <p className="magic-dock-codex" role="status"><span>{'คำตอบเก่า · ' + answered.headline}</span><button type="button" onClick={askAgain}>ถามใหม่</button></p>}
-      {answered && same && <p className="magic-dock-codex" role="status"><span>{same}</span></p>}
+      {answered && stale && <p className="magic-dock-codex" role="status"><span>{'คำตอบเก่า · ' + answered.headline}</span>{analyzed && <small className="magic-codex-time">{analyzed}</small>}<button type="button" onClick={askAgain}>ถามใหม่</button></p>}
+      {answered && !stale && analyzed && <p className="magic-dock-codex" role="status"><span>{'Codex · ' + answered.headline}</span><small className="magic-codex-time">{analyzed}</small></p>}
       <CodexUnsaved/>
       {unrevoked}
     </section>;
@@ -178,22 +178,22 @@ export function MagicCard({magic, progress, pinned, narrow, time, label, entry, 
     </header>
     {held !== 'pair' && <CodexUnsaved/>}
     {unrevoked}
-    {plan.busy &&(view.collapsed ? <p className="magic-card-status" role="status">กำลังอ่านกราฟ…</p> : <Scanning view={view}/>)}
+    {plan.busy && (view.collapsed ? <p className="magic-card-status" role="status">{busyText}</p> : <Scanning view={view}/>)}
     {view.phase === 'failed' && <div className="magic-card-failed" role="alert"><p>{view.error}</p>
       <button type="button" onClick={magic.onRun}><RotateCcw size={15}/>ลองใหม่</button></div>}
     {problem}
     {view.phase === 'ready' && !held && ai && !setup && <CodexAnswerView headline={ai.headline} summary={ai.story} watchTitle="เหตุผล" watch={ai.why}
-      caution={ai.caution} model={ai.model} seconds={view.seconds} requestId={view.requestId} stale={false} onAsk={askAgain} onUnpaired={plan.openPair} onUnrevoked={plan.noteRevoke}/>}
+      caution={ai.caution} model={ai.model} seconds={view.seconds} requestId={view.requestId} answeredAt={view.answeredAt} mode={view.mode} stale={false} onAsk={askAgain} onUnpaired={plan.openPair} onUnrevoked={plan.noteRevoke}/>}
     {view.phase === 'ready' && !held && basis && reading && setup && progress && <>
       {noTrade ? <div className="magic-where" role="status"><b>No trade</b><span>{noTrade}</span></div>
         : <p className="magic-card-status" role="status" data-state={progress.state}><i aria-hidden="true"/>{magicProgressText(setup, progress.state)}</p>}
       {when && <p className="magic-zone-when"><Clock size={14} aria-label="ได้เข้าตอนไหน"/><span>{when}</span></p>}
-      {view.collapsed && answered && stale && <div className="magic-card-retry"><p className="magic-card-status" role="status">{'คำตอบเก่า · ' + answered.headline}</p>
+      {view.collapsed && answered && stale && <div className="magic-card-retry"><p className="magic-card-status" role="status"><span>{'คำตอบเก่า · ' + answered.headline}</span>{analyzed && <small className="magic-codex-time">{analyzed}</small>}</p>
         <button type="button" onClick={askAgain}>ถามใหม่</button></div>}
-      {view.collapsed && answered && same && <p className="magic-card-status" role="status">{same}</p>}
+      {view.collapsed && answered && !stale && analyzed && <p className="magic-card-status" role="status"><span>{'Codex · ' + answered.headline}</span><small className="magic-codex-time">{analyzed}</small></p>}
       {!view.collapsed && <>
         {ai && <CodexAnswerView headline={ai.headline} summary={ai.story} watchTitle="ทำไมเลือกแผนนี้" watch={ai.why} caution={ai.caution}
-          model={ai.model} seconds={view.seconds} requestId={view.requestId} stale={stale} note={same} onAsk={askAgain} onUnpaired={plan.openPair} onUnrevoked={plan.noteRevoke}/>}
+          model={ai.model} seconds={view.seconds} requestId={view.requestId} answeredAt={view.answeredAt} mode={view.mode} stale={stale} onAsk={askAgain} onUnpaired={plan.openPair} onUnrevoked={plan.noteRevoke}/>}
         <dl className="magic-levels">
           <div data-kind="entry"><dt>เข้า</dt><dd>{p(setup.entry)}</dd></div>
           <div data-kind="stop"><dt>SL</dt><dd>{p(setup.stop)}</dd></div>
