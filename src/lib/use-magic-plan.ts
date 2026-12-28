@@ -37,6 +37,8 @@ export type MagicView = {
   choice: 'main' | 'alt'; hidden: boolean; collapsed: boolean;
   /** Drawing group per plan, so undo on the chart also undoes the pinned state. */
   pinned: Record<string, string>;
+  /** The gold plan this zone plan was opened over. That one stays, for the other timeframes. */
+  over?: {scope: string; id: number};
 };
 export type MagicPlan = ReturnType<typeof useMagicPlan>;
 
@@ -44,8 +46,9 @@ export type MagicPlan = ReturnType<typeof useMagicPlan>;
  * One press, one plan per chart. The plan stays while Replay or the live market moves on.
  * `chartKey` names the open chart whatever feed it shows, so a press made while the chart
  * still shows backup bars survives until its live bars arrive.
+ * `goldScope` is the same on every timeframe of one chart, because the gold plan is: it stays open when the timeframe changes.
  */
-export function useMagicPlan(scope: string, now: number, bars: readonly Bar[], chartKey = scope, feed?: PaperFeed) {
+export function useMagicPlan(scope: string, now: number, bars: readonly Bar[], chartKey = scope, feed?: PaperFeed, goldScope = scope) {
   const paperKey = 'xau-paper-v2:' + (feed?.key ?? scope);
   const paperSymbol = feed?.symbol === 'XAUUSD';
   const paperLive = paperSymbol && feed.timeframeSeconds === 14400 && feed.active !== false;
@@ -63,7 +66,17 @@ export function useMagicPlan(scope: string, now: number, bars: readonly Bar[], c
   const paperRefresh=useRef({id:'',at:0});
   const paperRequest=useRef(0);
   const savePaper=(state:PaperState)=>{setPaper(state);try{localStorage.setItem(paperKey,JSON.stringify(state));}catch{setPaperError('บันทึกสถานะ Paper Trade ในเครื่องไม่ได้');}};
-  const edge = useMagicEdge(scope, now, bars, feed);
+  const [views, setViews] = useState<Record<string, MagicView>>({});
+  const stored = views[scope];
+  // Rewinding Replay before the press must not show a plan from the future.
+  const kept = stored && now >= stored.asOf ? stored : undefined;
+  const gold = useMagicEdge(goldScope, now, bars, feed, kept?.over?.id);
+  // A zone plan shows over the gold plan it was opened from. A newer gold plan shows over it.
+  const covered = Boolean(gold.view && gold.view.id === kept?.over?.id);
+  /** Closing a card leaves this chart empty: no older plan comes out from under it. */
+  const close = () => { gold.close(); closeZones(); };
+  const edge = covered ? {...gold, close, view: undefined, plan: undefined, group: undefined, drawings: () => undefined, settling: false, busy: false}
+    : {...gold, close};
   const [queue, setQueue] = useState<{chartKey: string; state: 'waiting' | 'missed'}>();
   useEffect(()=>{if(paperEntry.key!==paperKey){setPaperError('');setPaperEntry({key:paperKey,value:readPaper(paperKey)});}},[paperKey,paperEntry.key]);
   useEffect(() => {
@@ -74,18 +87,15 @@ export function useMagicPlan(scope: string, now: number, bars: readonly Bar[], c
     return () => clearTimeout(timer);
   }, [queue, chartKey]);
   const queued = queue?.chartKey === chartKey ? queue.state : undefined;
-  const [views, setViews] = useState<Record<string, MagicView>>({});
   const run = useRef(0);
   // Counts the Codex reads of each chart. Only the latest may change the card, and opening the pairing form drops it too.
   const reads = useRef<Record<string, number>>({});
-  const stored = views[scope];
-  // Rewinding Replay before the press must not show a plan from the future.
-  const kept = stored && now >= stored.asOf ? stored : undefined;
   // Without a pairing no answer stays on a card, whichever card or chart the unpair was pressed on.
   const unpaired = kept?.phase === 'ready' && !kept.codex && kept.reading?.source === 'ai' && !getPairedVps();
-  const view = useMemo<MagicView | undefined>(() => !unpaired || !kept?.basis ? kept
+  const zones = useMemo<MagicView | undefined>(() => !unpaired || !kept?.basis ? kept
     : {...kept, reading: systemMagicReading(kept.basis), codex: 'pair', codexErrorCode: 'not_paired', error: undefined, requestId: undefined, repeated: undefined},
   [kept, unpaired]);
+  const view = edge.view ? undefined : zones;
   /** What the VPS could not confirm about a replaced pairing. It stays until closed, on whichever card is open. */
   const [revokeNote, setRevokeNote] = useState<string>();
   /** Set by a press: the next card drawn is brought into view, which a phone can otherwise open below the fold. */
@@ -184,14 +194,14 @@ export function useMagicPlan(scope: string, now: number, bars: readonly Bar[], c
     }
   }
 
-  const closeZones = (target = scope) => setViews(current => {
-    const {[target]: _closed, ...rest} = current;
-    return rest;
-  });
+  /** This chart's zone plan, and those opened over the same gold plan on its other timeframes. */
+  function closeZones(target = scope) {
+    setViews(current => Object.fromEntries(Object.entries(current).filter(([key, item]) => key !== target && item.over?.scope !== goldScope)));
+  }
 
   async function start(press: MagicStart) {
     const {chart, bars, drawings, livePrice, loadContext} = press;
-    const target = scope, id = ++run.current, before = view;
+    const target = scope, id = ++run.current, before = view, over = gold.view && {scope: goldScope, id: gold.view.id};
     unseen.current = true;
     setQueue(undefined);
     // Gold uses the plan that held up in the backtest; zones remain for other symbols and short histories.
@@ -201,6 +211,8 @@ export function useMagicPlan(scope: string, now: number, bars: readonly Bar[], c
       const others = Object.entries(current).filter(([key]) => key !== target).slice(1 - keptScopes);
       return {...Object.fromEntries(others), [target]: {id, asOf: chart.asOf, mode: chart.mode, phase: 'frames',
         lastBarTime: base.bars.at(-1)?.[0] ?? chart.asOf, barCount: base.bars.length, frames: [], missing: [], choice: 'main', hidden: false,
+        // Codex is asked about the plan on screen only, so the gold plan waits underneath until this one closes.
+        over,
         // A phone keeps the chart in view first; the full plan is one tap away.
         collapsed: matchMedia('(max-width: 720px), (orientation: landscape) and (max-height: 500px) and (pointer: coarse)').matches, pinned: {}}};
     });
@@ -251,7 +263,7 @@ export function useMagicPlan(scope: string, now: number, bars: readonly Bar[], c
   const setup = (which: 'main' | 'alt'): MagicSetup | undefined =>
     view?.basis?.setups.find(item => item.id === view.reading?.[which]);
   return {
-    view: edge.view ? undefined : view, now, start, edge,
+    view, now, start, edge,
     paper: paperSymbol ? paperShown : undefined, paperError: paperSymbol ? paperError : '', beginPaper, stopPaper, registerPaperSource,
     paperPaused: !paperLive ? 'พักไว้ · เปิดกราฟ XAUUSD H4 ของรอบนี้เพื่อเดินต่อ' : paperEarly ? 'Replay อยู่ก่อนจุดเริ่มจำลอง · เลื่อนไปข้างหน้าเพื่อเดินต่อ' : '',
     paperNeedsSource: Boolean(paperStored) && paperSource.current?.key !== paperKey,
@@ -261,7 +273,12 @@ export function useMagicPlan(scope: string, now: number, bars: readonly Bar[], c
     busy: edge.busy || view?.phase === 'frames' || view?.phase === 'thinking',
     main: setup('main'), alt: setup('alt'),
     active: view?.choice === 'alt' ? setup('alt') ?? setup('main') : setup('main'),
-    retry: () => { if (view?.input && view.basis && view.phase !== 'thinking') void read(scope, view.id, view.input, view.basis); },
+    retry: () => {
+      if (!view?.input || !view.basis || view.phase === 'thinking') return;
+      // The pairing form of the gold plan underneath has been answered here.
+      gold.codex.pairedElsewhere();
+      void read(scope, view.id, view.input, view.basis);
+    },
     openPair,
     revokeNote,
     noteRevoke: (message?: string) => setRevokeNote(message),
@@ -276,6 +293,6 @@ export function useMagicPlan(scope: string, now: number, bars: readonly Bar[], c
     toggleHidden: () => update({hidden: !view?.hidden}),
     toggleCollapsed: () => update({collapsed: !view?.collapsed}),
     markPinned: (id: string, group: string) => update({pinned: {...view?.pinned, [id]: group}}),
-    close: () => closeZones(),
+    close,
   };
 }

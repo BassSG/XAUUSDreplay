@@ -1,32 +1,22 @@
+/* A row of its own above the chart: only the chart gives up height, so it never covers a button, a plan or a price. */
 .app-update-notice {
-  position: fixed;
-  z-index: 40;
-  right: max(12px, env(safe-area-inset-right));
-  bottom: max(16px, env(safe-area-inset-bottom));
+  grid-area: notice;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: .55rem .8rem;
-  max-width: min(370px, calc(100vw - 24px));
-  padding: .55rem .7rem;
-  border: 1px solid #d7b46a;
-  border-radius: 8px;
+  justify-content: center;
+  gap: .2rem .8rem;
+  min-width: 0;
+  padding: 4px 12px;
+  border-bottom: 1px solid #d7b46a;
   color: #f1f5f9;
   background: #101824;
   color-scheme: only dark;
-  box-shadow: 0 8px 24px #0009;
   font-size: .8125rem;
 }
 .app-update-notice p {margin: 0; font-weight: 600;}
-.app-update-notice [role="alert"] {flex-basis: 100%; color: #ffb1b6; font-weight: 400;}
-.app-update-notice button {padding-inline: .75rem; min-height: 36px;}
+.app-update-notice [role="alert"] {flex-basis: 100%; color: #ffb1b6; font-weight: 400; text-align: center;}
+.app-update-notice button {padding: 4px .75rem; min-height: 36px;}
 @media (max-width: 900px) {
-  .app-update-notice {
-    top: calc(56px + env(safe-area-inset-top));
-    bottom: auto;
-    left: max(10px, env(safe-area-inset-left));
-    right: max(10px, env(safe-area-inset-right));
-    max-width: none;
-    justify-content: space-between;
-  }
+  .app-update-notice {justify-content: space-between;}
 }

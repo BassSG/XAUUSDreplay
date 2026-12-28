@@ -13,6 +13,7 @@ import type {DeskHistoryOverlayData, DeskHistoryPinData} from '../lib/desk-histo
 import {MagicCard, MagicMarks, type MagicChartProps} from './magic-layer';
 import {magicBarsAfter, trackMagicSetup} from '../lib/magic-plan';
 import {MagicEdgeCard, MagicEdgeMarks} from './magic-edge-layer';
+import {magicWhenText} from '../lib/magic-when';
 import {drawingsBesidePlan} from '../lib/magic-source';
 import {candleWindow} from '../lib/live-market';
 import './mobile-chart.css';
@@ -167,7 +168,10 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
   ?[magicSetup.stop,magicSetup.entry,magicSetup.tp1,magicSetup.tp2].filter(price=>price!==undefined&&Math.abs(price-magicView.basis!.price)<=magicView.basis!.atr*9).join(',')
   :edgePrices.split(',').filter(price=>price&&edgePlan?.levels&&Math.abs(Number(price)-(bars.at(-1)?.close??0))<=(edgePlan.levels.target-edgePlan.levels.stop)*2).join(',');
  const magicMargin=magicView&&live&&window.matchMedia(compactChartMedia).matches?magicView.collapsed?magicSetup?92:64:150
-  :edgeView&&live&&window.matchMedia(compactChartMedia).matches?edgeView.collapsed?64:150:0;
+  // The gold dock is one line taller while it says when the next chance is, and one more with Codex in it.
+  :edgeView&&live&&window.matchMedia(compactChartMedia).matches?edgeView.collapsed?(edgePlan&&['off','wait','skip','done'].includes(edgePlan.state)?86:64)+(magic?.plan.edge.codex.state||magic?.plan.edge.settling?30:0):150:0;
+ // The live chart talks about today and tomorrow; Replay stays on the clock of its own chart.
+ const edgeTime=(at:number)=>edgeView?.mode==='replay'?(isMt5FeedSymbol(symbol)?rawDateFmt:dateFmt).format(at*1000):magicWhenText(at,magicNow??at);
  const [preview,setPreview]=useState<{id:string;price:number}|null>(null);const [autoScaled,setAutoScaled]=useState(true);const labelCanvasRef=useRef<HTMLCanvasElement>(null);const pendingLabelsRef=useRef<{layouts:PineLabelLayout[];w:number;h:number}|null>(null);const activeDrag=useRef<{level:ChartLevel;price:number}|null>(null);const levelRef=useRef({levels,onLevelPreview,onLevelCommit,onDragStart,magnet});levelRef.current={levels,onLevelPreview,onLevelCommit,onDragStart,magnet};
  const pickRef=useRef(replayPicker);pickRef.current=replayPicker;
  const host=useRef<HTMLDivElement>(null);const placementHost=useRef<HTMLDivElement>(null);const ref=useRef<any>(null);const onPriceRef=useRef(onPrice);onPriceRef.current=onPrice;const drawingsRef=useRef({user:drawings,pine:pineDrawings});drawingsRef.current={user:drawings,pine:pineDrawings};const modeRef=useRef(drawingMode);modeRef.current=drawingMode;const overlayActiveRef=useRef(false);overlayActiveRef.current=Boolean(analysisLayer||magic?.plan.view||edgeView||historyMarkers.length||historyOverlay);const redrawFrame=useRef<number|undefined>(undefined);const [,setViewTick]=useState(0);
@@ -639,7 +643,7 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
   const edgeMarks=edgeShown&&<MagicEdgeMarks magic={magic} pinned={edgePinned} width={w} height={paneHeight}
        leftInset={magicWide&&!edgeView.collapsed?308:0} rightInset={analysisInset} narrow={!magicWide}
        lastX={bars.length?scale.logicalToCoordinate((bars.length-1) as Logical):null} last={bars.at(-1)} price={bars.at(-1)?.close??0}
-       barWidth={scale.options().barSpacing} time={at=>(edgeView.mode==='replay'&&isMt5FeedSymbol(symbol)?rawDateFmt:dateFmt).format(at*1000)}
+       barWidth={scale.options().barSpacing} time={edgeTime}
        yAt={price=>r.series.priceToCoordinate(price)}/>;
   pendingLabelsRef.current={layouts:labelLayouts,w,h:paneHeight};
   if(labelCanvasRef.current)drawPineLabelsCanvas(labelCanvasRef.current,labelLayouts,w,paneHeight);
@@ -872,9 +876,11 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
    const top=live?60:12;
    const style=narrow?{left:6,width:Math.min(plotWidth-12,420),bottom:host.current.clientHeight-pane+6,maxHeight:Math.min(pane-50,pane*.72)}
     :{left:10,top,width:290,maxHeight:Math.max(220,host.current.clientHeight-top-40)};
-   if(!magicView)return <MagicEdgeCard magic={magic} pinned={edgePinned} narrow={narrow} style={style}
-    time={at=>(edgeView!.mode==='replay'&&isMt5FeedSymbol(symbol)?rawDateFmt:dateFmt).format(at*1000)}/>;
-   return <MagicCard magic={magic} progress={magicProgress} pinned={magicPinned} narrow={narrow} label={instrument.label}
+   const lastBar=bars.at(-1),lastClose=lastBar?candleWindow(lastBar.time,seconds,instrument.calendar).close:0,forming=magicNow!==undefined&&lastClose>magicNow;
+   const confirmed=magicProgress?.time,entry={closeAt:magicView?.mode==='live'&&forming?magicWhenText(lastClose,magicNow):undefined,
+    fresh:confirmed!==undefined&&confirmed===(forming?bars.at(-2):lastBar)?.time};
+   if(!magicView)return <MagicEdgeCard magic={magic} pinned={edgePinned} narrow={narrow} style={style} time={edgeTime} price={bars.at(-1)?.close}/>;
+   return <MagicCard magic={magic} progress={magicProgress} pinned={magicPinned} narrow={narrow} label={instrument.label} entry={entry}
     time={'แท่งปิดล่าสุด '+(magicView.mode==='replay'&&isMt5FeedSymbol(symbol)?rawDateFmt:dateFmt).format(Math.min(magicView.asOf,candleWindow(magicView.lastBarTime,seconds,instrument.calendar).close)*1000)}
     style={style}/>;
   })()}

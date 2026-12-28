@@ -407,6 +407,24 @@ export function magicNoTrade(basis: Pick<MagicBasis, 'precision' | 'timeframe'>,
   }
 }
 
+/** Where the entry is in time: when the candle now forming closes (live only), and whether the confirming candle is the newest closed one. */
+export type MagicEntryTime = {closeAt?: string; fresh?: boolean};
+/** What must still happen before the entry, in order. */
+export function magicZoneWhen(basis: Pick<MagicBasis, 'precision' | 'timeframe'>, setup: MagicSetup, state: MagicProgress['state'], entry: MagicEntryTime = {}) {
+  const side = sideName[setup.side], over = setup.side === 'long' ? 'ปิดเหนือ ' : 'ปิดใต้ ';
+  const close = basis.timeframe + ' ' + over + magicPrice(setup.entry, basis.precision);
+  switch (state) {
+    case 'waiting': return setup.kind === 'pullback' ? 'ราคาแตะโซน → ' + close + ' → ' + side
+      : close + ' → ย้อนมาแตะโซน → ' + over.trim() + 'อีกครั้ง → ' + side;
+    case 'broken': return 'ราคาแตะโซน → ' + close + ' → ' + side;
+    case 'in-zone': return (entry.closeAt ? 'แท่งนี้ปิด ' + entry.closeAt + ' ถ้า' : 'แท่งไหน') + over.trim() + 'แนวนี้ → ' + side;
+    case 'active': if (entry.fresh) return 'แท่งเพิ่งปิดยืนยัน จุด ' + side + ' คือตอนนี้';
+    // falls through
+    case 'tp1': return 'จุดเข้าผ่านไปแล้ว ไม่ไล่ราคา';
+    default: return null;
+  }
+}
+
 export type MagicScore = {score: number; cuts: {points: number; text: string}[]};
 
 /** How complete a gold plan is: 100 minus what the chart lacks at the press. The weights were fixed on

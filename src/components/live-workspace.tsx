@@ -321,18 +321,19 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
     ? 'replay:' + replay.id + ':' + replayAsOf : market.archive ? market.key : historical.length ? 'backup' : 'live'].join(':');
   const analysis = useChartAnalysisLayer(analysisScope);
   // Unlike the report layer, a plan stays on its chart while Replay steps forward.
-  const magicChart = [symbol, period, layoutVersion, replay.picking ? 'picking' : replaying
-    ? 'replay:' + replay.id : market.archive ? market.key : 'live'].join(':');
+  const magicFeed = replay.picking ? 'picking' : replaying ? 'replay:' + replay.id : market.archive ? market.key : 'live';
+  const magicChart = [symbol, period, layoutVersion, magicFeed].join(':');
   const magic = useMagicPlan(!replay.picking && !replaying && !market.archive && historical.length ? magicChart + ':backup' : magicChart,
     replaying ? replayAsOf ?? 0 : market.serverNow(), bars, magicChart,
     {key: replaying ? 'live-replay' : 'live', symbol, timeframeSeconds: periods[period],
       calendar: replaying ? 'eightcap' : market.calendar,
       active: !replay.picking && (replaying || (!market.archive && !historical.length)),
       settledThrough: !replaying && minuteBased && market.minuteTime ? market.minuteTime + 60 : undefined,
-      minutes: replaying ? undefined : market.minutes,
+      minutes: replaying || market.archive ? undefined : market.minutes,
       // The feed keeps the last candle before a market break to itself until the next tick.
       marketClosed: tradingStopped(market.quote, market.minuteTime),
-      settling: !replaying && (!market.quote || market.minutes.length <= shortPageSize)});
+      settling: !replaying && (!market.quote || market.minutes.length <= shortPageSize)},
+    [symbol, layoutVersion, magicFeed].join(':'));
   const magicActions = useRef<MagicActions | null>(null);
   const historyContext = useMemo<DeskHistoryContext | null>(() => {
     if (symbol !== 'XAUUSD') return null;

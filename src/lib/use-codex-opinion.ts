@@ -101,6 +101,12 @@ export function useCodexOpinion(scope: string, viewId: number | undefined, quest
     busy: current?.phase === 'asking',
     ask: () => { void ask(); },
     openPair,
+    /** Another card has just been paired: a form still open here gives way, and the plan asks when it shows again. */
+    pairedElsewhere: () => {
+      if (asks[scope]?.phase !== 'pair') return;
+      delete pressed.current[scope];
+      setAsks(({[scope]: _answered, ...all}) => all);
+    },
     showRules: () => setAsks(all => all[scope] ? {...all, [scope]: {...all[scope], showRules: true}} : all),
   };
 }

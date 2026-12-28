@@ -172,7 +172,7 @@ const kinds = {
   },
 };
 
-/** Opens a chart at `now`; `move` steps Replay on. */
+/** Opens a chart at `now`; `move` steps Replay on. `show('chart|m15')` opens the m15 timeframe of the same chart. */
 async function open(kind) {
   let setNow, setScope, setFeed;
   function Probe() {
@@ -182,7 +182,7 @@ async function open(kind) {
     setNow = update;
     setScope = change;
     setFeed = pass;
-    plan = useMagicPlan(scope, now, [], scope, feed);
+    plan = useMagicPlan(scope, now, [], scope, feed, scope.split('|')[0]);
     return null;
   }
   root = createRoot(container());
@@ -870,4 +870,112 @@ test('gold: a failed question on one timeframe is asked again by the next press 
   await act(() => kinds.gold.reply(vps.asks[1], 'คำตอบ'));
   await shows(kinds.gold, 'คำตอบ');
   assert.equal(vps.asks.length, 2);
+});
+
+test('gold: the plan stays open on the other timeframes of its chart without another press', async () => {
+  await pair();
+  const chart = await open(kinds.gold);
+  await chart.press('live');
+  await asked(1);
+  await act(() => kinds.gold.reply(vps.asks[0], 'คำตอบ'));
+  await shows(kinds.gold, 'คำตอบ');
+  const id = plan.edge.view.id, state = plan.edge.plan.state;
+  for (const scope of ['chart|m15', 'chart|1d', 'chart']) {
+    await chart.show(scope);
+    assert.equal(plan.edge.view?.id, id, scope);
+    assert.equal(plan.edge.plan.state, state, scope);
+    assert.match(kinds.gold.card(false), /คำตอบ/, scope);
+    assert.equal(plan.view, undefined, scope);
+  }
+  await tick();
+  assert.equal(vps.asks.length, 1, 'a timeframe change must not cost a question');
+  await chart.show('another chart');
+  assert.equal(plan.edge.view, undefined);
+});
+
+test('gold: a timeframe that still shows backup candles keeps the numbers of the live 1m candles', async () => {
+  await pair();
+  const chart = await open(kinds.gold);
+  // The H4 candle at slot 301 closes well above the trigger, but only the 1m candles know it so far.
+  const from = slots[301], now = from + H4 + 90;
+  const minutes = Array.from({length: H4 / 60 + 11}, (_, i) => ({time: from - 600 + i * 60, open: 104, high: 106, low: 103, close: 105}));
+  const feed = {key: 'live', symbol: 'XAUUSD', timeframeSeconds: H4, calendar: 'eightcap', active: true, minutes};
+  await chart.feed(feed);
+  await chart.press('live');
+  await until(() => plan.edge.plan && kinds.gold.view()?.phase === 'ready', 'the plan');
+  await chart.move(now);
+  const before = plan.edge.plan;
+  await chart.feed({...feed, timeframeSeconds: 900, active: false});
+  assert.deepEqual(plan.edge.plan, before);
+  await chart.feed({...feed, active: false, minutes: undefined});
+  assert.notDeepEqual(plan.edge.plan, before, 'the candles of this check must matter, or it proves nothing');
+});
+
+async function zoneOverGold() {
+  await pair();
+  const chart = await open(kinds.gold);
+  await chart.show('chart|m15');
+  await act(() => { void plan.start(bothPlans()); });
+  await asked(1);
+  await act(() => vps.asks[0].answer('คำตอบทอง'));
+  await shows(kinds.gold, 'คำตอบทอง');
+  plan.edge.preferZones();
+  await act(() => { void plan.start(bothPlans()); });
+  await asked(2);
+  await act(() => kinds.zone.reply(vps.asks[1], 'คำตอบโซน'));
+  await shows(kinds.zone, 'คำตอบโซน');
+  assert.equal(plan.edge.view, undefined, 'one card at a time');
+  assert.equal(plan.edge.drawings(), undefined, 'nothing of the covered plan can be pinned');
+  return chart;
+}
+
+test('the zone plan covers the gold plan only on the timeframe it was opened on', async () => {
+  const chart = await zoneOverGold();
+  await chart.show('chart|h1');
+  assert.equal(plan.view, undefined);
+  await shows(kinds.gold, 'คำตอบทอง');
+  await chart.show('chart|m15');
+  assert.equal(plan.edge.view, undefined);
+  await shows(kinds.zone, 'คำตอบโซน');
+  await tick();
+  assert.equal(vps.asks.length, 2);
+  // A gold plan made later is the newer answer, also where the zone plan was.
+  await chart.show('chart|h1');
+  await act(() => { void plan.start(bothPlans()); });
+  await until(() => plan.edge.view?.phase === 'ready', 'the new gold plan');
+  await chart.show('chart|m15');
+  assert.equal(plan.view, undefined);
+  assert.ok(plan.edge.view);
+});
+
+for (const from of ['chart|m15', 'chart|h1']) test('closing the card on ' + from + ' leaves no older plan underneath', async () => {
+  const chart = await zoneOverGold();
+  await chart.show(from);
+  await act(() => (plan.view ? plan : plan.edge).close());
+  for (const scope of ['chart|m15', 'chart|h1', 'chart']) {
+    await chart.show(scope);
+    assert.equal(plan.view, undefined, scope);
+    assert.equal(plan.edge.view, undefined, scope);
+  }
+});
+
+test('pairing on the zone card frees the form of the gold plan underneath', async () => {
+  const chart = await open(kinds.gold);
+  await chart.show('chart|m15');
+  await act(() => { void plan.start(bothPlans()); });
+  await until(() => pairForm.test(kinds.gold.card(false)), 'form on the gold card');
+  plan.edge.preferZones();
+  await act(() => { void plan.start(bothPlans()); });
+  await until(() => plan.view && pairForm.test(kinds.zone.card(false)), 'form on the zone card');
+  await pair();
+  await act(() => plan.retry());
+  await asked(1);
+  await act(() => kinds.zone.reply(vps.asks[0], 'คำตอบโซน'));
+  await shows(kinds.zone, 'คำตอบโซน');
+  assert.equal(vps.asks.length, 1, 'the covered plan asks nothing');
+  await chart.show('chart|h1');
+  await asked(2);
+  assert.doesNotMatch(kinds.gold.card(false), pairForm);
+  await act(() => vps.asks[1].answer('คำตอบทอง'));
+  await shows(kinds.gold, 'คำตอบทอง');
 });

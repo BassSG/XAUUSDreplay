@@ -75,7 +75,7 @@ export default function ReplayApp({onLive}: {onLive: () => void}){
  const visible=useMemo(()=>session?.timeframe===baseTf?revealedBase:aggregate(revealedBase,session?.timeframe??60,ds?.calendar??'utc'),[revealedBase,session?.timeframe,baseTf,ds?.calendar]);
  const magic = useMagicPlan([session?.id, session?.timeframe].join(':'),
   replayLast === undefined ? 0 : candleWindow(replayLast, baseTf, ds?.calendar ?? 'utc').close, visible, undefined,
-  session ? {key: 'replay:' + session.id, symbol: 'XAUUSD', timeframeSeconds: session.timeframe, calendar: ds?.calendar ?? 'utc'} : undefined);
+  session ? {key: 'replay:' + session.id, symbol: 'XAUUSD', timeframeSeconds: session.timeframe, calendar: ds?.calendar ?? 'utc'} : undefined, String(session?.id));
  const price=bars[session?.cursor??0]?.close??0;const isReview=!!session&&session.cursor<session.furthest;const positions=engine.trades.filter(t=>t.remaining>0);
  const reference=orderType==='market'?price+(side==='long'?1:-1)*((session?.settings.spread??0)/2+(session?.settings.slippage??0)):Number(entry);
  const riskMoney=engine.balance*riskPercent/100;const distance=Math.abs(reference-Number(sl));const lots=sizeMode==='risk'?Math.floor(riskMoney/(distance*(session?.settings.contractSize||100))*100)/100:fixedLots;

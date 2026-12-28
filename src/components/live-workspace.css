@@ -12,6 +12,7 @@
   grid-template:
     "symbol" auto
     "controls" auto
+    "notice" auto
     "chart" minmax(0, 1fr)
     "status" auto / minmax(0, 1fr);
   width: 100%;
@@ -252,7 +253,7 @@
 .live-foot a:hover { text-decoration: underline; text-underline-offset: 3px; }
 
 .live-workspace[data-focus=true] {
-  grid-template: "controls" auto "chart" minmax(0, 1fr) / minmax(0, 1fr);
+  grid-template: "controls" auto "notice" auto "chart" minmax(0, 1fr) / minmax(0, 1fr);
   padding-block-end: env(safe-area-inset-bottom);
 }
 
@@ -718,7 +719,7 @@
 .chart-canvas[data-chart-utility=erase] * { cursor:cell !important; }
 
 .live-workspace[data-replay-controls=true] {
-  grid-template:"symbol" auto "controls" auto "chart" minmax(0,1fr) "replay" auto "status" auto / minmax(0,1fr);
+  grid-template:"symbol" auto "controls" auto "notice" auto "chart" minmax(0,1fr) "replay" auto "status" auto / minmax(0,1fr);
 }
 .inline-replay-controls {
   grid-area:replay;
@@ -784,9 +785,9 @@
 .live-timeframe-options button:focus-visible { outline: 2px solid var(--live-gold); outline-offset: -2px; }
 
 @media (max-width: 720px), (orientation: landscape) and (max-height: 500px) and (pointer: coarse) {
-  .live-workspace { position: relative; grid-template: "symbol" auto "chart" minmax(0, 1fr) "status" auto / minmax(0, 1fr); }
+  .live-workspace { position: relative; grid-template: "symbol" auto "notice" auto "chart" minmax(0, 1fr) "status" auto / minmax(0, 1fr); }
   .live-workspace[data-replay-controls=true] {
-    grid-template: "symbol" auto "chart" minmax(0, 1fr) "replay" auto "status" auto / minmax(0, 1fr);
+    grid-template: "symbol" auto "notice" auto "chart" minmax(0, 1fr) "replay" auto "status" auto / minmax(0, 1fr);
   }
   .live-header {
     min-height: 44px; justify-content: space-between; gap: 6px; padding: 0 10px;
@@ -849,9 +850,9 @@
   .inline-replay-controls .inline-replay-exit, .inline-replay-controls .inline-replay-journal { display: none; }
   .inline-replay-feedback { font-size: 11px; }
 
-  .live-workspace[data-focus=true] { grid-template: "chart" minmax(0, 1fr) / minmax(0, 1fr); }
+  .live-workspace[data-focus=true] { grid-template: "notice" auto "chart" minmax(0, 1fr) / minmax(0, 1fr); }
   .live-workspace[data-focus=true][data-replay-controls=true] {
-    grid-template: "chart" minmax(0, 1fr) "replay" auto / minmax(0, 1fr);
+    grid-template: "notice" auto "chart" minmax(0, 1fr) "replay" auto / minmax(0, 1fr);
   }
   .live-focus-exit {
     display: inline-grid; place-items: center; position: absolute; z-index: 14;
