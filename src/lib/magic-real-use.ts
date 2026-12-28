@@ -709,7 +709,7 @@ export function evaluateMagicRealUse(input: MagicRealUseInput): MagicRealUseView
     const untilThai = formatThaiShortDateTime(until);
     const distance = price !== undefined ? n2(price - shownStop) : undefined;
     const stopInstruction = `ตั้ง SL ที่ ${formatUsd2(shownStop)} · ไม่มี TP`;
-    const invalidationText = `ชน SL ที่ ${formatUsd2(shownStop)} · เลยเวลา ${untilThai} ไม่ไล่ราคา`;
+    const invalidationText = `ชน SL ที่ ${formatUsd2(shownStop)} · เลย ${untilThai} ไม่ไล่ราคา`;
 
     let lotState: GoldEntryLotState;
     let lot: GoldLotCalculation | undefined;
@@ -939,6 +939,27 @@ export function evaluateMagicRealUse(input: MagicRealUseInput): MagicRealUseView
     const shownStop = n2(opt.stop);
     const distance = price !== undefined ? price - shownStop : undefined;
     const tooClose = distance !== undefined && !(distance > minStopDistance);
+    // The candle that opens the trade: the system already holds it, so its stop belongs in the held list
+    // (otherwise the card would say there is no trade open and tell the user to close it).
+    if (!heldPositions.some(held => held.slot === opt.slot)) {
+      const heldOpenedAt = opt.openedAt ?? opt.signalTime ?? plan.lastClosedAt;
+      heldPositions.push({
+        id: opt.id,
+        slot: opt.slot,
+        slotLabel: slotLabelOf(opt.slot),
+        kind: opt.kind,
+        label: opt.label,
+        openedAt: heldOpenedAt,
+        openedAtThai: formatThaiShortDateTime(heldOpenedAt),
+        entry: n2(opt.entry),
+        stop: shownStop,
+        initialStop: n2(opt.initialStop ?? opt.stop),
+        barsSinceOpen: 0,
+        stopInstruction: `ตั้ง SL ที่ ${formatUsd2(shownStop)}`,
+        followStatus: tooClose ? 'too_close_sl' : 'followable',
+        ...(tooClose ? {noChaseNote: 'ราคาชิด SL (≤ 0.15 ATR) ยังไม่มีไม้นี้ ไม่ต้องเข้าใหม่'} : {}),
+      });
+    }
     if (tooClose) {
       tooCloseSlots.push({
         slot: opt.slot,

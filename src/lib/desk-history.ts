@@ -68,6 +68,8 @@ export type DeskHistoryGoldOption = {
   triggerDir?: 'above' | 'below';
   condition: string;
   invalidation: string;
+  /** Start of the H4 candle that opens the trade (ready plans only; older rows never saved it). */
+  openedAt?: number;
   sellNote?: string;
 };
 
@@ -266,6 +268,7 @@ const goldOptionSchema = z.object({
   triggerDir: z.enum(['above', 'below']).optional(),
   condition: z.string(),
   invalidation: z.string(),
+  openedAt: finite.optional(),
   sellNote: z.string().optional(),
 });
 const goldSystemPositionSchema = z.object({
@@ -400,6 +403,7 @@ function toGoldHistoryOption(opt: MagicEdgePlanOption): DeskHistoryGoldOption {
     ...(opt.triggerDir !== undefined ? {triggerDir: opt.triggerDir} : {}),
     condition: opt.condition,
     invalidation: opt.invalidation,
+    ...(opt.status === 'ready' && !opt.estimate && opt.openedAt !== undefined ? {openedAt: opt.openedAt} : {}),
     ...(opt.sellNote ? {sellNote: opt.sellNote} : {}),
   };
 }

@@ -621,3 +621,150 @@ test('Replay practice (1): practice history detail does not paint the green conf
   assert.match(css, /\.desk-focus\[data-focus-kind="confirmed"\] \{border-inline-start-color: #6ee7b7;\}/);
   assert.match(css, /\.desk-focus\[data-focus-kind="practice"\][^{]*\{border-inline-start-color: #64748b;\}/);
 });
+
+// ============================================================================
+// Round 3: first candle after the system opens a trade, one expiry time everywhere, practice words in history
+// ============================================================================
+// Candle S closes with a breakout signal; candle S+1 is forming (08:10 style: the system has just opened the trade).
+function firstBar(price, {high = price, low = price, offset = 600} = {}) {
+  const base = makeBullBreakoutPlan(0);
+  const openedAt = slots[S + 1];
+  const now = openedAt + offset;
+  const known = magicEdgeBars({h4: base.h4.slice(0, S + 1), d1: base.d1}, now);
+  const plan = evaluateMagicEdge({...known, forming: {time: openedAt, open: price, high, low, close: price}}, now);
+  return {plan, known, now, openedAt, ready: plan?.options?.find(opt => opt.status === 'ready' && !opt.estimate)};
+}
+const live = (fixture, price, extra = {}) => evaluateMagicRealUse({
+  plan: fixture.plan, price, quoteStatus: 'live', marketOpen: true, mode: 'live', now: fixture.now, lotSettings: {unitUsd: 500}, ...extra,
+});
+
+test('Round 3 (1a): the first candle of an opened Trend Buy is a held trade with its stop (barsSinceOpen 0), listed once', () => {
+  const f = firstBar(3228);
+  assert.ok(f.ready, 'fixture must give a ready, non-estimate breakout Buy');
+  assert.equal(f.ready.slot, 'breakout');
+  const view = live(f, 3228);
+  assert.equal(view.newTrade.rule, 2);
+  assert.equal(view.newTrade.entries.length, 1);
+  assert.equal(view.heldPositions.length, 1, 'one row, not zero and not two');
+  const held = view.heldPositions[0];
+  assert.equal(held.slot, 'breakout');
+  assert.equal(held.barsSinceOpen, 0);
+  assert.equal(held.openedAt, f.openedAt);
+  assert.equal(held.stop, Number(f.ready.stop.toFixed(2)));
+  assert.equal(held.entry, Number(f.ready.entry.toFixed(2)));
+  assert.equal(held.stopInstruction, `ตั้ง SL ที่ ${price2(held.stop)}`);
+  assert.equal(held.followStatus, 'followable');
+  assert.equal(new Set(view.heldPositions.map(item => item.id)).size, view.heldPositions.length);
+});
+
+test('Round 3 (1b): first candle with the price close to the stop still lists the held trade and says the slot is too close', () => {
+  const stop = firstBar(3228).ready.stop;
+  // The candle opened well clear of its stop; the live price has since come down next to it.
+  const f = firstBar(3228, {low: stop + 0.3});
+  assert.ok(f.ready, 'the candle did not touch the stop, so the plan stays ready');
+  const view = live(f, stop + 0.4);
+  assert.equal(view.heldPositions.length, 1);
+  assert.equal(view.heldPositions[0].stop, Number(stop.toFixed(2)));
+  assert.equal(view.heldPositions[0].followStatus, 'too_close_sl');
+  assert.equal(view.newTrade.tooCloseSlots.length, 1);
+  assert.equal(view.newTrade.entries.length, 0, 'too close still cannot be entered');
+});
+
+test('Round 3 (1c): first candle that already hit the stop has no held trade and keeps the close-it sentence', () => {
+  const stop = firstBar(3228).ready.stop;
+  const f = firstBar(stop - 3, {high: 3230, low: stop - 3});
+  assert.equal(f.ready, undefined, 'a trade stopped on its first candle is not a ready plan');
+  const view = live(f, stop - 3);
+  assert.deepEqual(view.heldPositions, []);
+  assert.equal(view.closeMissingNote, GOLD_CLOSE_MISSING_NOTE);
+});
+
+test('Round 3 (1d): first candle keeps the held stop when the price is not live, the market is closed, or the chart is Replay', () => {
+  const f = firstBar(3228);
+  const cases = [
+    {quoteStatus: 'stale'},
+    {quoteStatus: 'live', marketOpen: false},
+    {quoteStatus: 'closed', marketOpen: false},
+    {mode: 'replay'},
+  ];
+  for (const extra of cases) {
+    const view = live(f, 3228, extra);
+    assert.equal(view.heldPositions.length, 1, JSON.stringify(extra));
+    assert.equal(view.heldPositions[0].stop, Number(f.ready.stop.toFixed(2)), JSON.stringify(extra));
+    assert.equal(view.heldPositions[0].barsSinceOpen, 0);
+    assert.ok(view.newTrade.entries.every(entry => !entry.canCopyTicket), 'no ticket without a live price: ' + JSON.stringify(extra));
+  }
+  assert.equal(live(f, 3228, {mode: 'replay'}).isReplay, true);
+});
+
+test('Round 3 (1e): a signal waiting for the next candle is not a trade; the next candle lists the same trade once', () => {
+  const waiting = makeBullBreakoutPlan(0);
+  const waitView = evaluateMagicRealUse({plan: waiting.plan, price: 3228, quoteStatus: 'live', marketOpen: true, mode: 'live', now: waiting.now, lotSettings: {unitUsd: 500}});
+  assert.equal(waitView.newTrade.rule, 3);
+  assert.deepEqual(waitView.heldPositions, []);
+  const first = live(firstBar(3228), 3228);
+  const next = makeBullBreakoutPlan(1);
+  const nextView = evaluateMagicRealUse({plan: next.plan, price: 3232, quoteStatus: 'live', marketOpen: true, mode: 'live', now: next.now, lotSettings: {unitUsd: 500}});
+  assert.equal(nextView.heldPositions.length, 1);
+  assert.equal(nextView.heldPositions[0].slot, first.heldPositions[0].slot);
+  assert.equal(nextView.heldPositions[0].barsSinceOpen, 1);
+});
+
+test('Round 3 (2): the shown expiry is the ticket time on the card details and in history; the stored text and the AI payload keep their words', async () => {
+  const {goldInvalidationShown, goldHistoryDisplay} = await import('../src/lib/gold-card-display.ts');
+  const f = firstBar(3228);
+  const view = live(f, 3228);
+  const entry = view.newTrade.entries[0];
+  const untilThai = formatThaiShortDateTime(followWindowUntil(f.openedAt));
+  assert.equal(entry.untilThai, untilThai);
+  assert.ok(entry.ticketText.includes(untilThai), 'ticket says: ' + entry.ticketText);
+  assert.equal(entry.invalidationText, `ชน SL ที่ ${price2(entry.stop)} · เลย ${untilThai} ไม่ไล่ราคา`);
+  // The plan text itself is unchanged (the AI reads it).
+  assert.match(f.ready.invalidation, /หมดแท่งนี้ไม่ไล่ราคา/);
+  // Card details.
+  assert.equal(goldInvalidationShown(f.ready, false), entry.invalidationText);
+  assert.doesNotMatch(goldInvalidationShown(f.ready, false), /หมดแท่งนี้/);
+  // History.
+  const built = buildGoldHistoryEntry(f.plan, {mode: 'live', asOf: f.now, pricePrecision: 2});
+  const main = built.snapshot.goldPlan.main;
+  assert.equal(main.openedAt, f.openedAt);
+  assert.match(main.invalidation, /หมดแท่งนี้ไม่ไล่ราคา/, 'stored row keeps the original words');
+  const record = {snapshot: built.snapshot, context: {mode: 'live'}};
+  const shown = goldHistoryDisplay(record);
+  assert.equal(shown.invalidation(main), entry.invalidationText);
+  assert.doesNotMatch(shown.text(built.snapshot.reason ?? ''), /หมดแท่งนี้/);
+  // An older saved row never stored the time: it opens and keeps its words.
+  const {openedAt: _drop, ...older} = main;
+  assert.equal(goldHistoryDisplay({snapshot: {...built.snapshot, goldPlan: {...built.snapshot.goldPlan, main: older}}, context: {mode: 'live'}}).invalidation(older), older.invalidation);
+  // A practice plan keeps its own wording.
+  assert.equal(goldInvalidationShown({invalidation: 'ชน SL ที่ 100.00 · หมดแท่งนี้ไม่ไล่ราคา', openedAt: f.openedAt}, true), 'ชน SL ที่ 100.00 · หมดแท่งนี้ไม่ไล่ราคา');
+  // The AI payload does not carry the shown text.
+  const asked = JSON.stringify(goldQuestion(f.plan, f.known, undefined, 3228).payload);
+  assert.match(asked, /หมดแท่งนี้ไม่ไล่ราคา/);
+  assert.doesNotMatch(asked, /เลย .* ไม่ไล่ราคา/);
+});
+
+test('Round 3 (3): history and card words for practice plans say "ซ้อม ... แท่งเปิดรอบนี้", never "เข้า ..."; real Buy keeps "เข้า"', async () => {
+  const {goldHistoryDisplay, goldPracticeText, goldConditionShown} = await import('../src/lib/gold-card-display.ts');
+  const word = side => `H4 ปิดยืนยันแล้ว · เข้า ${side} แท่งเปิดรอบนี้`;
+  assert.equal(goldPracticeText(word('Sell')), 'H4 ปิดยืนยันแล้ว · ซ้อม Sell แท่งเปิดรอบนี้');
+  assert.equal(goldPracticeText(word('Buy กลับตัว')), 'H4 ปิดยืนยันแล้ว · ซ้อม Buy กลับตัว แท่งเปิดรอบนี้');
+  assert.equal(goldPracticeText('H4 ปิดยืนยันแล้ว · รอเข้า Sell ตอนแท่ง H4 ถัดไปเปิด'), 'H4 ปิดยืนยันแล้ว · รอซ้อม Sell ตอนแท่ง H4 ถัดไปเปิด');
+  assert.equal(goldConditionShown(word('Buy'), false), word('Buy'));
+  const opt = (side, kind) => ({
+    id: kind + '-' + side, role: 'main', slot: kind === 'pullback' ? 'pullback' : 'breakout', kind, label: 'x', side,
+    status: 'ready', estimate: false, riskR: 0.5, entry: 100, stop: 90, exitKind: 'trail', trailAtr: 5,
+    condition: word(side === 'long' ? 'Buy' : 'Sell'), invalidation: 'ชน SL ที่ 90.00 · หมดแท่งนี้ไม่ไล่ราคา',
+  });
+  const show = (main, mode) => goldHistoryDisplay({
+    snapshot: {headline: 'x', status: 'WAIT', goldPlan: {strategy: 'h4-dual', state: 'go', main, systemPositions: []}}, context: {mode},
+  });
+  // Sell and the reversal Buy are practice in Live.
+  assert.match(show(opt('short', 'breakout'), 'live').condition(opt('short', 'breakout')), /ซ้อม Sell แท่งเปิดรอบนี้/);
+  assert.match(show(opt('long', 'reversal'), 'live').condition(opt('long', 'reversal')), /ซ้อม Buy แท่งเปิดรอบนี้/);
+  // Replay practices the trend Buy too.
+  assert.match(show(opt('long', 'breakout'), 'replay').condition(opt('long', 'breakout')), /ซ้อม Buy แท่งเปิดรอบนี้/);
+  assert.doesNotMatch(show(opt('long', 'breakout'), 'replay').condition(opt('long', 'breakout')), /เข้า Buy/);
+  // The real-money Buy in Live is untouched.
+  assert.equal(show(opt('long', 'breakout'), 'live').condition(opt('long', 'breakout')), word('Buy'));
+});

@@ -1,8 +1,10 @@
 /** Words only: how the card, the phone bar, the chart and the history show what magic-real-use decided. */
-import type {DeskHistoryRecord, DeskHistorySnapshot, DeskHistoryBasis, DeskHistoryDisplayStatus} from './desk-history';
+import type {DeskHistoryRecord, DeskHistorySnapshot, DeskHistoryBasis, DeskHistoryDisplayStatus, DeskHistoryGoldOption} from './desk-history';
 import type {MagicEdge, MagicEdgePlanOption} from './magic-edge';
 import {
   evaluateMagicRealUse,
+  followWindowUntil,
+  formatThaiShortDateTime,
   goldLegSideTag,
   goldPracticeStatusLabel,
   isGoldPractice,
@@ -67,20 +69,52 @@ export function goldTabLabel(option: MagicEdgePlanOption, answer: GoldCardAnswer
   return {side, state, practice: false};
 }
 
-/** Saved rows may still say "เข้า Sell ได้" from before practice plans had their own words. */
+/** Saved rows may still say "เข้า Sell ได้" or "เข้า Sell แท่งเปิดรอบนี้" from before practice plans had their own words. */
 export const goldPracticeText = (text: string) =>
-  text.replace(/เข้า (Sell|Buy กลับตัว|Buy) ได้/g, 'ซ้อม $1 ได้');
+  text.replace(/เข้า (Sell|Buy กลับตัว|Buy) ได้/g, 'ซ้อม $1 ได้')
+    .replace(/เข้า (Sell|Buy กลับตัว|Buy) แท่งเปิดรอบนี้/g, 'ซ้อม $1 แท่งเปิดรอบนี้')
+    .replace(/รอเข้า (Sell|Buy กลับตัว|Buy) ตอนแท่ง H4 ถัดไปเปิด/g, 'รอซ้อม $1 ตอนแท่ง H4 ถัดไปเปิด');
+
+/**
+ * The plan's own text says the trade is only followed "till this candle ends", but the ticket follows it for two more
+ * candles. Shown text must say the same time as the ticket. The stored text stays as it is, because the AI also reads it.
+ */
+const OLD_EXPIRY = /ชน SL ที่ ([\d,]+\.\d{2}) · หมดแท่งนี้ไม่ไล่ราคา/g;
+export function goldExpiryText(text: string, openedAt: number | undefined): string {
+  if (typeof openedAt !== 'number' || !Number.isFinite(openedAt)) return text;
+  const until = formatThaiShortDateTime(followWindowUntil(openedAt));
+  return text.replace(OLD_EXPIRY, (_all, stop: string) => `ชน SL ที่ ${stop} · เลย ${until} ไม่ไล่ราคา`);
+}
+
+/** Real-money plans only: a practice plan has no ticket, so its wording is left as it is. */
+export function goldInvalidationShown(option: {invalidation: string; openedAt?: number; estimate?: boolean}, practice: boolean): string {
+  return practice || option.estimate ? option.invalidation : goldExpiryText(option.invalidation, option.openedAt);
+}
+
+/** The condition of a plan as shown: a practice plan never reads like an entry. */
+export const goldConditionShown = (condition: string, practice: boolean) => practice ? goldPracticeText(condition) : condition;
 
 /** How one saved press is shown today. The stored record stays as it was. */
-export function goldHistoryDisplay(record: DeskHistoryRecord): {practice: boolean; status: DeskHistoryDisplayStatus; text: (value: string) => string; headline: string} {
+export function goldHistoryDisplay(record: DeskHistoryRecord): {
+  practice: boolean; status: DeskHistoryDisplayStatus; text: (value: string) => string; headline: string;
+  /** The condition and the cancel line of one saved plan, worded for what that plan is today. */
+  condition: (option: DeskHistoryGoldOption) => string; invalidation: (option: DeskHistoryGoldOption) => string;
+} {
   const {snapshot, context} = record, main = snapshot.goldPlan?.main;
   const answered = snapshot.headline.startsWith(GO_HEADLINE) && context.mode === 'live' || snapshot.headline.startsWith(GOLD_SKIP_BADGE);
   // Replay is practice even when both slots are held and there is no main plan to look at; missing data keeps its own words.
   const replayWithoutMain = !main && context.mode === 'replay' && snapshot.goldPlan !== undefined && snapshot.goldPlan.state !== 'data';
   const practice = (Boolean(main && isGoldPractice(main, context.mode)) || replayWithoutMain) && !answered;
-  if (!practice) return {practice, status: snapshot.status, text: value => value, headline: snapshot.headline};
+  const optionPractice = (option: DeskHistoryGoldOption) => isGoldPractice(option, context.mode) || replayWithoutMain;
+  const condition = (option: DeskHistoryGoldOption) => goldConditionShown(option.condition, optionPractice(option));
+  const invalidation = (option: DeskHistoryGoldOption) => goldInvalidationShown(option, optionPractice(option));
+  if (!practice) {
+    // Only a plan that can be followed has a time; older rows never saved it and keep their words.
+    const openedAt = main && !main.estimate && !isGoldPractice(main, context.mode) ? main.openedAt : undefined;
+    return {practice, status: snapshot.status, text: value => goldExpiryText(value, openedAt), headline: snapshot.headline, condition, invalidation};
+  }
   const headline = goldPracticeText(snapshot.headline);
-  return {practice, status: 'PRACTICE', text: goldPracticeText, headline: headline.includes('ซ้อม') ? headline : 'ซ้อม · ' + headline};
+  return {practice, status: 'PRACTICE', text: goldPracticeText, headline: headline.includes('ซ้อม') ? headline : 'ซ้อม · ' + headline, condition, invalidation};
 }
 
 const money = (value: number) => value.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});

@@ -1,7 +1,7 @@
 import {useId, type CSSProperties} from 'react';
 import {ArrowDown, ArrowUp, Check, ChevronDown, ChevronUp, Circle, Clock, Eye, EyeOff, Layers, Loader2, Pin, Sparkles, TriangleAlert, X} from 'lucide-react';
 import {GOLD_DUAL, type MagicEdge, type MagicEdgePlanOption} from '../lib/magic-edge';
-import {goldCardAnswer, goldQuote, goldTabLabel, type GoldCardAnswer} from '../lib/gold-card-display';
+import {goldCardAnswer, goldConditionShown, goldInvalidationShown, goldQuote, goldTabLabel, type GoldCardAnswer} from '../lib/gold-card-display';
 import {
   evaluateMagicRealUse,
   isGoldPractice,
@@ -270,7 +270,7 @@ export function MagicEdgeCard({magic, pinned, narrow, time, price, style, lotSet
     : undefined;
   const checks = plan && plan.state !== 'data' && (Array.isArray(plan.options) ? (active ? [
     {ok: plan.trendUp || plan.bearConfirmed, text: regimeText ?? 'D1 EMA50', need: !plan.trendUp && !plan.bearConfirmed ? 'กลับตัว Buy ใช้ 0.25R · ขาลง Sell รอ D1 EMA20 < EMA50' : undefined},
-    {ok: active.status !== 'wait', text: active.condition, need: active.status === 'wait' ? 'ไส้เทียนแตะยังไม่นับ ต้องรอแท่ง H4 ปิดยืนยัน' : undefined},
+    {ok: active.status !== 'wait', text: goldConditionShown(active.condition, practiceChosen), need: active.status === 'wait' ? 'ไส้เทียนแตะยังไม่นับ ต้องรอแท่ง H4 ปิดยืนยัน' : undefined},
   ] : [
     {ok: plan.trendUp || plan.bearConfirmed, text: regimeText ?? 'D1 EMA50'},
     // With a follow entry on the card, "wait for a slot to close" would say the opposite of the answer.
@@ -343,7 +343,7 @@ export function MagicEdgeCard({magic, pinned, narrow, time, price, style, lotSet
         {active && <div className="magic-brief">
           {practiceChosen && <p><span><b>ตัวเลือกนี้เป็นไม้ซ้อม ไม่ใช้เงินจริง</b></span></p>}
           <p><span><b>รูปแบบ:</b> {active.label}</span></p>
-          <p><span><b>ยกเลิกแผนถ้า:</b> {active.invalidation}</span></p>
+          <p><span><b>ยกเลิกแผนถ้า:</b> {goldInvalidationShown(active, practiceChosen)}</span></p>
           <p><span>{active.exit.kind === 'tp'
             ? `เป้าได้ ${active.exit.rr} เท่าของที่เสี่ยง`
             : `เลื่อน SL ตาม: เมื่อแท่ง 4 ชม. ปิด SL ขยับตามราคา ห่าง ${active.exit.trailAtr} เท่าของช่วงแกว่งเฉลี่ยต่อแท่ง (ATR)`}</span></p>

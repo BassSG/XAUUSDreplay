@@ -1,7 +1,7 @@
 /** The parts of the gold card that show real-use facts. Every number comes from magic-real-use. */
 import {useEffect, useId, useState} from 'react';
 import {Check, Copy} from 'lucide-react';
-import {GOLD_EXPIRED_TEXT, type GoldCardAnswer, type GoldCardEntry} from '../lib/gold-card-display';
+import {GOLD_EXPIRED_TEXT, goldPracticeText, type GoldCardAnswer, type GoldCardEntry} from '../lib/gold-card-display';
 import {
   formatUsd2,
   GOLD_BROKER_SPEC_NOTE,
@@ -168,7 +168,7 @@ export function GoldPractice({real, sellNote}: {real: MagicRealUseView; sellNote
       {practice.options.map(option => <li key={option.id}>
         <b>{option.sideTag} · {option.statusLabel}</b>
         <span>เข้า{option.estimate && '≈'} {price(option.entry)} · SL{option.estimate && '≈'} {price(option.stop)} · {option.target !== undefined ? 'เป้า ' + price(option.target) : 'เลื่อน SL ตาม'}</span>
-        <small>{option.condition}</small>
+        <small>{goldPracticeText(option.condition)}</small>
       </li>)}
       {practice.positions.map(position => <li key={position.id}>
         <b>{position.sideTag} · {position.statusLabel}</b>

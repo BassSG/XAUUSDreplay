@@ -255,8 +255,8 @@ function HistorySnapshotView({view}: {view: DeskHistoryEntry}) {
         <h4>แผนทอง H4 สองแผนคู่ ณ ตอนกด</h4>
         {([['แผนหลัก', s.goldPlan.main], ['แผนสำรอง', s.goldPlan.alt]] as const).map(([title, opt]) => opt && <div key={opt.id} data-history-gold-option={opt.role}>
           <p><strong>{title}:</strong> {opt.label} · {goldOptionSummary(opt, record)} · เสี่ยง {opt.riskR}R</p>
-          <p className="muted"><strong>เงื่อนไข:</strong> {shown.text(opt.condition)}</p>
-          <p className="muted"><strong>จุดยกเลิก:</strong> {shown.text(opt.invalidation)}</p>
+          <p className="muted"><strong>เงื่อนไข:</strong> {shown.condition(opt)}</p>
+          <p className="muted"><strong>จุดยกเลิก:</strong> {shown.invalidation(opt)}</p>
           {opt.sellNote && <p className="muted"><strong>ข้อควรระวัง:</strong> {opt.sellNote}</p>}
         </div>)}
         {s.goldPlan.state === 'data' && <p className="muted">{s.goldPlan.reason ?? 'โหลดแท่ง H4/D1 ไม่ครบ · ยังไม่ตัดสิน'}</p>}
