@@ -202,14 +202,14 @@ function HistorySnapshotView({view}: {view: DeskHistoryEntry}) {
       {!anchorLoaded && <span className="negative" data-history-anchor-out-of-range>แท่งอ้างอิงอยู่นอกช่วงข้อมูลที่กราฟโหลดอยู่ · เปิดดู snapshot ได้ แต่ไม่มีหมุดบนกราฟช่วงนี้</span>}
       {expiredSinceClick && <span className="desk-history-expired-note" data-history-expired>ผลนี้หมดอายุตามเวลาปัจจุบันแล้ว · อ่านจากประวัติได้แต่ไม่ใช่แผนสด</span>}
     </div>
-    <div className="desk-executive" data-desk-phase={s.phase} data-desk-status={s.status} data-desk-focus-kind={focus.kind}>
+    <div className="desk-executive" data-desk-phase={s.phase} data-desk-status={s.status} data-desk-focus-kind={shown.practice ? 'practice' : focus.kind}>
       <div className="desk-executive-head">
         <h3>{shown.headline}</h3>
         <strong className="desk-wait-chip" data-state={shown.status}>{deskHistoryStatusText(shown.status)}</strong>
       </div>
       <p className="desk-short-reason" data-desk-reason>{shown.text(s.shortReason)}</p>
       <p className="muted" data-history-next-step><strong>ขั้นถัดไป ณ ตอนกด:</strong> {shown.text(s.nextStep)}</p>
-      <section className="desk-focus" data-desk-focus data-focus-kind={focus.kind}
+      <section className="desk-focus" data-desk-focus data-focus-kind={shown.practice ? 'practice' : focus.kind}
         data-observation-side={focus.observation?.side} aria-label="ภาพแผน ณ ตอนกด">
         <h4 data-desk-next>{s.goldPlan ? shown.headline : focus.title}</h4>
         {focus.note && !focus.observation && <p className="desk-focus-note">{shown.text(focus.note)}</p>}

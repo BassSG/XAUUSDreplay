@@ -2,7 +2,7 @@
 // when they are checked next and what to do then. Display only: every price and state comes from the plan.
 import {brokerTimeToUtc} from './engine.ts';
 import type {MagicEdge, MagicEdgePlanOption} from './magic-edge.ts';
-import {followWindowUntil, isGoldPracticeLeg} from './magic-real-use.ts';
+import {followWindowUntil, isGoldPractice} from './magic-real-use.ts';
 import {brokerTime, paperTradingDay} from './paper-trade.ts';
 
 const H4 = 14400, DAY = 86400;
@@ -145,6 +145,7 @@ export function magicEdgeWhen(
   time: (at: number) => string,
   format: Format,
   choice?: 'main' | 'alt',
+  mode: 'live' | 'replay' = 'live',
 ): MagicWhen | undefined {
   if (!real(now) || plan.state === 'data') return;
   const known = real(price) && price > 0;
@@ -159,7 +160,7 @@ export function magicEdgeWhen(
         short: 'ยังไม่เปิดไม้ใหม่ · รอไม้จำลองของระบบปิดอย่างน้อย 1 ช่อง',
       };
     }
-    const practice = isGoldPracticeLeg(option);
+    const practice = isGoldPractice(option, mode);
     const sideWord = option.side === 'long'
       ? (option.kind === 'reversal' ? 'Buy กลับตัว (ซ้อม)' : 'Buy')
       : 'Sell (ซ้อม)';

@@ -5,7 +5,7 @@ import {z} from 'zod';
 import {magicReadingSchema, type MagicInput, type MagicReading} from './magic-plan.ts';
 import type {MagicBar} from './magic-plan.ts';
 import type {MagicEdge} from './magic-edge.ts';
-import {isGoldPracticeLeg} from './magic-real-use.ts';
+import {isGoldPractice} from './magic-real-use.ts';
 
 const service = 'xauusd-tv-codex-helper';
 const legacyStorageKey = 'xau-codex-vps-v1';
@@ -191,9 +191,10 @@ const DUAL_CAUTION_TEXT: Record<DualCautionCode, string> = {
 export function formatDualCodexOpinion(
   opinion: DualCodexOpinion,
   plan?: {regime?: string; options?: readonly {id: string; label?: string; side?: string; kind?: string; status?: string}[]},
+  mode: 'live' | 'replay' = 'live',
 ): RenderedCodexOpinion {
   const chosen = opinion.choice ? plan?.options?.find(opt => opt.id === opinion.choice) : undefined;
-  const practice = chosen ? isGoldPracticeLeg(chosen) : false;
+  const practice = chosen ? isGoldPractice(chosen, mode) : false;
   const label = chosen?.label ?? (chosen?.side === 'short' ? 'แผน Sell ตามกฎ' : chosen?.side === 'long' ? 'แผน Buy ตามกฎ' : undefined);
   const noOptions = Array.isArray(plan?.options) && plan.options.length === 0;
   let headline: string;
@@ -201,7 +202,7 @@ export function formatDualCodexOpinion(
   if (opinion.stance === 'play' && label) {
     if (practice) {
       headline = `ซ้อมได้ · ${label}`;
-      summary = `Codex เห็นว่า ${label} เข้าเงื่อนไขตามกฎแล้ว แต่ขานี้ใช้ซ้อมเท่านั้น ไม่ใช้เงินจริง`;
+      summary = `Codex เห็นว่า ${label} เข้าเงื่อนไขตามกฎแล้ว ${mode === 'replay' ? 'แต่โหมดดูย้อนหลังเป็นการซ้อมทั้งหมด' : 'แต่ขานี้ใช้ซ้อมเท่านั้น'} ไม่ใช้เงินจริง`;
     } else {
       headline = `พร้อมเข้า ${label}`;
       summary = `Codex เห็นด้วยให้เล่นแผน ${label} ตามกฎ โดยยึดจุดเข้า SL และวิธีออกในการ์ด`;

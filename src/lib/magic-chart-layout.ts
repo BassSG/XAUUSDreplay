@@ -2,7 +2,7 @@
 // and where they go so nothing covers anything else. Display only, every number comes from the plan.
 import type {MagicEdge} from './magic-edge.ts';
 import type {MagicProgress, MagicSetup} from './magic-plan.ts';
-import {isGoldPracticeLeg} from './magic-real-use.ts';
+import {isGoldPractice} from './magic-real-use.ts';
 import {magicEdgeGates} from './magic-when.ts';
 
 export type Tone = 'entry' | 'target' | 'stop';
@@ -55,6 +55,8 @@ export function goldScene(
   format: Format,
   soonest?: string,
   choice?: 'main' | 'alt',
+  // Replay is practice from end to end, so its lines say so even for the trend Buy.
+  mode: 'live' | 'replay' = 'live',
 ): Scene {
   const {levels, state} = plan, far = (level: number) => format(Math.abs(level - price)), known = latest(price);
   const when = (words: string) => soonest ? [words + ' · ' + soonest] : [];
@@ -75,9 +77,9 @@ export function goldScene(
     const target = exit.kind === 'tp' ? exit.target : undefined;
     if (![option.entry, option.stop, ...(target !== undefined ? [target] : [])].every(real)) return noPrices();
     const long = option.side === 'long', sign = long ? 1 : -1;
-    const practice = isGoldPracticeLeg(option);
-    const sideWord = long ? (option.kind === 'reversal' ? 'Buy กลับตัว (ซ้อม)' : 'Buy') : 'Sell (ซ้อม)';
-    const shortSide = long ? (option.kind === 'reversal' ? 'ซ้อม Buy' : 'Buy') : 'ซ้อม Sell';
+    const practice = isGoldPractice(option, mode);
+    const sideWord = long ? (option.kind === 'reversal' ? 'Buy กลับตัว (ซ้อม)' : practice ? 'Buy (ซ้อม)' : 'Buy') : 'Sell (ซ้อม)';
+    const shortSide = long ? (option.kind === 'reversal' || practice ? 'ซ้อม Buy' : 'Buy') : 'ซ้อม Sell';
     const waiting = option.status === 'wait', ready = option.status === 'ready', open = option.status === 'open';
     const about = option.estimate ? '≈ ' : '';
     const ahead = (lvl: number) => sign * (lvl - price) > 0;

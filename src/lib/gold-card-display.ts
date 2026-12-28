@@ -75,7 +75,9 @@ export const goldPracticeText = (text: string) =>
 export function goldHistoryDisplay(record: DeskHistoryRecord): {practice: boolean; status: DeskHistoryDisplayStatus; text: (value: string) => string; headline: string} {
   const {snapshot, context} = record, main = snapshot.goldPlan?.main;
   const answered = snapshot.headline.startsWith(GO_HEADLINE) && context.mode === 'live' || snapshot.headline.startsWith(GOLD_SKIP_BADGE);
-  const practice = Boolean(main && isGoldPractice(main, context.mode)) && !answered;
+  // Replay is practice even when both slots are held and there is no main plan to look at; missing data keeps its own words.
+  const replayWithoutMain = !main && context.mode === 'replay' && snapshot.goldPlan !== undefined && snapshot.goldPlan.state !== 'data';
+  const practice = (Boolean(main && isGoldPractice(main, context.mode)) || replayWithoutMain) && !answered;
   if (!practice) return {practice, status: snapshot.status, text: value => value, headline: snapshot.headline};
   const headline = goldPracticeText(snapshot.headline);
   return {practice, status: 'PRACTICE', text: goldPracticeText, headline: headline.includes('ซ้อม') ? headline : 'ซ้อม · ' + headline};

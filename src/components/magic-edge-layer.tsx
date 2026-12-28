@@ -95,7 +95,7 @@ function goldRealUse(view: {phase: string; mode: 'live' | 'replay'}, plan: Magic
 
 /** The chart label says what the card says. Only an open real-money entry keeps the word "enter" on its line. */
 function cardScene(scene: Scene, answer: GoldCardAnswer, real: MagicRealUseView, option?: MagicEdgePlanOption): Scene {
-  const practiceLines = Boolean(option && isGoldPracticeLeg(option));
+  const practiceLines = Boolean(option && isGoldPractice(option, real.mode));
   // A waiting real plan already says which close to wait for and how far it is.
   if (real.newTrade.rule === 4 && option?.status === 'wait' && !practiceLines && real.mode === 'live') return scene;
   const stops = [...answer.entries.filter(entry => !entry.expired && entry.lotState !== 'skip').map(entry => entry.stop),
@@ -134,6 +134,7 @@ export function MagicEdgeMarks({magic, pinned, width, height, leftInset, rightIn
     // The time of the next chance is on the card or the phone bar, so the chart label does not repeat it.
     undefined,
     choice,
+    view?.mode,
   );
   const scene = planScene && real && real.newTrade.rule !== 1
     ? cardScene(planScene, goldCardAnswer(real, magic.plan.now, view!.mode), real, choice === 'alt' ? plan!.alt ?? plan!.main : plan!.main)
@@ -181,7 +182,7 @@ export function MagicEdgeCard({magic, pinned, narrow, time, price, style, lotSet
   const main = plan?.main, alt = plan?.alt;
   const active = choice === 'alt' ? alt ?? main : main;
   const status = plan && magicEdgeStatus(plan, time, choice);
-  const when = plan && magicEdgeWhen(plan, price, magic.plan.now, time, p, choice);
+  const when = plan && magicEdgeWhen(plan, price, magic.plan.now, time, p, choice, view.mode);
   const now = magic.plan.now;
   const real = goldRealUse(view, plan, edge.quote, price, now, lotSettings);
   const gold = real && goldCardAnswer(real, now, view.mode);
@@ -200,7 +201,7 @@ export function MagicEdgeCard({magic, pinned, narrow, time, price, style, lotSet
   const isDualPlan = Array.isArray(plan?.options);
   const outdatedAnswer = Boolean(answer && isDualPlan && !isDualCodexOpinion(answer.value));
   const renderedAnswer = answer && !outdatedAnswer
-    ? (isDualCodexOpinion(answer.value) ? formatDualCodexOpinion(answer.value, plan) : answer.value)
+    ? (isDualCodexOpinion(answer.value) ? formatDualCodexOpinion(answer.value, plan, view.mode) : answer.value)
     : undefined;
   const analyzed = answer && renderedAnswer ? codexAnalyzedLabel(answer.answeredAt, view.mode) : undefined;
   const outdatedNotice = 'ตัวช่วย Codex บน VPS ยังเป็นรุ่นเก่า ต้องอัปเดตตัวช่วยก่อนใช้คำอธิบายแบบใหม่ · แผนจากกฎยังแสดงและใช้งานได้ตามปกติ';

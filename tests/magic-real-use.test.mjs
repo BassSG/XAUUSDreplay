@@ -528,3 +528,96 @@ test('goldQuestion payload is byte-for-byte identical and never leaks barsSinceO
     assert.equal(rawJson.includes(forbidden), false, `AI payload must never include ${forbidden}`);
   }
 });
+
+// ============================================================================
+// 8. Replay is practice end to end (QC round 2: three places still looked like real money)
+// ============================================================================
+function replayFixture() {
+  const openedAt = brokerTimeToUtc(Date.UTC(2026, 7, 6, 4, 0) / 1000);
+  const buyOpt = {
+    id: 'breakout-long', role: 'main', slot: 'breakout', kind: 'breakout', label: 'เบรก 30 แท่ง Buy',
+    side: 'long', status: 'ready', estimate: false, riskR: 0.5,
+    entry: 3565, stop: 3515, initialStop: 3515, exit: {kind: 'trail', trailAtr: 5},
+    condition: 'c', invalidation: 'i', signalTime: openedAt - H4, openedAt, validUntil: openedAt + H4,
+  };
+  const plan = {
+    state: 'go', regime: 'bull', trendUp: true, bearConfirmed: false,
+    d1Close: 3900, d1Ema20: 3850, d1Ema50: 3800, h4Close: 3565, h4Ema20: 3550, h4Atr14: 25,
+    high30: 3560, low30: 3400, trigger: 3560, lastClosedAt: openedAt, estimate: false,
+    main: buyOpt, options: [buyOpt], systemPositions: [],
+  };
+  const opinion = {stance: 'play', choice: 'breakout-long', reasons: [], watch: [], caution: 'no_chase_after_open'};
+  return {openedAt, buyOpt, plan, opinion};
+}
+
+test('Replay practice (2): the AI answer words say practice for the trend Buy, live words are unchanged', () => {
+  const {plan, opinion} = replayFixture();
+
+  // 2. The words of the AI answer: live trend Buy is unchanged, Replay is practice and says why.
+  const live = formatDualCodexOpinion({...opinion, reasons: ['d1_bull'], watch: ['fixed_tp_2r'] }, plan);
+  assert.match(live.headline, /^พร้อมเข้า /);
+  assert.equal(formatDualCodexOpinion({...opinion, reasons: ['d1_bull'], watch: ['fixed_tp_2r']}, plan, 'live').headline, live.headline);
+  const replay = formatDualCodexOpinion({...opinion, reasons: ['d1_bull'], watch: ['fixed_tp_2r']}, plan, 'replay');
+  assert.match(replay.headline, /^ซ้อมได้/);
+  assert.doesNotMatch(replay.headline + replay.summary, /พร้อมเข้า|เห็นด้วยให้เล่น/);
+  assert.match(replay.summary, /โหมดดูย้อนหลัง/);
+  assert.doesNotMatch(replay.summary, /ขานี้ใช้ซ้อม/);
+  const replayAvoid = formatDualCodexOpinion({...opinion, stance: 'avoid', reasons: [], watch: []}, plan, 'replay');
+  assert.match(replayAvoid.headline, /ซ้อม/);
+
+});
+
+test('Replay practice (3a): chart line and when-block say practice for the trend Buy, live stays green', () => {
+  const {openedAt, buyOpt, plan} = replayFixture();
+
+  // 3a. The chart line: live trend Buy stays green and plain, Replay says practice and is not green.
+  const liveScene = goldScene(plan, 3564, 'เข้า Buy ได้', false, price2, undefined, 'main');
+  assert.equal(liveScene.status.tone, 'go');
+  assert.doesNotMatch(liveScene.status.title[0], /ซ้อม/);
+  assert.equal(goldScene(plan, 3564, 'เข้า Buy ได้', false, price2, undefined, 'main', 'live').status.tone, 'go');
+  const replayScene = goldScene(plan, 3564, 'ซ้อมได้', false, price2, undefined, 'main', 'replay');
+  assert.equal(replayScene.status.tone, 'muted');
+  assert.match(replayScene.status.title[0], /ซ้อม/);
+  assert.match(replayScene.levels.find(l => l.key === 'entry').labels[0], /ซ้อม/);
+  const waitBuy = {...buyOpt, status: 'wait', trigger: 3560};
+  const replayWait = goldScene({...plan, main: waitBuy, options: [waitBuy]}, 3500, '', false, price2, undefined, 'main', 'replay');
+  assert.match(replayWait.status.title[0], /ซ้อม/);
+
+  // The when-block under it: same rule.
+  const now = openedAt + 60, at = t => magicWhenText(t, now);
+  assert.match(magicEdgeWhen(plan, 3564, now, at, price2, 'main').title, /^เข้าได้ตอนนี้/);
+  const replayWhen = magicEdgeWhen(plan, 3564, now, at, price2, 'main', 'replay');
+  assert.match(replayWhen.title, /ซ้อม/);
+  assert.match(replayWhen.note, /ไม้ซ้อม ไม่ใช้เงินจริง/);
+
+});
+
+test('Replay practice (3b): a saved Replay press with both slots busy reads as practice, data state keeps its words', async () => {
+  const {goldHistoryDisplay} = await import('../src/lib/gold-card-display.ts');
+  const {openedAt, plan} = replayFixture();
+
+  // 3b. A saved Replay press with both system slots busy has no main plan; it is still practice.
+  const busy = {...plan, main: undefined, alt: undefined, options: [], systemPositions: [], state: 'go'};
+  const entry = buildGoldHistoryEntry(busy, {mode: 'replay', asOf: openedAt + 60, pricePrecision: 2});
+  const replayRow = goldHistoryDisplay({snapshot: entry.snapshot, context: {mode: 'replay'}});
+  assert.equal(replayRow.practice, true);
+  assert.equal(replayRow.status, 'PRACTICE');
+  assert.match(replayRow.headline, /ซ้อม/);
+  // The same press in live mode keeps its own words, and missing data keeps its words in Replay.
+  const liveRow = goldHistoryDisplay({snapshot: entry.snapshot, context: {mode: 'live'}});
+  assert.equal(liveRow.practice, false);
+  assert.equal(liveRow.headline, entry.snapshot.headline);
+  const missing = buildGoldHistoryEntry({...busy, state: 'data', reason: 'ข้อมูลไม่ครบ'}, {mode: 'replay', asOf: openedAt + 60, pricePrecision: 2});
+  const missingRow = goldHistoryDisplay({snapshot: missing.snapshot, context: {mode: 'replay'}});
+  assert.equal(missingRow.practice, false);
+  assert.equal(missingRow.headline, missing.snapshot.headline);
+});
+
+test('Replay practice (1): practice history detail does not paint the green confirmed border (live trend Buy and other plans keep theirs)', async () => {
+  const {readFileSync} = await import('node:fs');
+  const tsx = readFileSync(new URL('../src/components/chart-analysis-history.tsx', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../src/components/chart-analysis.css', import.meta.url), 'utf8');
+  assert.equal(tsx.split("shown.practice ? 'practice' : focus.kind").length - 1, 2);
+  assert.match(css, /\.desk-focus\[data-focus-kind="confirmed"\] \{border-inline-start-color: #6ee7b7;\}/);
+  assert.match(css, /\.desk-focus\[data-focus-kind="practice"\][^{]*\{border-inline-start-color: #64748b;\}/);
+});

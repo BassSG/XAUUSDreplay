@@ -274,7 +274,7 @@
   border: 1px solid #536a83; border-inline-start: 3px solid #e5c688; border-radius: .55rem; background: #152232;}
 .desk-focus[data-focus-kind="confirmed"] {border-inline-start-color: #6ee7b7;}
 .desk-focus[data-focus-kind="frame"] {border-inline-start-color: #d6b36a;}
-.desk-focus[data-focus-kind="frame-context"], .desk-focus[data-focus-kind="missing-barrier"] {border-inline-start-color: #64748b;}
+.desk-focus[data-focus-kind="frame-context"], .desk-focus[data-focus-kind="missing-barrier"], .desk-focus[data-focus-kind="practice"] {border-inline-start-color: #64748b;}
 .desk-focus h4 {margin: 0; font-size: clamp(1.02rem, 2.6vw, 1.18rem); line-height: 1.4; color: #f4e1af;}
 .desk-focus-note {margin: .3rem 0 .4rem; color: #b6c3d4; font-size: .88rem; line-height: 1.45;}
 .desk-focus-levels {display: grid; gap: .45rem; list-style: none; padding: 0; margin: .4rem 0 0;}
