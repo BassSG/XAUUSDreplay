@@ -1,5 +1,5 @@
 import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
-import {periods,type Period} from './live-market';
+import {candleWindow,periods,type Period} from './live-market';
 import {replayFrame,type ReplayTape} from './inline-replay';
 import {extendReplayTape,openReplayTape,replayPrefix} from './inline-replay-source';
 import type {Bar} from './engine';
@@ -34,6 +34,8 @@ export function useInlineReplay(activePeriod: Period, now:()=>number, grid:boole
   const cursor=session?.cursor ?? -1;
   const active=Boolean(session);
   const activePeriodForTape=active?period:activePeriod;
+  const revealed=useMemo(()=>tape&&cursor>=0?tape.bars.slice(0,cursor+1):empty,[tape,cursor]);
+  const asOf=useMemo(()=>revealed.length&&tape?candleWindow(revealed.at(-1)!.time,periods[tape.period]).close:undefined,[revealed,tape]);
   const frames=useMemo(()=>{
     if(!tape)return {};
     const wanted=Object.keys(periods) as Period[];
@@ -116,7 +118,7 @@ export function useInlineReplay(activePeriod: Period, now:()=>number, grid:boole
     }
   }
   return {active,picking,candidate,setCandidate,period,setPeriod,playing,setPlaying,speed,setSpeed,loading,error,resume,
-    start,pick,cancelPick,end,advance,step,more,frames,base:tape?.period,id:session?.id,cursor,
+    start,pick,cancelPick,end,advance,step,more,frames,revealed,asOf,base:tape?.period,id:session?.id,cursor,
     atEnd:Boolean(tape&&cursor===tape.bars.length-1),hasMore:Boolean(tape&&tape.bars.at(-1)!.time<tape.end),
     canRewind:cursor>0,lastTime:resumeTime,remaining:tape?tape.bars.length-1-cursor:0};
 }

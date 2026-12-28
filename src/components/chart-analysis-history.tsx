@@ -3,7 +3,7 @@ import {createPortal} from 'react-dom';
 import {ChevronLeft, Eye, EyeOff, FileText, History, X} from 'lucide-react';
 import {PlanMatrix} from './chart-analysis-desk-panel';
 import type {DeskHistoryController, DeskHistoryEntry} from '../lib/use-desk-history';
-import type {DeskHistoryRecord} from '../lib/desk-history';
+import type {DeskHistoryGoldOption, DeskHistoryRecord} from '../lib/desk-history';
 import {tallyHistoryStatuses} from '../lib/history-pin-groups';
 
 const clock = new Intl.DateTimeFormat('th-TH', {
@@ -31,9 +31,30 @@ const price = (value: number, precision: number) => new Intl.NumberFormat('en-US
   minimumFractionDigits: precision, maximumFractionDigits: precision,
 }).format(value);
 
+function goldOptionSummary(opt: DeskHistoryGoldOption, precision: number) {
+  const side = opt.side === 'long' ? 'Buy' : 'Sell';
+  const status = opt.status === 'ready' ? 'เข้าได้' : 'รอ';
+  const about = opt.estimate ? '≈' : '';
+  const exit = opt.exitKind === 'tp' && opt.target !== undefined
+    ? 'ออกที่เป้า' + about + ' ' + price(opt.target, precision)
+    : 'ออก เลื่อน SL ตาม (' + (opt.trailAtr ?? 5) + ' ATR · ไม่มีเป้า)';
+  return side + ' (' + status + ') เข้า' + about + ' ' + price(opt.entry, precision) + ' · SL' + about + ' ' + price(opt.stop, precision) + ' · ' + exit;
+}
+
 export function historyLevelSummary(record: DeskHistoryRecord) {
   const basis = record.basis;
   const precision = basis.pricePrecision;
+  const gold = record.snapshot.goldPlan;
+  if (gold) {
+    if (gold.main) {
+      return 'หลัก: ' + goldOptionSummary(gold.main, precision) +
+        (gold.alt ? ' | สำรอง: ' + goldOptionSummary(gold.alt, precision) : '');
+    }
+    if (gold.state === 'open') {
+      return 'ไม้จำลองของระบบเปิดครบ ' + gold.systemPositions.length + ' ช่อง · ยังไม่เปิดไม้ใหม่';
+    }
+    return gold.reason ?? 'พัก · ข้อมูล H4/D1 ไม่ครบ';
+  }
   const plan = record.snapshot.focus.plan ?? record.snapshot.activePlan?.candidate;
   if (plan) return 'Entry ' + plan.entryLowText + '–' + plan.entryHighText + ' · SL ' + plan.stopText +
     ' · TP1 ' + plan.targetText + (plan.netRText ? ' · Net RR ' + plan.netRText : ' · Gross RR ' + plan.grossRText);
@@ -218,6 +239,22 @@ function HistorySnapshotView({view}: {view: DeskHistoryEntry}) {
           <PlanMatrix candidate={focus.plan}/>
         </div>}
       </section>
+      {s.goldPlan && <section className="desk-active-plan" data-history-gold-plan data-gold-state={s.goldPlan.state}>
+        <h4>แผนทอง H4 สองแผนคู่ ณ ตอนกด</h4>
+        {([['แผนหลัก', s.goldPlan.main], ['แผนสำรอง', s.goldPlan.alt]] as const).map(([title, opt]) => opt && <div key={opt.id} data-history-gold-option={opt.role}>
+          <p><strong>{title}:</strong> {opt.label} · {goldOptionSummary(opt, record.basis.pricePrecision)} · เสี่ยง {opt.riskR}R</p>
+          <p className="muted"><strong>เงื่อนไข:</strong> {opt.condition}</p>
+          <p className="muted"><strong>จุดยกเลิก:</strong> {opt.invalidation}</p>
+          {opt.sellNote && <p className="muted"><strong>ข้อควรระวัง:</strong> {opt.sellNote}</p>}
+        </div>)}
+        {s.goldPlan.state === 'data' && <p className="muted">{s.goldPlan.reason ?? 'โหลดแท่ง H4/D1 ไม่ครบ · ยังไม่ตัดสิน'}</p>}
+        {s.goldPlan.systemPositions.length > 0 && <div data-history-gold-system>
+          <p><strong>ไม้จำลองของระบบ ({s.goldPlan.systemPositions.length} ช่อง · ไม่ใช่ไม้ที่คุณถือ):</strong></p>
+          <ul>{s.goldPlan.systemPositions.map(pos => <li key={pos.id}>
+            {pos.slot === 'breakout' ? 'ช่องเบรก' : 'ช่องย่อ'} · {pos.label} ({pos.riskR}R) · เข้า {price(pos.entry, record.basis.pricePrecision)} · SL {price(pos.stop, record.basis.pricePrecision)} · {pos.exitKind === 'tp' && pos.target !== undefined ? 'เป้า ' + price(pos.target, record.basis.pricePrecision) : 'ออกโดยเลื่อน SL ตาม (ไม่มีเป้า)'}
+          </li>)}</ul>
+        </div>}
+      </section>}
       {s.activePlan && <section className="desk-active-plan" data-desk-active-plan data-stage={s.activePlan.stage}
         data-direction={s.activePlan.direction} data-plan-kind={s.activePlan.kind}>
         <h4>รายละเอียดแผน ณ ตอนกด · {s.activePlan.kindLabel} {s.activePlan.direction === 'long' ? 'Long' : 'Short'}</h4>

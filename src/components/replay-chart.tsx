@@ -161,18 +161,25 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
  },[magicSetup,magicView?.basis,bars,magicNow]);
  const magicPinned=Boolean(magicSetup&&drawings.some(drawing=>drawing.group===magicView?.pinned[magicSetup.id]));
  const edgeView=magic?.plan.edge.view,edgePlan=magic?.plan.edge.plan,edgeGroup=magic?.plan.edge.group;
+ const edgeOption=edgeView?.choice==='alt'?edgePlan?.alt??edgePlan?.main:edgePlan?.main;
  const edgePinned=Boolean(edgeGroup&&drawings.some(drawing=>drawing.group===edgeGroup));
- const edgePrices=!edgePlan?.levels||edgeView?.hidden||edgePlan.state==='done'?'':edgePlan.state==='wait'?String(edgePlan.trigger)
-  :[edgePlan.levels.stop,edgePlan.levels.entry,edgePlan.levels.target].join(',');
+ const edgeTarget=edgeOption?.exit.kind==='tp'?edgeOption.exit.target:edgePlan?.levels?.target;
+ const edgePrices=!edgePlan||edgeView?.hidden||edgePlan.state==='done'||edgePlan.state==='data'?''
+  :edgeOption?(edgeOption.status==='wait'?String(edgeOption.trigger??edgeOption.entry)
+    :[edgeOption.stop,edgeOption.entry,edgeTarget].filter((v):v is number=>typeof v==='number'&&Number.isFinite(v)).join(','))
+  :!edgePlan.levels?'':edgePlan.state==='wait'?String(edgePlan.trigger)
+    :[edgePlan.levels.stop,edgePlan.levels.entry,edgePlan.levels.target].filter((v):v is number=>typeof v==='number'&&Number.isFinite(v)).join(',');
+ const edgeSpan=edgeOption?Math.max(Math.abs(edgeOption.entry-edgeOption.stop)*3,(edgePlan?.h4Atr14||0)*6)
+  :edgePlan?.levels?Math.abs((edgePlan.levels.target??edgePlan.levels.entry)-edgePlan.levels.stop)*2:0;
  // Very distant levels must not squash the candles.
  const shownDrawings=magicView&&!magicView.hidden?drawingsBesidePlan(drawings,magicView.pinned)
   :edgeView&&!edgeView.hidden?drawingsBesidePlan(drawings,edgeGroup?{edge:edgeGroup}:{}):drawings;
  const magicPrices=magicSetup&&magicView?.basis&&!magicView.hidden
   ?[magicSetup.stop,magicSetup.entry,magicSetup.tp1,magicSetup.tp2].filter(price=>price!==undefined&&Math.abs(price-magicView.basis!.price)<=magicView.basis!.atr*9).join(',')
-  :edgePrices.split(',').filter(price=>price&&edgePlan?.levels&&Math.abs(Number(price)-(bars.at(-1)?.close??0))<=(edgePlan.levels.target-edgePlan.levels.stop)*2).join(',');
+  :edgePrices.split(',').filter(price=>price&&edgeSpan>0&&Math.abs(Number(price)-(bars.at(-1)?.close??0))<=edgeSpan).join(',');
  const magicMargin=magicView&&live&&window.matchMedia(compactChartMedia).matches?magicView.collapsed?magicSetup?92:64:150
-  // The gold dock is one line taller while it says when the next chance is, and one more with Codex in it.
-  :edgeView&&live&&window.matchMedia(compactChartMedia).matches?edgeView.collapsed?(edgePlan&&['off','wait','skip','done'].includes(edgePlan.state)?86:64)+(magic?.plan.edge.codex.state||magic?.plan.edge.settling?30:0):150:0;
+  // The gold dock is taller when it has main/backup tabs, a "when" line, or Codex status.
+  :edgeView&&live&&window.matchMedia(compactChartMedia).matches?edgeView.collapsed?(edgePlan?.alt?108:edgePlan&&['off','wait','skip','done'].includes(edgePlan.state)?86:64)+(magic?.plan.edge.codex.state||magic?.plan.edge.settling?30:0):150:0;
  // The live chart talks about today and tomorrow; Replay stays on the clock of its own chart.
  const edgeTime=(at:number)=>edgeView?.mode==='replay'?(isMt5FeedSymbol(symbol)?rawDateFmt:dateFmt).format(at*1000):magicWhenText(at,magicNow??at);
  const [preview,setPreview]=useState<{id:string;price:number}|null>(null);const [autoScaled,setAutoScaled]=useState(true);const labelCanvasRef=useRef<HTMLCanvasElement>(null);const pendingLabelsRef=useRef<{layouts:PineLabelLayout[];w:number;h:number}|null>(null);const activeDrag=useRef<{level:ChartLevel;price:number}|null>(null);const levelRef=useRef({levels,onLevelPreview,onLevelCommit,onDragStart,magnet});levelRef.current={levels,onLevelPreview,onLevelCommit,onDragStart,magnet};

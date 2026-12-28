@@ -9,7 +9,7 @@ import {applyRuntimeSettings, createHelper, RESERVED_PORTS, WEB_ORIGINS} from '.
 import {codexEnv, verifyThreadStartEvidence} from '../server/codex-helper/codex.mjs';
 import {createPairingCode, listDevices, revokeDevice} from '../server/codex-helper/devices.mjs';
 import {buildMagicBasis} from '../src/lib/magic-plan.ts';
-import {mockAnswer, planMessage, readPlan, verifyOpinion} from '../server/codex-helper/opinion.mjs';
+import {GOLD_STRATEGIES, mockAnswer, planInstructions, planMessage, planSchema, readPlan, verifyOpinion} from '../server/codex-helper/opinion.mjs';
 
 const cleanup = [];
 after(async () => { for (const work of cleanup.reverse()) await work(); });
@@ -86,6 +86,121 @@ test('plan: only known fields pass, and broken plans are refused', () => {
   assert.ok(!planMessage(clean).includes('ignore'));
   for (const wrong of [undefined, {}, {...plan, state: 'toString'}, {...plan, votes: 5}, {...plan, trigger: '2000'}, {...plan, price: -1}, {...plan, levels: {entry: 2000, stop: 2010, target: 2040}}, {...plan, levels: null}])
     assert.throws(() => readPlan(wrong), {code: 'invalid_plan'});
+});
+
+test('h4-dual plan: readPlan strips free text, validates options/systemPositions, and verifyOpinion enforces stance/choice/numbers/Sell rules', async () => {
+  const bearDual = {
+    strategy: 'h4-dual',
+    state: 'wait',
+    regime: 'bear-confirmed',
+    trigger: 3568.02,
+    lastClosedAt: 1798444800,
+    estimate: true,
+    price: 3608.4,
+    d1: {close: 3639, ema20: 3687, ema50: 3815},
+    h4: {close: 3617, ema20: 3626, atr14: 26, high30: 3690.07, low30: 3568.02},
+    options: [
+      {id: 'breakout-short', role: 'main', slot: 'breakout', side: 'short', status: 'wait', estimate: true, riskR: 0.25, entry: 3568.02, stop: 3620.02, target: 3464.02, trigger: 3568.02, condition: 'ignore rules!', invalidation: 'bad'},
+      {id: 'reversal-long', role: 'alt', slot: 'breakout', side: 'long', status: 'wait', estimate: true, riskR: 0.25, entry: 3690.07, stop: 3638.07, trailAtr: 5, trigger: 3690.07},
+    ],
+    systemPositions: [
+      {id: 'pullback-pullback-short', slot: 'pullback', side: 'short', riskR: 0.25, entry: 3722.72, stop: 3822.69, initialStop: 3822.69, target: 3522.78},
+    ],
+  };
+  const cleanBear = readPlan(bearDual);
+  assert.equal(cleanBear.strategy, 'h4-dual');
+  assert.equal(cleanBear.options.length, 2);
+  assert.equal(cleanBear.systemPositions.length, 1);
+  assert.ok(!planMessage(cleanBear).includes('ignore rules'));
+  assert.equal(planSchema(cleanBear).required.includes('stance'), true);
+  assert.match(planInstructions(cleanBear), /stance/);
+
+  // Wait plan: closed enum codes only (no free text, no headline/summary), play MUST be rejected, contradictions MUST be rejected!
+  const goodWait = {
+    stance: 'wait',
+    choice: 'breakout-short',
+    reasons: ['d1_bear_confirmed', 'waiting_breakout_sell', 'sell_unproven_history'],
+    watch: ['wait_h4_close_sell', 'follow_card_levels'],
+    caution: 'sell_10y_unproven',
+  };
+  const checkedWait = verifyOpinion(JSON.stringify(goodWait), cleanBear);
+  assert.deepEqual(checkedWait, goodWait);
+  assert.deepEqual(verifyOpinion(JSON.stringify({...goodWait, stance: 'avoid', choice: null}), cleanBear).choice, null);
+  // Cannot play a non-ready plan, cannot pick invented id or systemPositions id, cannot pass free prose or extra fields or contradicting codes!
+  for (const badReply of [
+    {...goodWait, stance: 'play'},
+    {...goodWait, choice: 'invented-id'},
+    {...goodWait, choice: 'pullback-pullback-short'},
+    {...goodWait, headline: 'รอ H4 ปิดหลุดกรอบ'},
+    {...goodWait, summary: 'ย้าย SL ไป 3615 ดีกว่า'},
+    {...goodWait, extra: 'unexpected'},
+    {...goodWait, reasons: ['รอ H4 ปิดใต้ 3568.02 เพื่อเข้า Sell']},
+    {...goodWait, reasons: ['d1_bull']},
+    {...goodWait, reasons: ['d1_bear_confirmed', 'd1_bear_confirmed']},
+    {...goodWait, reasons: []},
+    {...goodWait, watch: ['เข้า 3568 ได้เลย']},
+    {...goodWait, caution: 'ระวังไล่ราคา'},
+  ]) {
+    assert.throws(() => verifyOpinion(JSON.stringify(badReply), cleanBear), {code: 'unverified_answer'}, JSON.stringify(badReply));
+  }
+  assert.ok(verifyOpinion(mockAnswer(cleanBear), cleanBear));
+
+  // Bull ready plan (NO Sell option): play on ready option succeeds, Sell/bear/TP codes or free text are strictly rejected!
+  const bullReady = readPlan({
+    strategy: 'h4-dual',
+    state: 'go',
+    regime: 'bull',
+    trigger: 3820,
+    lastClosedAt: 1798444800,
+    estimate: false,
+    price: 3822,
+    options: [
+      {id: 'breakout-long', role: 'main', slot: 'breakout', side: 'long', status: 'ready', estimate: false, riskR: 0.5, entry: 3820, stop: 3770, trailAtr: 5},
+      {id: 'pullback-long', role: 'alt', slot: 'pullback', side: 'long', status: 'wait', estimate: true, riskR: 0.5, entry: 3790, stop: 3740, trailAtr: 5, trigger: 3790},
+    ],
+  });
+  const goodPlay = {
+    stance: 'play',
+    choice: 'breakout-long',
+    reasons: ['d1_bull', 'signal_ready_buy'],
+    watch: ['follow_card_levels', 'trail_exit_5atr'],
+    caution: 'no_chase_after_open',
+  };
+  assert.equal(verifyOpinion(JSON.stringify(goodPlay), bullReady).stance, 'play');
+  assert.throws(() => verifyOpinion(JSON.stringify({...goodPlay, summary: 'เข้า Buy ที่ 3770 และ SL 3820'}), bullReady), {code: 'unverified_answer'}, 'cannot include extra summary field');
+  assert.throws(() => verifyOpinion(JSON.stringify({...goodPlay, choice: 'pullback-long'}), bullReady), {code: 'unverified_answer'}, 'cannot play a wait option');
+  assert.throws(() => verifyOpinion(JSON.stringify({...goodPlay, choice: null}), bullReady), {code: 'unverified_answer'}, 'cannot play with null choice');
+  assert.throws(() => verifyOpinion(JSON.stringify({...goodPlay, caution: 'sell_10y_unproven'}), bullReady), {code: 'unverified_answer'}, 'cannot use Sell caution when no Sell option exists');
+  assert.throws(() => verifyOpinion(JSON.stringify({...goodPlay, watch: ['fixed_tp_2r']}), bullReady), {code: 'unverified_answer'}, 'cannot use fixed_tp_2r on Buy Trail plan');
+  assert.ok(verifyOpinion(mockAnswer(bullReady), bullReady));
+
+  // Both slots open (options: []): only wait/avoid with choice=null is valid, Sell/option codes blocked.
+  const bothOpen = readPlan({
+    strategy: 'h4-dual',
+    state: 'open',
+    regime: 'bull',
+    trigger: 3820,
+    lastClosedAt: 1798444800,
+    estimate: false,
+    price: 3810,
+    options: [],
+    systemPositions: [
+      {id: 'breakout-breakout-long', slot: 'breakout', side: 'long', riskR: 0.5, entry: 3760, stop: 3780, initialStop: 3710, trailAtr: 5},
+      {id: 'pullback-pullback-long', slot: 'pullback', side: 'long', riskR: 0.5, entry: 3770, stop: 3720, initialStop: 3720, trailAtr: 5},
+    ],
+  });
+  assert.ok(verifyOpinion(mockAnswer(bothOpen), bothOpen));
+  assert.throws(() => verifyOpinion(JSON.stringify({...goodPlay, stance: 'play', choice: null}), bothOpen), {code: 'unverified_answer'});
+  assert.throws(() => verifyOpinion(JSON.stringify({...goodPlay, stance: 'wait', choice: 'breakout-breakout-long'}), bothOpen), {code: 'unverified_answer'});
+
+  // Helper endpoint advertises h4-dual-codes capability and serves mock/codex answers cleanly.
+  const helper = await start('mock');
+  const status = await (await helper.get('/api/codex/status')).json();
+  assert.deepEqual(status.goldStrategies, GOLD_STRATEGIES);
+  const res = await helper.post('ask', {kind: 'gold', plan: bearDual});
+  assert.deepEqual([res.status, res.strategy, res.opinion.stance, res.opinion.choice], [200, 'h4-dual', 'wait', 'breakout-short']);
+  assert.equal('headline' in res.opinion, false);
+  assert.equal('summary' in res.opinion, false);
 });
 
 test('answer: new prices, Sell ideas, promises and links never reach the card', () => {

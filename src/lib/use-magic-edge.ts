@@ -5,12 +5,13 @@ import type {MagicBar} from './magic-plan.ts';
 import type {MagicStart, PaperFeed} from './use-magic-plan.ts';
 import {goldQuestion, isVpsPaired} from './codex-helper.ts';
 import {useCodexOpinion} from './use-codex-opinion.ts';
-import {MAGIC_EDGE, evaluateMagicEdge, magicEdgeBars, magicEdgeDrawings, magicEdgeGroup, magicEdgeOverdue, magicEdgeTooEarly, type MagicEdgeSource} from './magic-edge.ts';
+import {MAGIC_EDGE, evaluateMagicEdge, magicEdgeBars, magicEdgeDrawings, magicEdgeGroup, magicEdgeOverdue, magicEdgeTooEarly, type MagicEdge, type MagicEdgeSource} from './magic-edge.ts';
 
 const keptScopes = 8, loadMs = 10000, settleMs = 10000, minute = 60000;
 const compact = '(max-width: 720px), (orientation: landscape) and (max-height: 500px) and (pointer: coarse)';
 export type MagicEdgeView = {id: number; asOf: number; mode: ChartAnalysis['mode']; phase: 'loading' | 'ready';
-  hidden: boolean; collapsed: boolean; source?: MagicEdgeSource};
+  choice: 'main' | 'alt'; hidden: boolean; collapsed: boolean; source?: MagicEdgeSource};
+export type MagicEdgeStartResult = {used: false} | {used: true; plan: MagicEdge | undefined; asOf: number; stale?: boolean};
 type Load = {id: number; chart: ChartAnalysis; loadContext: NonNullable<MagicStart['loadContext']>};
 
 async function loadSource({chart, loadContext}: Omit<Load, 'id'>, asOf: number): Promise<MagicEdgeSource> {
@@ -39,11 +40,20 @@ export function useMagicEdge(scope: string, now: number, bars: readonly Bar[], f
   const live = view?.mode === 'live', clock = live ? Math.floor(now / 5) * 5 : now;
   const seconds = feed?.timeframeSeconds ?? 0, usable = feed?.active !== false && feed?.calendar !== 'utc' && seconds > 0;
   const minutes = live && feed?.minutes?.length ? feed.minutes : undefined;
+  const replaySub = !live && feed?.subBars ? feed.subBars : undefined;
   const settled = !minutes ? feed?.settledThrough : feed?.marketClosed ? undefined : minutes.at(-1)!.time + 60;
-  // A timeframe that opens on its backup candles changes nothing here: the 1m candles are the same ones.
-  const known = useMemo(() => view?.source && magicEdgeBars(view.source, clock, minutes ? {bars: minutes, seconds: 60, settled, live}
-    : usable ? {bars, seconds, settled, live} : undefined),
-    [view?.source, minutes ?? bars, clock, usable, seconds, settled, live]);
+  const subChart = minutes
+    ? {bars: minutes, seconds: 60, settled, live: true}
+    : replaySub
+      ? {bars: replaySub.bars, seconds: replaySub.seconds, settled, live: false}
+      : usable
+        ? {bars, seconds, settled, live}
+        : undefined;
+  const feedRef = useRef({feed, bars});
+  feedRef.current = {feed, bars};
+  // Both Live (1m minutes) and Replay (tape base subBars) use timeframe-independent sub-bars so 1m..D1 stay identical.
+  const known = useMemo(() => view?.source && magicEdgeBars(view.source, clock, subChart),
+    [view?.source, subChart?.bars, subChart?.seconds, subChart?.settled, subChart?.live, clock]);
   const plan = useMemo(() => known && evaluateMagicEdge(known, clock), [known, clock]);
 
   const remove = (target: string) => setViews(current => {
@@ -53,23 +63,39 @@ export function useMagicEdge(scope: string, now: number, bars: readonly Bar[], f
   const change = (target: string, id: number, part: Partial<MagicEdgeView>) => setViews(current =>
     current[target]?.id === id ? {...current, [target]: {...current[target], ...part}} : current);
 
-  /** False when this chart needs the zone plan instead: another symbol, too little history, or the trader asked for it.
+  /** False (`{used: false}`) when this chart needs the zone plan instead: another symbol, too little history, or the trader asked for it.
    *  Only the trader's own choice keeps the gold plan, for the other timeframes. */
-  async function start({chart, loadContext}: MagicStart) {
+  async function start({chart, loadContext}: MagicStart): Promise<MagicEdgeStartResult> {
     const target = scope, wantsZones = skip.current;
     skip.current = false;
-    if (wantsZones) return false;
-    if (!loadContext || chart.symbol?.toUpperCase() !== 'XAUUSD' || chart.calendar === 'utc') { remove(target); return false; }
+    if (wantsZones) return {used: false};
+    if (!loadContext || chart.symbol?.toUpperCase() !== 'XAUUSD' || chart.calendar === 'utc') { remove(target); return {used: false}; }
     const id = --run.current, load = {id, chart, loadContext};
     setViews(current => ({...Object.fromEntries(Object.entries(current).filter(([key]) => key !== target).slice(1 - keptScopes)),
-      [target]: {id, asOf: chart.asOf, mode: chart.mode, phase: 'loading', hidden: false, collapsed: matchMedia(compact).matches}}));
+      [target]: {id, asOf: chart.asOf, mode: chart.mode, phase: 'loading', choice: 'main', hidden: false, collapsed: matchMedia(compact).matches}}));
     loads.current[target] = load;
     const source = await loadSource(load, chart.asOf);
-    if (loads.current[target]?.id !== id) return true;
+    if (loads.current[target]?.id !== id) return {used: true, plan: undefined, asOf: chart.asOf, stale: true};
     // Only the oldest Replay dates have too little history. Anywhere else it is a failed download, so say that and try again.
-    if (chart.mode === 'replay' && magicEdgeTooEarly(chart.asOf) && !evaluateMagicEdge(magicEdgeBars(source, chart.asOf), chart.asOf)) { remove(target); return false; }
+    if (chart.mode === 'replay' && magicEdgeTooEarly(chart.asOf) && !evaluateMagicEdge(magicEdgeBars(source, chart.asOf), chart.asOf)) { remove(target); return {used: false}; }
     change(target, id, {phase: 'ready', source});
-    return true;
+    const latest = feedRef.current;
+    const isLiveMode = chart.mode === 'live';
+    const curFeed = latest.feed;
+    const curMinutes = isLiveMode && curFeed?.minutes?.length ? curFeed.minutes : undefined;
+    const curSub = !isLiveMode && curFeed?.subBars ? curFeed.subBars : undefined;
+    const curSeconds = curFeed?.timeframeSeconds ?? chart.timeframeSeconds;
+    const curUsable = curFeed?.active !== false && curFeed?.calendar !== 'utc' && curSeconds > 0;
+    const curSettled = !curMinutes ? curFeed?.settledThrough : curFeed?.marketClosed ? undefined : curMinutes.at(-1)!.time + 60;
+    const chartAtPress = curMinutes
+      ? {bars: curMinutes, seconds: 60, settled: curSettled, live: true}
+      : curSub
+        ? {bars: curSub.bars, seconds: curSub.seconds, settled: curSettled, live: false}
+        : curUsable
+          ? {bars: latest.bars, seconds: curSeconds, settled: curSettled, live: isLiveMode}
+          : undefined;
+    const initialPlan = evaluateMagicEdge(magicEdgeBars(source, chart.asOf, chartAtPress), chart.asOf);
+    return {used: true, plan: initialPlan, asOf: chart.asOf};
   }
 
   const lastH4 = known?.h4.at(-1)?.time ?? 0;
@@ -108,15 +134,18 @@ export function useMagicEdge(scope: string, now: number, bars: readonly Bar[], f
   const shown = view && view.id !== covered;
   const codex = useCodexOpinion(scope, shown ? view.id : undefined, shown ? question : undefined);
 
-  const levels = plan && ['go', 'open'].includes(plan.state) ? plan.levels : undefined;
+  const main = plan?.main, alt = plan?.alt;
+  const active = view?.choice === 'alt' ? alt ?? main : main;
+  const pinnable = active && active.status === 'ready' ? active : undefined;
   return {
-    view, plan, start, codex, settling, busy: view?.phase === 'loading' || codex.busy,
+    view, plan, main, alt, active, start, codex, settling, busy: view?.phase === 'loading' || codex.busy,
     /** The group of the pinned objects, so undo on the chart also undoes the pinned state. */
-    group: levels && magicEdgeGroup(levels),
-    drawings: (scoped?: Partial<Pick<Drawing, 'scope' | 'chartPeriod'>>) => view && levels && bars.length
-      ? magicEdgeDrawings(levels, bars.at(-1)!.time, seconds, view.mode === 'replay', scoped) : undefined,
+    group: pinnable && magicEdgeGroup(pinnable),
+    drawings: (scoped?: Partial<Pick<Drawing, 'scope' | 'chartPeriod'>>) => view && pinnable && bars.length
+      ? magicEdgeDrawings(pinnable, bars.at(-1)!.time, seconds, view.mode === 'replay', scoped) : undefined,
     /** The next press draws the older zone plan. */
     preferZones: () => { skip.current = true; },
+    choose: (choice: MagicEdgeView['choice']) => { if (view) change(scope, view.id, {choice, hidden: false}); },
     toggleHidden: () => { if (view) change(scope, view.id, {hidden: !view.hidden}); },
     toggleCollapsed: () => { if (view) change(scope, view.id, {collapsed: !view.collapsed}); },
     close: () => { delete loads.current[scope]; remove(scope); },

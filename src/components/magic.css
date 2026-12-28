@@ -144,7 +144,8 @@
 .magic-edge-state[data-tone='wait'] b {background: #4a3d1c; color: #f3d082;}
 .magic-edge-state[data-tone='go'] b {background: #14594b; color: #a9f2e3;}
 .magic-card .magic-edge-state {padding: 7px 8px; gap: 8px; font-size: 13px; letter-spacing: 0;}
-.magic-edge-dock .magic-where {flex: 1 1 0; width: auto; min-width: 0; min-height: 44px; padding: 0 5px;}
+.magic-edge-dock .magic-where {flex: 0 0 100%; min-width: 0; min-height: 24px; padding: 0 5px;}
+.magic-dock.magic-edge-dock {flex-wrap: wrap;}
 .magic-edge-dock .magic-card-status {flex: 1; margin: 0;}
 /* When to get in: the answer first, then the closes it takes. */
 .magic-when {display: grid; flex: none; gap: 1px; padding: 7px 9px 8px; border: 1px solid #2f3d50; border-left: 3px solid #f3d082; border-radius: 8px; background: #17212f; font-size: 13px; line-height: 1.5; font-variant-numeric: tabular-nums;}
@@ -169,6 +170,20 @@
 .magic-edge-levels[data-estimate] dd {opacity: .8;}
 .magic-edge-record {color: #b8c8dd; font-size: 12px; line-height: 1.5;}
 .magic-edge-record small {display: block; color: #93a4ba; font-size: 11.5px;}
+.magic-system-positions {display: grid; flex: none; gap: 6px; padding: 7px 9px; border: 1px dashed #3a475a; border-radius: 8px; background: #141d2a; font-size: 12.5px; line-height: 1.45; font-variant-numeric: tabular-nums;}
+.magic-system-positions h3 {color: #b9c7d8; font-size: 12px; font-weight: 700;}
+.magic-system-positions h3 small {margin-left: 4px; color: #93a4ba; font-weight: 400;}
+.magic-system-positions ul {display: grid; gap: 5px;}
+.magic-system-positions li {display: grid; gap: 2px; padding-top: 4px; border-top: 1px solid #253244;}
+.magic-system-positions li:first-child {padding-top: 0; border-top: 0;}
+.magic-system-positions li > div {display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 6px;}
+.magic-system-positions li b {color: #dfe7f1; font-size: 12.5px;}
+.magic-system-positions li small {color: #93a4ba; font-size: 11.5px;}
+.magic-system-positions li p {color: #c9d5e4; font-size: 12px;}
+.magic-codex-stance {display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px;}
+.magic-codex-stance b {padding: 1px 7px; border-radius: 5px; background: #4a3d1c; color: #f3d082;}
+.magic-codex[data-stance='play'] .magic-codex-stance b {background: #14594b; color: #a9f2e3;}
+.magic-codex[data-stance='avoid'] .magic-codex-stance b {background: #43232b; color: #ffb3b9;}
 /* One or two buttons, always sharing the full width. */
 .magic-actions.magic-edge-actions {grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);}
 @media (prefers-reduced-motion: reduce) {.magic-edge-spin {animation: none;}}
@@ -240,3 +255,36 @@
 .magic-dock:has(.magic-codex-unrevoked) {flex-wrap: wrap;}
 .magic-dock .magic-codex-unrevoked {flex: 0 0 100%; box-sizing: border-box; align-items: flex-start; padding: 5px 8px; font-size: 12px;}
 .magic-dock .magic-codex-unrevoked svg {color: inherit; animation: none;}
+
+/* Gold card: tabs, state and prices first. Everything that can wait is one row below them. */
+.magic-card .magic-edge-levels dd {font-size: 15px;}
+.magic-card[data-narrow] .magic-edge-levels dd, .magic-dock .magic-edge-levels dd {font-size: 14px;}
+.magic-risk {color: #9fb0c5; font-size: 12px; line-height: 1.45;}
+.magic-sell-note, .magic-dock .magic-dock-warn {display: flex; align-items: flex-start; gap: 6px; color: #ffc9a3; font-size: 12.5px; line-height: 1.45;}
+.magic-sell-note svg, .magic-dock .magic-dock-warn svg {flex: none; margin-top: 2px; color: inherit; animation: none;}
+.magic-card .magic-when {padding: 5px 9px 6px;}
+.magic-card .magic-when > b {font-size: 14px;}
+.magic-card :is(.magic-system-positions, .magic-more, .magic-pair-row) > summary {display: flex; align-items: center; gap: 6px; min-height: 32px; cursor: pointer;}
+.magic-card :is(.magic-system-positions, .magic-more, .magic-pair-row) > summary::before {content: '▸'; flex: none; color: #93a4ba;}
+.magic-card :is(.magic-system-positions, .magic-more, .magic-pair-row)[open] > summary::before {content: '▾';}
+.magic-card .magic-system-positions {display: block; padding: 0 9px; color: #b9c7d8;}
+.magic-card .magic-system-positions[open] {padding-bottom: 7px;}
+.magic-system-positions summary small, .magic-pair-row summary small {color: #93a4ba; font-weight: 400;}
+.magic-card .magic-more summary {padding: 0;}
+.magic-pair-row {flex: none; color: #dfe7f1; font-size: 13px;}
+.magic-pair-row > summary {padding: 0 9px; border: 1px solid #3a475a; border-radius: 8px; background: #1b2635;}
+.magic-pair-row > summary svg {flex: none; color: #f3d082;}
+.magic-pair-row > form {margin-top: 6px;}
+.magic-pair-row .magic-codex-title {display: none;}
+.magic-dock .magic-edge-levels {flex: 0 0 100%; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0;}
+.magic-dock .magic-edge-levels div:nth-child(n) {display: block; grid-column: auto; padding: 3px 6px;}
+.magic-dock .magic-edge-levels dd {margin: 0;}
+.magic-dock .magic-dock-warn {flex: 0 0 100%; box-sizing: border-box; padding: 0 5px 2px; font-size: 12px;}
+/* Fingers need 44px. */
+.magic-card[data-narrow] :is(button, summary), .magic-card[data-narrow] .magic-codex-field input {min-height: 44px;}
+.magic-card[data-narrow] .magic-card-tools button {width: 38px; min-height: 44px;}
+.magic-card[data-narrow] :is(.magic-tabs, .magic-actions) button {min-height: 44px;}
+.magic-card[data-narrow] :is(.magic-system-positions, .magic-more, .magic-pair-row) > summary {min-height: 44px;}
+.magic-dock .magic-dock-tool {width: 44px;}
+.magic-dock .magic-codex-unrevoked button {width: 44px; min-height: 44px;}
+.magic-card[data-narrow] .magic-codex-unrevoked button {width: 44px; min-height: 44px;}

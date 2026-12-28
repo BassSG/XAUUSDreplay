@@ -51,6 +51,7 @@ const messages: Record<string, string> = {
   hourly_limit: 'ถามครบจำนวนต่อชั่วโมงแล้ว ลองใหม่ภายหลัง',
   busy: 'ตัวช่วยกำลังตอบคำถามก่อนหน้า รอสักครู่แล้วลองใหม่',
   codex_timeout: 'Codex ตอบช้าเกินไป',
+  vps_outdated: 'ตัวช่วย Codex บน VPS ยังเป็นรุ่นเก่า ต้องอัปเดตตัวช่วยก่อนใช้คำอธิบายแบบใหม่ · แผนจากกฎยังแสดงและใช้งานได้ตามปกติ',
   unverified_answer: 'คำตอบของ Codex ไม่ผ่านตัวตรวจ จึงไม่แสดง',
   codex_failed: 'Codex ตอบไม่สำเร็จ',
 };
@@ -65,9 +66,166 @@ export class CodexError extends Error {
   }
 }
 
+export const DUAL_STANCES = ['play', 'wait', 'avoid'] as const;
+export const DUAL_REASON_CODES = [
+  'd1_bull',
+  'd1_bear_confirmed',
+  'd1_bear_unconfirmed',
+  'signal_ready_buy',
+  'signal_ready_sell',
+  'waiting_breakout_buy',
+  'waiting_pullback_buy',
+  'waiting_breakout_sell',
+  'waiting_pullback_sell',
+  'waiting_d1_bear_confirm',
+  'reversal_buy_available',
+  'sell_unproven_history',
+  'one_slot_system_open',
+  'both_slots_system_open',
+  'estimate_until_close',
+] as const;
+export const DUAL_WATCH_CODES = [
+  'follow_card_levels',
+  'wait_h4_close_buy',
+  'wait_h4_close_sell',
+  'wait_pullback_touch',
+  'wait_d1_bear_confirm',
+  'trail_exit_5atr',
+  'fixed_tp_2r',
+  'check_min_risk_015atr',
+  'wait_system_slot_close',
+  'enter_within_h4_window',
+] as const;
+export const DUAL_CAUTION_CODES = [
+  'no_chase_after_open',
+  'wick_does_not_confirm',
+  'sell_10y_unproven',
+  'system_position_not_user',
+  'skip_if_too_close_sl',
+  'wait_for_free_slot',
+  'high_drawdown_risk',
+] as const;
+
+export type DualReasonCode = (typeof DUAL_REASON_CODES)[number];
+export type DualWatchCode = (typeof DUAL_WATCH_CODES)[number];
+export type DualCautionCode = (typeof DUAL_CAUTION_CODES)[number];
+
 const line = z.string().min(1).max(500);
-const opinionSchema = z.object({headline: line, summary: line, reasons: z.array(line).max(3), watch: z.array(line).max(3), caution: line});
-export type CodexOpinion = z.infer<typeof opinionSchema>;
+const legacyOpinionSchema = z.object({
+  headline: line,
+  summary: line,
+  reasons: z.array(line).max(3),
+  watch: z.array(line).max(3),
+  caution: line,
+  stance: z.enum(DUAL_STANCES).optional(),
+  choice: z.string().min(1).max(64).nullable().optional(),
+});
+const dualOpinionSchema = z.strictObject({
+  stance: z.enum(DUAL_STANCES),
+  choice: z.string().min(1).max(64).nullable(),
+  reasons: z.array(z.enum(DUAL_REASON_CODES)).min(1).max(3),
+  watch: z.array(z.enum(DUAL_WATCH_CODES)).min(1).max(3),
+  caution: z.enum(DUAL_CAUTION_CODES),
+});
+
+export type LegacyCodexOpinion = z.infer<typeof legacyOpinionSchema>;
+export type DualCodexOpinion = z.infer<typeof dualOpinionSchema>;
+export type CodexOpinion = LegacyCodexOpinion | DualCodexOpinion;
+export type RenderedCodexOpinion = {
+  headline: string;
+  summary: string;
+  reasons: string[];
+  watch: string[];
+  caution: string;
+  stance?: 'play' | 'wait' | 'avoid';
+  choice?: string | null;
+};
+
+export function isDualCodexOpinion(opinion: CodexOpinion): opinion is DualCodexOpinion {
+  return !('headline' in opinion);
+}
+
+const DUAL_REASON_TEXT: Record<DualReasonCode, string> = {
+  d1_bull: 'D1 ปิดเหนือ EMA50 อยู่ในโหมดขาขึ้น',
+  d1_bear_confirmed: 'D1 ปิดต่ำกว่า EMA50 และ EMA20 ต่ำกว่า EMA50 ยืนยันโหมดขาลง',
+  d1_bear_unconfirmed: 'D1 ปิดไม่เหนือ EMA50 แต่ยังไม่ยืนยันขาลง',
+  signal_ready_buy: 'แท่ง H4 ปิดยืนยันสัญญาณ Buy ตามกฎแล้ว',
+  signal_ready_sell: 'แท่ง H4 ปิดยืนยันสัญญาณ Sell ตามกฎแล้ว',
+  waiting_breakout_buy: 'แท่ง H4 ยังไม่ปิดเหนือกรอบเบรก 30 แท่งสำหรับแผน Buy',
+  waiting_pullback_buy: 'แท่ง H4 ยังไม่ปิดยืนยันจังหวะย่อ EMA20 สำหรับแผน Buy',
+  waiting_breakout_sell: 'แท่ง H4 ยังไม่ปิดหลุดกรอบเบรก 30 แท่งสำหรับแผน Sell',
+  waiting_pullback_sell: 'แท่ง H4 ยังไม่ปิดยืนยันจังหวะเด้ง EMA20 สำหรับแผน Sell',
+  waiting_d1_bear_confirm: 'ฝั่ง Sell ยังต้องรอแท่ง D1 ยืนยันขาลงก่อน',
+  reversal_buy_available: 'มีแผนกลับตัว Buy ขนาดเล็กตามกฎเมื่อ H4 ปิดเหนือกรอบ 30 แท่ง',
+  sell_unproven_history: 'ฝั่ง Sell ย้อนหลัง 10 ปีราว -1.5R ยังไม่พิสูจน์ว่าทำกำไร',
+  one_slot_system_open: 'มี 1 ช่องที่ระบบจำลองถือไม้อยู่ อีกช่องยังวางแผนเข้าใหม่ได้',
+  both_slots_system_open: 'ทั้ง 2 ช่องมีไม้จำลองของระบบเปิดอยู่ กฎจึงยังไม่เปิดไม้ใหม่',
+  estimate_until_close: 'ระดับราคาในแผนยังเป็นค่าประมาณจนกว่าแท่ง H4 จะปิดและเปิดแท่งถัดไป',
+};
+
+const DUAL_WATCH_TEXT: Record<DualWatchCode, string> = {
+  follow_card_levels: 'ยึดจุดเข้า SL และทางออกจากตัวเลขในการ์ดของกฎ',
+  wait_h4_close_buy: 'รอแท่ง H4 ปิดเหนือเงื่อนไขของแผน Buy โดยไม่นับไส้เทียน',
+  wait_h4_close_sell: 'รอแท่ง H4 ปิดใต้เงื่อนไขของแผน Sell โดยไม่นับไส้เทียน',
+  wait_pullback_touch: 'รอราคาแตะผ่าน EMA20 แล้วค่อยรอแท่ง H4 ปิดยืนยัน',
+  wait_d1_bear_confirm: 'รอแท่ง D1 ปิดยืนยันขาลง (ปิดต่ำกว่า EMA50 และ EMA20 ต่ำกว่า EMA50)',
+  trail_exit_5atr: 'แผน Buy ออกด้วย Trail 5 ATR ตามแท่งปิด ไม่มีเป้า TP ตายตัว',
+  fixed_tp_2r: 'แผน Sell ใช้ SL 2 ATR และออกที่เป้าคงที่ TP 2R',
+  check_min_risk_015atr: 'ตรวจว่าระยะเสี่ยงตอนเปิดแท่งมากกว่า 0.15 ATR ตามกฎ ไม่เช่นนั้นข้าม',
+  wait_system_slot_close: 'รอไม้จำลองของระบบปิดอย่างน้อย 1 ช่องจึงจะมีแผนเข้าใหม่เพิ่ม',
+  enter_within_h4_window: 'ถ้าจะเข้าให้เข้าภายในกรอบแท่ง H4 รอบนี้ตามราคาในการ์ด',
+};
+
+const DUAL_CAUTION_TEXT: Record<DualCautionCode, string> = {
+  no_chase_after_open: 'ห้ามไล่ราคาหากราคาวิ่งห่างจุดเปิดหรือพ้นกรอบแท่ง H4 รอบนี้',
+  wick_does_not_confirm: 'ไส้เทียนแตะยังไม่นับเป็นสัญญาณ ต้องรอแท่ง H4 ปิดจริง',
+  sell_10y_unproven: 'ฝั่ง Sell 10 ปีราว -1.5R ยังไม่พิสูจน์ว่าทำกำไร และใช้ขนาดเสี่ยงเล็ก 0.25R',
+  system_position_not_user: 'ไม้จำลองของระบบไม่ใช่ไม้ที่คุณถืออยู่จริง ห้ามเข้าใจผิดว่าถืออยู่',
+  skip_if_too_close_sl: 'หากแท่งถัดไปเปิดชิด SL เกินเกณฑ์ 0.15 ATR กฎให้ข้ามไม้นี้',
+  wait_for_free_slot: 'ทั้ง 2 ช่องมีไม้จำลองของระบบเปิดอยู่ ยังไม่มีแผนเข้าใหม่ตามกฎ',
+  high_drawdown_risk: 'สูตรนี้มีช่วงขาดทุนสะสมลึกและแพ้ติดกันได้หลายไม้ ต้องคุมขนาดความเสี่ยงต่อ 1R',
+};
+
+/** Maps closed h4-dual Codex codes into web-authored Thai copy so free model prose never reaches the UI. */
+export function formatDualCodexOpinion(
+  opinion: DualCodexOpinion,
+  plan?: {regime?: string; options?: readonly {id: string; label?: string; side?: string; status?: string}[]},
+): RenderedCodexOpinion {
+  const chosen = opinion.choice ? plan?.options?.find(opt => opt.id === opinion.choice) : undefined;
+  const label = chosen?.label ?? (chosen?.side === 'short' ? 'แผน Sell ตามกฎ' : chosen?.side === 'long' ? 'แผน Buy ตามกฎ' : undefined);
+  const noOptions = Array.isArray(plan?.options) && plan.options.length === 0;
+  let headline: string;
+  let summary: string;
+  if (opinion.stance === 'play' && label) {
+    headline = `พร้อมเข้า ${label}`;
+    summary = `Codex เห็นด้วยให้เล่นแผน ${label} ตามกฎ โดยยึดจุดเข้า SL และวิธีออกในการ์ด`;
+  } else if (opinion.stance === 'avoid') {
+    headline = label ? `ชะลอไว้ก่อน · ${label}` : 'ชะลอไว้ก่อน ยังไม่เข้าในรอบนี้';
+    summary = label
+      ? `Codex แนะนำให้ชะลอแผน ${label} ไว้ก่อน โดยยังติดตามตัวเลขจากการ์ดของกฎได้`
+      : 'Codex แนะนำให้ชะลอรอบนี้ไว้ก่อน แม้แผนจากกฎจะยังแสดงให้ติดตามได้';
+  } else {
+    headline = label
+      ? `รอเงื่อนไข · ${label}`
+      : noOptions
+        ? 'ทั้ง 2 ช่องมีไม้จำลองระบบ ยังไม่เปิดไม้ใหม่'
+        : 'รอจังหวะตามกฎ ยังไม่เปิดไม้ใหม่';
+    summary = label
+      ? `Codex แนะนำให้รอเงื่อนไขของแผน ${label} ให้ครบก่อน โดยยึดตัวเลขจากการ์ดของกฎ`
+      : noOptions
+        ? 'ทั้ง 2 ช่องมีไม้จำลองของระบบเปิดอยู่ ต้องรอปิดอย่างน้อย 1 ช่องก่อนมีแผนใหม่'
+        : 'Codex แนะนำให้รอก่อน ยังไม่เปิดไม้ใหม่ในตอนนี้';
+  }
+  return {
+    stance: opinion.stance,
+    choice: opinion.choice,
+    headline,
+    summary,
+    reasons: opinion.reasons.map(code => DUAL_REASON_TEXT[code]),
+    watch: opinion.watch.map(code => DUAL_WATCH_TEXT[code]),
+    caution: DUAL_CAUTION_TEXT[opinion.caution],
+  };
+}
 export type CodexAnswer<T> = {value: T; model: string; modelId: string; effort: string; seconds: number; requestId: string};
 export type PairedVps = {url: string; deviceId: string; label?: string; persistence: 'indexeddb' | 'memory'};
 export type UnpairResult = {localCleared: boolean; vpsRevoked: boolean; message: string};
@@ -486,6 +644,7 @@ type Status = {
   service?: string; version?: string; mode?: string; ready?: boolean; code?: string; message?: string;
   model?: string; configuredModelId?: string; configuredEffort?: string;
   accountLocked?: boolean; accountVerified?: boolean; authType?: string;
+  goldStrategies?: string[];
 };
 
 async function verifyVpsReady(pair: StoredPair): Promise<Status> {
@@ -521,6 +680,7 @@ const asking = new Map<string, Promise<{data: Record<string, unknown>; seconds: 
 /** The same question already on its way is not sent twice. */
 function send(question: Question) {
   const body = JSON.stringify(question);
+  const needsDual = question.kind === 'gold' && question.plan.strategy === 'h4-dual';
   return (async () => {
     const pair = await readStoredPair();
     if (!pair) throw new CodexError('not_paired');
@@ -530,7 +690,10 @@ function send(question: Question) {
     if (!pending) {
       pending = (async () => {
         const boundPair = {...pair, url};
-        await verifyVpsReady(boundPair);
+        const status = await verifyVpsReady(boundPair);
+        if (needsDual && !(Array.isArray(status.goldStrategies) && status.goldStrategies.includes('h4-dual-codes'))) {
+          throw new CodexError('vps_outdated');
+        }
         const started = Date.now();
         const headers = {...await signHeaders(boundPair, 'POST', '/api/codex/ask', body), 'Content-Type': 'application/json'};
         const response = await fetch(url + '/api/codex/ask', {
@@ -550,7 +713,9 @@ function send(question: Question) {
           throw new CodexError('device_revoked', data.message, requestId);
         }
         if (!response.ok || !data) {
-          throw new CodexError(typeof data?.error === 'string' ? data.error : 'codex_failed', data?.message, requestId);
+          const errCode = typeof data?.error === 'string' ? data.error : 'codex_failed';
+          if (needsDual && errCode === 'invalid_plan') throw new CodexError('vps_outdated', undefined, requestId);
+          throw new CodexError(errCode, data?.message, requestId);
         }
         if (data.mock !== false) throw new CodexError('mock_mode', undefined, requestId);
         // Require positive runtime verification evidence from Codex app-server, never a display label alone.
@@ -568,10 +733,109 @@ function send(question: Question) {
   })();
 }
 
+/** Client-side mirror of server closed-enum validation: rejects duplicates, unknown codes, or contradictions with the rule plan. */
+export function validateDualOpinionCodes(opinion: DualCodexOpinion, plan: GoldPlan): boolean {
+  const {stance, choice, reasons, watch, caution} = opinion;
+  if (new Set(reasons).size !== reasons.length || new Set(watch).size !== watch.length) return false;
+  const opts = plan.options ?? [];
+  const sys = plan.systemPositions ?? [];
+  const chosen = choice === null ? null : opts.find(opt => opt.id === choice);
+  if (choice !== null && !chosen) return false;
+  if (stance === 'play' && (!chosen || chosen.status !== 'ready')) return false;
+  if (!opts.length && choice !== null) return false;
+
+  const hasOptions = opts.length > 0;
+  const hasReady = opts.some(opt => opt.status === 'ready');
+  const hasReadyBuy = opts.some(opt => opt.status === 'ready' && opt.side === 'long');
+  const hasReadySell = opts.some(opt => opt.status === 'ready' && opt.side === 'short');
+  const hasWait = opts.some(opt => opt.status === 'wait');
+  const hasWaitBuy = opts.some(opt => opt.status === 'wait' && opt.side === 'long');
+  const hasWaitSell = opts.some(opt => opt.status === 'wait' && opt.side === 'short');
+  const hasSell = opts.some(opt => opt.side === 'short');
+  const hasTrail = opts.some(opt => opt.trailAtr !== undefined);
+  const hasTp = opts.some(opt => opt.target !== undefined);
+  const hasD1BearGate = opts.some(opt => opt.needsD1BearConfirm === true);
+  const hasPullbackTouchGate = opts.some(opt => opt.needsPullbackTouch === true);
+  const hasEstimate = plan.estimate === true || opts.some(opt => opt.estimate === true);
+  const chosenSide = chosen?.side;
+  const chosenIsTrail = chosen ? chosen.trailAtr !== undefined : undefined;
+  const chosenIsTp = chosen ? chosen.target !== undefined : undefined;
+
+  const reasonOk: Record<DualReasonCode, boolean> = {
+    d1_bull: plan.regime === 'bull',
+    d1_bear_confirmed: plan.regime === 'bear-confirmed',
+    d1_bear_unconfirmed: plan.regime === 'bear-unconfirmed',
+    signal_ready_buy: hasReadyBuy && !(stance === 'play' && chosenSide === 'short'),
+    signal_ready_sell: hasReadySell && !(stance === 'play' && chosenSide === 'long'),
+    waiting_breakout_buy: opts.some(opt => opt.status === 'wait' && opt.side === 'long' && opt.slot === 'breakout'),
+    waiting_pullback_buy: opts.some(opt => opt.status === 'wait' && opt.side === 'long' && opt.slot === 'pullback'),
+    waiting_breakout_sell: opts.some(opt => opt.status === 'wait' && opt.side === 'short' && opt.slot === 'breakout'),
+    waiting_pullback_sell: opts.some(opt => opt.status === 'wait' && opt.side === 'short' && opt.slot === 'pullback'),
+    waiting_d1_bear_confirm: hasD1BearGate,
+    reversal_buy_available: plan.regime !== 'bull' && opts.some(opt => opt.side === 'long' && opt.slot === 'breakout'),
+    sell_unproven_history: hasSell,
+    one_slot_system_open: sys.length === 1,
+    both_slots_system_open: !hasOptions && sys.length >= 2 && stance !== 'play',
+    estimate_until_close: hasEstimate,
+  };
+  const watchOk: Record<DualWatchCode, boolean> = {
+    follow_card_levels: hasOptions,
+    wait_h4_close_buy: hasWaitBuy && !(stance === 'play' && chosenSide === 'short'),
+    wait_h4_close_sell: hasWaitSell && !(stance === 'play' && chosenSide === 'long'),
+    wait_pullback_touch: hasPullbackTouchGate,
+    wait_d1_bear_confirm: hasD1BearGate,
+    trail_exit_5atr: hasTrail && !(stance === 'play' && chosenIsTp === true),
+    fixed_tp_2r: hasTp && !(stance === 'play' && chosenIsTrail === true),
+    check_min_risk_015atr: hasOptions,
+    wait_system_slot_close: sys.length > 0,
+    enter_within_h4_window: hasReady,
+  };
+  const cautionOk: Record<DualCautionCode, boolean> = {
+    no_chase_after_open: hasOptions,
+    wick_does_not_confirm: hasWait,
+    sell_10y_unproven: hasSell,
+    system_position_not_user: sys.length > 0,
+    skip_if_too_close_sl: hasOptions,
+    wait_for_free_slot: !hasOptions && sys.length >= 2 && stance !== 'play',
+    high_drawdown_risk: true,
+  };
+
+  return reasons.every(code => reasonOk[code] === true)
+    && watch.every(code => watchOk[code] === true)
+    && cautionOk[caution] === true;
+}
+
 export async function askGold(plan: GoldPlan): Promise<CodexAnswer<CodexOpinion>> {
   const {data, seconds, requestId} = await send({kind: 'gold', plan});
-  const opinion = opinionSchema.safeParse(data.opinion);
+  const isDual = plan.strategy === 'h4-dual';
+  if (isDual) {
+    const raw = data.opinion;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new CodexError('unverified_answer', undefined, requestId);
+    }
+    // Old-format legacy response (lacking stance/choice) indicates an outdated VPS helper.
+    if (!('stance' in raw) || !('choice' in raw)) {
+      throw new CodexError('vps_outdated', undefined, requestId);
+    }
+    const parsed = dualOpinionSchema.safeParse(raw);
+    if (!parsed.success || !validateDualOpinionCodes(parsed.data, plan)) {
+      throw new CodexError('unverified_answer', undefined, requestId);
+    }
+    return {
+      value: parsed.data,
+      model: String(data.model ?? ''),
+      modelId: String(data.modelId),
+      effort: String(data.effort),
+      seconds,
+      requestId,
+    };
+  }
+  const opinion = legacyOpinionSchema.safeParse(data.opinion);
   if (!opinion.success) throw new CodexError('unverified_answer', undefined, requestId);
+  const choice = opinion.data.choice;
+  if (choice && plan.options?.length && !plan.options.some(opt => opt.id === choice)) {
+    throw new CodexError('unverified_answer', undefined, requestId);
+  }
   return {
     value: opinion.data,
     model: String(data.model ?? ''),
@@ -596,8 +860,54 @@ export async function askZone(input: MagicInput): Promise<CodexAnswer<MagicReadi
   };
 }
 
-export type GoldPlan = {state: MagicEdge['state']; votes: number; trigger: number; lastClosedAt: number; estimate: boolean;
-  trendAbove?: number; price?: number; levels?: {entry: number; stop: number; target: number}};
+export type GoldPlanOptionPayload = {
+  id: string;
+  role: 'main' | 'alt';
+  slot: 'breakout' | 'pullback';
+  side: 'long' | 'short';
+  status: 'ready' | 'wait';
+  estimate: boolean;
+  riskR: number;
+  entry: number;
+  stop: number;
+  target?: number;
+  trailAtr?: number;
+  trigger?: number;
+  needsD1BearConfirm?: boolean;
+  needsPullbackTouch?: boolean;
+  condition: string;
+  invalidation: string;
+  sellNote?: string;
+};
+
+export type GoldSystemPositionPayload = {
+  id: string;
+  slot: 'breakout' | 'pullback';
+  side: 'long' | 'short';
+  riskR: number;
+  entry: number;
+  stop: number;
+  initialStop: number;
+  target?: number;
+  trailAtr?: number;
+};
+
+export type GoldPlan = {
+  strategy?: 'h4-dual';
+  state: MagicEdge['state'];
+  regime?: MagicEdge['regime'];
+  votes: number;
+  trigger: number;
+  lastClosedAt: number;
+  estimate: boolean;
+  trendAbove?: number;
+  price?: number;
+  d1?: {close: number; ema20: number; ema50: number};
+  h4?: {close: number; ema20: number; atr14: number; high30: number; low30: number};
+  levels?: {entry: number; stop: number; target?: number; trailAtr?: number};
+  options?: GoldPlanOptionPayload[];
+  systemPositions?: GoldSystemPositionPayload[];
+};
 
 /**
  * What Codex is told about the gold plan, and the key that says when an answer is out of date.
@@ -606,10 +916,87 @@ export type GoldPlan = {state: MagicEdge['state']; votes: number; trigger: numbe
  */
 export function goldQuestion(plan: MagicEdge, known: {h4: readonly MagicBar[]; forming?: MagicBar}, replayAt?: number) {
   const {levels} = plan, price = known.forming?.close ?? known.h4.at(-1)?.close;
-  const payload: GoldPlan = {state: plan.state, votes: plan.votes, trigger: plan.trigger, lastClosedAt: plan.lastClosedAt,
-    estimate: plan.estimate === true, trendAbove: plan.trendAbove, price,
-    levels: levels && {entry: levels.entry, stop: levels.stop, target: levels.target}};
-  return {payload, key: [plan.state, plan.trigger.toFixed(2), levels?.signalTime ?? '', plan.result ?? '',
-    // The answer quotes these too: the D1 numbers move with each new day, and an estimated entry becomes a real one.
-    plan.votes, plan.trendAbove?.toFixed(2) ?? '', plan.estimate === true, replayAt ?? ''].join('|')};
+  const legacyVotes = typeof (plan as unknown as {votes?: number}).votes === 'number'
+    ? (plan as unknown as {votes: number}).votes
+    : plan.trendUp ? 4 : plan.bearConfirmed ? 0 : 2;
+  const isDual = Array.isArray(plan.options);
+  const options: GoldPlanOptionPayload[] | undefined = isDual
+    ? plan.options
+      .filter((opt): opt is typeof opt & {status: 'ready' | 'wait'} => opt.status === 'ready' || opt.status === 'wait')
+      .map(opt => ({
+        id: opt.id,
+        role: opt.role,
+        slot: opt.slot,
+        side: opt.side,
+        status: opt.status,
+        estimate: opt.estimate,
+        riskR: opt.riskR,
+        entry: opt.entry,
+        stop: opt.stop,
+        ...(opt.exit.kind === 'tp' ? {target: opt.exit.target} : {trailAtr: opt.exit.trailAtr}),
+        ...(opt.trigger !== undefined ? {trigger: opt.trigger} : {}),
+        ...(opt.needsD1BearConfirm ? {needsD1BearConfirm: true} : {}),
+        ...(opt.needsPullbackTouch ? {needsPullbackTouch: true} : {}),
+        condition: opt.condition,
+        invalidation: opt.invalidation,
+        ...(opt.sellNote ? {sellNote: opt.sellNote} : {}),
+      }))
+    : undefined;
+  const systemPositions: GoldSystemPositionPayload[] | undefined = isDual && plan.systemPositions?.length
+    ? plan.systemPositions.map(pos => ({
+      id: pos.id,
+      slot: pos.slot,
+      side: pos.side,
+      riskR: pos.riskR,
+      entry: pos.entry,
+      stop: pos.stop,
+      initialStop: pos.initialStop,
+      ...(pos.exit.kind === 'tp' ? {target: pos.exit.target} : {trailAtr: pos.exit.trailAtr}),
+    }))
+    : undefined;
+  const payload: GoldPlan = {
+    ...(isDual ? {strategy: 'h4-dual' as const, regime: plan.regime} : {}),
+    state: plan.state,
+    votes: legacyVotes,
+    trigger: plan.trigger,
+    lastClosedAt: plan.lastClosedAt,
+    estimate: plan.estimate === true,
+    trendAbove: plan.trendAbove,
+    price,
+    ...(Number.isFinite(plan.d1Close) && Number.isFinite(plan.d1Ema20) && Number.isFinite(plan.d1Ema50)
+      ? {d1: {close: plan.d1Close, ema20: plan.d1Ema20, ema50: plan.d1Ema50}} : {}),
+    ...(Number.isFinite(plan.h4Close) && Number.isFinite(plan.h4Ema20) && Number.isFinite(plan.h4Atr14)
+      ? {h4: {close: plan.h4Close, ema20: plan.h4Ema20, atr14: plan.h4Atr14, high30: plan.high30, low30: plan.low30}} : {}),
+    levels: levels && {
+      entry: levels.entry,
+      stop: levels.stop,
+      ...(levels.target !== undefined ? {target: levels.target} : {}),
+      ...(levels.trailAtr !== undefined ? {trailAtr: levels.trailAtr} : {}),
+    },
+    ...(options !== undefined ? {options} : {}),
+    ...(systemPositions ? {systemPositions} : {}),
+  };
+  const optionKey = options
+    ? options.map(opt => `${opt.id}:${opt.status}:${opt.side}:${opt.estimate}:${opt.status === 'wait' ? opt.entry.toFixed(2) : ''}`).join(',')
+    : '';
+  const systemKey = systemPositions
+    ? systemPositions.map(pos => `${pos.id}:${pos.stop.toFixed(2)}`).join(',')
+    : '';
+  const mainTrigger = plan.main?.status === 'wait' ? plan.trigger.toFixed(2) : (plan.main?.signalTime ?? plan.trigger.toFixed(2));
+  return {
+    payload,
+    key: [
+      plan.state,
+      plan.regime ?? '',
+      mainTrigger,
+      levels?.signalTime ?? '',
+      plan.result ?? '',
+      legacyVotes,
+      plan.trendAbove?.toFixed(2) ?? '',
+      plan.estimate === true,
+      optionKey,
+      systemKey,
+      replayAt ?? '',
+    ].join('|'),
+  };
 }

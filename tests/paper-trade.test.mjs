@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {brokerTimeToUtc} from '../src/lib/engine.ts';
-import {advancePaper, paperClosedH4, paperMissingH4, paperTotals, paperTradingDay, startPaper, trendPass} from '../src/lib/paper-trade.ts';
+import {advanceAnyPaper, advanceDualPaper, advancePaper, isDualPaperState, paperClosedH4, paperMissingH4, paperTotals, paperTradingDay, startDualPaper, startPaper, trendPass} from '../src/lib/paper-trade.ts';
 
 const days=(from,count)=>{const out=[];for(let day=Date.parse(from)/86400000;out.length<count;day++)if(paperTradingDay(day))out.push(day);return out;};
 const calendar=days('2023-01-03',900);
@@ -143,4 +143,42 @@ test('rewinding behind a Replay position held back by a late D1 keeps nothing fr
  const full=run(state,1100),cut=advancePaper(full,[],[],closeAt(h4[1005]));
  assert.equal(cut.books.single.rounds[0].closedAt,undefined);assert.ok(full.books.single.rounds[0].closedAt);
  const early=advancePaper(full,[],[],closeAt(h4[800]));assert.equal(early.books.single.rounds.length,0);assert.ok(early.h4.every(b=>b.time<=h4[800].time));
+});
+
+test('H4 Dual Paper Trade (v3) supports Buy Trail 5 ATR, Sell TP 2R, 0.5R/0.25R sizing, rewind, and v2 coexistence',()=>{
+ const h4=h4Bars(),d1Up=daily(),startedAt=closeAt(h4[900]);
+ // Legacy v2 state still advances cleanly through advanceAnyPaper.
+ const legacy=startPaper('replay','XAUUSD',startedAt,h4,d1Up);
+ assert.equal(isDualPaperState(legacy),false);
+ assert.deepEqual(advanceAnyPaper(legacy,h4,d1Up,closeAt(h4[905])),advancePaper(legacy,h4,d1Up,closeAt(h4[905])));
+
+ // Bull breakout Buy 0.5R with Trail 5 ATR (no fixed TP) and trailing stop raised after close.
+ set(h4,1000,{high:104,close:103});
+ set(h4,1001,{open:103,high:125,low:102.5,close:124});
+ set(h4,1002,{open:124,high:124.5,low:100,close:101});
+ const dualUp=startDualPaper('replay','XAUUSD',startedAt,h4,d1Up);
+ assert.equal(isDualPaperState(dualUp),true);
+ const afterEntry=advanceDualPaper(dualUp,h4,d1Up,closeAt(h4[1001]));
+ const buyTicket=afterEntry.books.breakout.rounds[0].tickets[0];
+ assert.equal(buyTicket.side,'long');assert.equal(buyTicket.weight,.5);assert.equal(buyTicket.exitKind,'trail');
+ assert.equal(buyTicket.target,undefined);assert.ok(buyTicket.stop>buyTicket.initialStop,'Trail 5 ATR raises SL for next bar');
+ const afterTrailStop=advanceDualPaper(afterEntry,h4,d1Up,closeAt(h4[1002]));
+ const closedBuy=afterTrailStop.books.breakout.rounds[0].tickets[0];
+ assert.ok(closedBuy.closedAt!==undefined&&closedBuy.closePrice===buyTicket.stop);
+
+ // Bear-confirmed breakout Sell 0.25R with fixed TP 2R (swap 1%/yr) and Replay rewind.
+ const h4Bear=h4Bars(),d1Bear=calendar.map((day,i)=>({time:brokerTimeToUtc(day*86400),open:400-i*.5,high:401-i*.5,low:399-i*.5,close:400-i*.5}));
+ set(h4Bear,1000,{low:96,close:97});
+ set(h4Bear,1001,{open:97,high:97.5,low:80,close:82});
+ const dualBear=startDualPaper('replay','XAUUSD',startedAt,h4Bear,d1Bear);
+ const sellDone=advanceDualPaper(dualBear,h4Bear,d1Bear,closeAt(h4Bear[1001]));
+ const sellTicket=sellDone.books.breakout.rounds[0].tickets[0];
+ assert.equal(sellTicket.side,'short');assert.equal(sellTicket.weight,.25);assert.equal(sellTicket.exitKind,'tp');
+ assert.ok(sellTicket.target<sellTicket.entry&&sellTicket.initialStop>sellTicket.entry);
+ assert.equal(sellTicket.closePrice,sellTicket.target);
+ assert.ok(paperTotals(sellDone.books.breakout,82,closeAt(h4Bear[1001]),dualBear.costPerOz,dualBear.swapRate,dualBear.shortSwapRate).realizedR>0);
+ // Rewinding before entry removes the future fill.
+ const rewound=advanceDualPaper(sellDone,[],[],closeAt(h4Bear[1000]));
+ assert.equal(rewound.books.breakout.rounds.length,0);
+ assert.equal(rewound.books.breakout.pending?.side,'short');
 });

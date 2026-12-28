@@ -33,8 +33,10 @@ export function CodexPairAgain({onPairMode}: {onPairMode: () => void}) {
 }
 
 /** Private VPS pairing form or failure notice. The rule plan stays one tap away. */
-export function CodexProblem({pair, message, requestId, onAsk, onPairMode, onRules}: {
+export function CodexProblem({pair, message, requestId, onAsk, onPairMode, onRules, fold}: {
   pair: boolean; message?: string; requestId?: string; onAsk: () => void; onPairMode?: () => void; onRules?: () => void;
+  /** Keeps the pairing form in one row until it is pressed. A form that was asked for, or has something to say, starts open. */
+  fold?: {opened: boolean};
 }) {
   const existing = getPairedVps();
   const [vpsUrl, setVpsUrl] = useState(existing?.url ?? defaultVpsUrl);
@@ -42,9 +44,13 @@ export function CodexProblem({pair, message, requestId, onAsk, onPairMode, onRul
   const [busy, setBusy] = useState(false);
   const [pairError, setPairError] = useState('');
   const pairForm = useRef<HTMLFormElement>(null);
+  const wanted = !fold || fold.opened || Boolean(message);
+  const [open, setOpen] = useState(wanted);
+  useEffect(() => { if (pair && wanted) setOpen(true); }, [pair, wanted, message]);
 
   useEffect(() => {
-    if (!pair) return;
+    // A folded form must not move the card: its tabs, state and prices stay where they are.
+    if (!pair || (fold && !open)) return;
     const form = pairForm.current;
     // The button that opened the form left with the old view. Keep the keyboard here, without opening a phone keyboard.
     if (form && document.activeElement === document.body) form.focus({preventScroll: true});
@@ -52,7 +58,7 @@ export function CodexProblem({pair, message, requestId, onAsk, onPairMode, onRul
     if (!form || !card) return;
     const top = form.getBoundingClientRect().top - card.getBoundingClientRect().top + card.scrollTop - 8;
     card.scrollTop = Math.max(0, Math.min(top, card.scrollHeight - card.clientHeight));
-  }, [pair, message]);
+  }, [pair, message, open]);
 
   async function submitPair(event: FormEvent) {
     event.preventDefault();
@@ -71,7 +77,7 @@ export function CodexProblem({pair, message, requestId, onAsk, onPairMode, onRul
   }
 
   if (pair) {
-    return <form ref={pairForm} tabIndex={-1} className="magic-codex magic-codex-pair" data-phase="pair" role="region" aria-label="จับคู่อุปกรณ์กับตัวช่วย VPS" onSubmit={submitPair}>
+    const form = <form ref={pairForm} tabIndex={-1} className="magic-codex magic-codex-pair" data-phase="pair" role="region" aria-label="จับคู่อุปกรณ์กับตัวช่วย VPS" onSubmit={submitPair}>
       <p className="magic-codex-title">จับคู่กับตัวช่วย Codex บน VPS</p>
       <p>{message || 'เชื่อมต่อผ่าน HTTPS ส่วนตัว (Tailscale) เท่านั้น ไม่เรียกเครื่องบ้านหรือ AI ตัวอื่น'}</p>
       <label className="magic-codex-field">
@@ -92,6 +98,10 @@ export function CodexProblem({pair, message, requestId, onAsk, onPairMode, onRul
         {onRules && <button type="button" className="magic-link" onClick={onRules}>ดูแผนจากกฎ</button>}
       </div>
     </form>;
+    return fold ? <details className="magic-pair-row" open={open} onToggle={e => setOpen(e.currentTarget.open)}>
+      <summary><Link2 size={15} aria-hidden="true"/><span>เชื่อม Codex ให้ช่วยอ่าน <small>ไม่บังคับ</small></span></summary>
+      {form}
+    </details> : form;
   }
 
   return <div className="magic-codex" data-phase="failed" role="alert">
@@ -106,12 +116,13 @@ export function CodexProblem({pair, message, requestId, onAsk, onPairMode, onRul
   </div>;
 }
 
-export function CodexAnswerView({headline, summary, watchTitle, watch, caution, model, seconds, requestId, stale, note, onAsk, onUnpaired, onUnrevoked}: {
-  headline: string; summary: string; watchTitle: string; watch: string[]; caution: string;
+export function CodexAnswerView({headline, summary, reasons, stance, choiceLabel, watchTitle, watch, caution, model, seconds, requestId, stale, note, onAsk, onUnpaired, onUnrevoked}: {
+  headline: string; summary: string; reasons?: string[]; stance?: 'play' | 'wait' | 'avoid'; choiceLabel?: string; watchTitle: string; watch: string[]; caution: string;
   model?: string; seconds?: number; requestId?: string; stale: boolean; note?: string; onAsk: () => void; onUnpaired?: (note?: string) => void;
   onUnrevoked?: (message: string) => void;
 }) {
   const [unpairing, setUnpairing] = useState(false);
+  const stanceLabel = stance === 'play' ? 'เล่นได้' : stance === 'avoid' ? 'ยังไม่เล่น' : stance === 'wait' ? 'รอเงื่อนไข' : undefined;
   async function handleUnpair() {
     if (unpairing) return;
     setUnpairing(true);
@@ -122,12 +133,14 @@ export function CodexAnswerView({headline, summary, watchTitle, watch, caution, 
       else if (!res.vpsRevoked) onUnrevoked?.(res.message);
     } finally { setUnpairing(false); }
   }
-  return <div className="magic-codex" data-phase="done" data-stale={stale || undefined}>
+  return <div className="magic-codex" data-phase="done" data-stale={stale || undefined} data-stance={stance}>
     {stale && <p className="magic-codex-stale" role="status"><b>คำตอบเก่า</b><span>แผนหรือเวลาเปลี่ยนแล้ว</span>
       <button type="button" onClick={onAsk}><RotateCcw size={14}/>ถาม Codex ใหม่</button></p>}
     {note && <p className="magic-codex-same" role="status">{note}</p>}
+    {stanceLabel && <p className="magic-codex-stance"><b>{stanceLabel}</b>{choiceLabel && <span>{choiceLabel}</span>}</p>}
     <p className="magic-codex-title">{headline}</p>
     {summary && <p>{summary}</p>}
+    {reasons && reasons.length > 0 && <div><h3>เหตุผล</h3><ul>{reasons.map(item => <li key={item}>{item}</li>)}</ul></div>}
     {watch.length > 0 && <div><h3>{watchTitle}</h3><ul>{watch.map(item => <li key={item}>{item}</li>)}</ul></div>}
     {caution && <p className="magic-codex-caution"><TriangleAlert size={14} aria-label="คำเตือน"/><span>{caution}</span></p>}
     <div className="magic-codex-meta">

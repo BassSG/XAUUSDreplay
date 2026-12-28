@@ -26,9 +26,9 @@ import {registerAnalysisForecast, type DeskRecord} from '../lib/desk-register';
 import {chartDeskOutlook} from '../lib/desk-chart-outlook';
 import {deskEntryPlan, type DeskEntryResult} from '../lib/desk-entry-plan';
 import {deskWatchBrief} from '../lib/desk-watch-brief';
-import {buildDeskHistoryBasis, buildDeskHistorySnapshot, type DeskHistoryContext} from '../lib/desk-history';
+import {buildDeskHistoryBasis, buildDeskHistorySnapshot, buildGoldHistoryEntry, type DeskHistoryContext} from '../lib/desk-history';
 import type {DeskHistoryController} from '../lib/use-desk-history';
-import type {MagicPlan, MagicStart} from '../lib/use-magic-plan';
+import type {MagicPlan, MagicStart, MagicStartOutcome} from '../lib/use-magic-plan';
 import {ChartAnalysisRegister} from './chart-analysis-register';
 import {DeskAnalysisReport} from './chart-analysis-desk-panel';
 import {DeskHistoryPanel, HistoryTrigger} from './chart-analysis-history';
@@ -285,14 +285,27 @@ export default function ChartAnalysisButton({capture, magic, magicSource, magicA
   }
 
   /** The plan card needs no report, but the press must still reach the desk history. */
-  async function rememberPress(captured: ChartAnalysis, token: ReturnType<typeof beginHistoryClick>, planned: Promise<void>) {
+  async function rememberPress(captured: ChartAnalysis, token: ReturnType<typeof beginHistoryClick>, planned: Promise<MagicStartOutcome>) {
     if (!token || !history) return;
     activePress.current?.abort();
     const controller = new AbortController();
     activePress.current = controller;
     // The plan loads first; the history bars must not compete with it on a slow feed.
-    await planned.catch(() => {});
+    const outcome = await planned.catch(() => undefined);
     if (controller.signal.aborted) return;
+    if (outcome?.kind === 'gold') {
+      if (outcome.stale) return;
+      const anchorBarTime = captured.lastClosedTime ?? captured.bars.at(-1)?.time;
+      if (!anchorBarTime) return;
+      const entry = buildGoldHistoryEntry(outcome.plan, captured);
+      void history.save({
+        id: token.id, context: token.context, anchorBarTime,
+        ...(captured.lastClosedAt !== undefined ? {anchorBarCloseAt: captured.lastClosedAt} : {}),
+        asOf: captured.asOf, clickedAt: token.clickedAt,
+        snapshot: entry.snapshot, basis: entry.basis,
+      });
+      return;
+    }
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(7500)]);
     const sources = await loadSources(captured, signal);
     if (controller.signal.aborted) return;
