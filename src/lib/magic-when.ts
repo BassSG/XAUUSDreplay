@@ -43,9 +43,9 @@ export function magicEdgeEntryAt(closedAt: number) {
 /** The first close that can confirm the plan. Undefined while no close is awaited. */
 export function magicEdgeSoonest(plan: MagicEdge, now: number, choice?: 'main' | 'alt') {
   if (plan.state === 'data' || !real(plan.lastClosedAt) || !real(now)) return;
-  const option = pickOption(plan, choice);
-  if (option) {
-    if (option.status !== 'wait') return;
+  if (Array.isArray(plan.options)) {
+    const option = pickOption(plan, choice);
+    if (!option || option.status !== 'wait') return;
     const checks = magicEdgeNextChecks(plan.lastClosedAt, now);
     return option.needsD1BearConfirm ? checks.d1 : checks.h4;
   }
@@ -68,9 +68,9 @@ export type MagicGate = {
 /** The closes the plan waits for. The chart and the card both read this, so their numbers are always the same. */
 export function magicEdgeGates(plan: MagicEdge, price: number | undefined, format: Format, choice?: 'main' | 'alt'): MagicGate[] {
   const known = real(price) && price > 0;
-  const option = pickOption(plan, choice);
-  if (option) {
-    if (option.status !== 'wait') return [];
+  if (Array.isArray(plan.options)) {
+    const option = pickOption(plan, choice);
+    if (!option || option.status !== 'wait') return [];
     const gates: MagicGate[] = [];
     if (option.needsD1BearConfirm && real(plan.d1Ema50)) {
       gates.push({key: 'd1', frame: 'D1', level: plan.d1Ema50, dir: 'below', ahead: !known || price >= plan.d1Ema50});
@@ -149,7 +149,15 @@ export function magicEdgeWhen(
   const known = real(price) && price > 0;
   const option = pickOption(plan, choice);
 
-  if (option) {
+  if (Array.isArray(plan.options)) {
+    if (!option) {
+      return {
+        title: 'กฎยังไม่เปิดไม้ใหม่',
+        steps: [],
+        note: plan.nextPlanCondition ?? 'ทั้ง 2 ช่องมีไม้จำลองของระบบเปิดอยู่ · แผนใหม่จะเกิดเมื่อไม้จำลองอย่างน้อย 1 ช่องปิดที่ SL/Trail หรือ TP 2R ก่อน',
+        short: 'ยังไม่เปิดไม้ใหม่ · รอไม้จำลองของระบบปิดอย่างน้อย 1 ช่อง',
+      };
+    }
     const sideWord = option.side === 'long' ? 'Buy' : 'Sell';
     if (option.status === 'ready') {
       if (option.validUntil) {
@@ -168,12 +176,12 @@ export function magicEdgeWhen(
     }
     if (option.status === 'open') {
       const tail = option.exit.kind === 'trail'
-        ? `ปล่อยวิ่ง Trail ${option.exit.trailAtr} ATR ตามแท่งปิด`
-        : 'รอบใหม่รอถึง TP หรือ SL ก่อน';
+        ? `ไม้จำลองของระบบปล่อยวิ่ง Trail ${option.exit.trailAtr} ATR ตามแท่งปิด`
+        : 'ไม้จำลองของระบบยังเปิดอยู่ · รอบใหม่รอถึง TP หรือ SL ก่อน';
       return {
-        title: 'มีไม้ของแผนเปิดอยู่',
+        title: 'ไม้จำลองของระบบยังเปิดอยู่',
         steps: [],
-        note: (option.openedAt ? 'เมื่อ ' + time(option.openedAt) + ' · ' : '') + tail,
+        note: (option.openedAt ? 'เปิดเมื่อ ' + time(option.openedAt) + ' · ' : '') + tail,
       };
     }
     const soonest = magicEdgeSoonest(plan, now, choice), gates = magicEdgeGates(plan, price, format, choice);

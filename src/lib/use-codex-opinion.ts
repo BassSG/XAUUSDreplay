@@ -71,6 +71,8 @@ export function useCodexOpinion(scope: string, viewId: number | undefined, quest
         error: error instanceof CodexError ? error.message : 'Codex ตอบไม่สำเร็จ',
         errorCode: code,
         requestId,
+        // Old VPS helper cannot explain H4 Dual: show rule plan immediately without hiding it behind a click.
+        ...(code === 'vps_outdated' ? {showRules: true} : {}),
       });
     } finally {
       for (const chart of charts()) waiting.current[chart] = undefined;

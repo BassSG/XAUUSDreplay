@@ -6,10 +6,10 @@ import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {CODEX_EFFORT, CODEX_MODEL, CODEX_NAME, createCodex} from './codex.mjs';
 import {createNonceCache, exchangePairingCode, revokeDevice, verifyDeviceSignature} from './devices.mjs';
-import {HelperError, instructions, mockAnswer, opinionSchema, planMessage, readPlan, verifyOpinion} from './opinion.mjs';
+import {GOLD_STRATEGIES, HelperError, mockAnswer, planInstructions, planMessage, planSchema, readPlan, verifyOpinion} from './opinion.mjs';
 import {createSiwc, readJson, removeStale} from './siwc.mjs';
 
-export const SERVICE = 'xauusd-tv-codex-helper', VERSION = '0.6.1';
+export const SERVICE = 'xauusd-tv-codex-helper', VERSION = '0.6.2';
 /** The only websites that may ask this helper. They can pair, read status, unpair and ask, nothing else. */
 export const WEB_ORIGINS = ['https://basssg.github.io', 'http://127.0.0.1:5199', 'http://localhost:5199'];
 /** Used by the price feed that the live site depends on. */
@@ -64,7 +64,14 @@ export function createHelper({port, mode = 'mock', dataDir, endpoints, now = Dat
     }
     if (body?.kind !== undefined && body.kind !== 'gold') throw new HelperError('invalid_plan', 'ข้อมูลแผนไม่ครบหรือไม่ถูกต้อง');
     const plan = readPlan(body?.plan);
-    return {kind: 'gold', instructions, message: planMessage(plan), schema: opinionSchema, mock: () => mockAnswer(plan), result: text => ({opinion: verifyOpinion(text, plan)})};
+    return {
+      kind: 'gold',
+      instructions: planInstructions(plan),
+      message: planMessage(plan),
+      schema: planSchema(plan),
+      mock: () => mockAnswer(plan),
+      result: text => ({opinion: verifyOpinion(text, plan), ...(plan.strategy ? {strategy: plan.strategy} : {})}),
+    };
   }
   async function opinion(body, context = {}) {
     const requestId = context.requestId ?? newRequestId();
@@ -102,14 +109,14 @@ export function createHelper({port, mode = 'mock', dataDir, endpoints, now = Dat
       throw error;
     } finally { busy = false; }
   }
-  const status = async () => ({service: SERVICE, version: VERSION, mode,
+  const status = async () => ({service: SERVICE, version: VERSION, mode, goldStrategies: GOLD_STRATEGIES,
     ...(codex ? await codex.status() : siwc ? {...siwc.status(), ready: siwc.status().planUsage}
       : {signedIn: false, planUsage: false, ready: true, model: 'mock', configuredModelId: 'mock', configuredEffort: 'none', verificationScope: 'mock', accountLocked: false, accountVerified: false}), busy});
   /** What a website may know: configured defaults and readiness, never who is signed in. */
   const publicStatus = async (deviceId) => {
-    const {service, version, mode, ready, code, message, model, configuredModelId, configuredEffort, verificationScope, accountLocked, accountVerified, authType} = await status();
+    const {service, version, mode, goldStrategies, ready, code, message, model, configuredModelId, configuredEffort, verificationScope, accountLocked, accountVerified, authType} = await status();
     return {
-      service, version, mode, ready: Boolean(ready), code, message,
+      service, version, mode, goldStrategies, ready: Boolean(ready), code, message,
       model: model ?? (mode === 'codex' ? CODEX_NAME : undefined),
       configuredModelId: configuredModelId ?? (mode === 'codex' ? CODEX_MODEL : undefined),
       configuredEffort: configuredEffort ?? (mode === 'codex' ? CODEX_EFFORT : undefined),

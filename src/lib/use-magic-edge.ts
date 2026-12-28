@@ -110,7 +110,7 @@ export function useMagicEdge(scope: string, now: number, bars: readonly Bar[], f
 
   const main = plan?.main, alt = plan?.alt;
   const active = view?.choice === 'alt' ? alt ?? main : main;
-  const pinnable = active && (active.status === 'ready' || active.status === 'open') ? active : undefined;
+  const pinnable = active && active.status === 'ready' ? active : undefined;
   return {
     view, plan, main, alt, active, start, codex, settling, busy: view?.phase === 'loading' || codex.busy,
     /** The group of the pinned objects, so undo on the chart also undoes the pinned state. */

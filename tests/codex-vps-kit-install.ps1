@@ -40,7 +40,7 @@ if(-not $configureFailed -or (Test-Path $missingHome)){throw 'configure-runtime 
 # Start the real installed helper with the real start.ps1 and packaged Node.
 & (Join-Path $install 'scripts\start.ps1') -InstallDir $install -Mode codex
 $health=$null;for($i=0;$i -lt 10 -and -not $health;$i++){try{$health=Invoke-RestMethod -Uri "http://127.0.0.1:$port/health" -TimeoutSec 3}catch{Start-Sleep -Milliseconds 250}}
-if(-not $health -or $health.version -ne '0.6.1' -or -not $health.ready){throw 'Started helper did not return a ready 0.6.1 health response'}
+if(-not $health -or $health.version -ne '0.6.2' -or -not $health.ready){throw 'Started helper did not return a ready 0.6.2 health response'}
 for($i=0;$i -lt 20 -and -not (Test-Path $capture);$i++){Start-Sleep -Milliseconds 100}
 $seen=Get-Content -LiteralPath $capture -Raw|ConvertFrom-Json
 if([IO.Path]::GetFullPath($seen.CODEX_HOME) -ne [IO.Path]::GetFullPath($codexHome) -or [IO.Path]::GetFullPath($seen.CODEX_SQLITE_HOME) -ne [IO.Path]::GetFullPath($sqlite) -or -not $seen.PATH.StartsWith($launch,[StringComparison]::OrdinalIgnoreCase)){throw 'Simulated Codex did not receive launcher values and helper PATH'}

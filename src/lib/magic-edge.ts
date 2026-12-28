@@ -48,7 +48,7 @@ export const MAGIC_EDGE = {
   lookback: GOLD_DUAL.breakoutLookback,
 };
 
-export const GOLD_SELL_NOTE = 'แผนสำรอง Sell 10 ปีราว -1.5R ยังไม่พิสูจน์ว่าทำกำไร';
+export const GOLD_SELL_NOTE = 'ฝั่ง Sell 10 ปีราว -1.5R ยังไม่พิสูจน์ว่าทำกำไร';
 
 /** Verified self-run backtest record on merged-20261228.json (2017–7 Oct 2026 OOS; Sell -1.5R covers 2017–28 Dec 2026). */
 export const magicEdgeRecord = {
@@ -109,6 +109,23 @@ export type MagicEdgePlanOption = {
   sellNote?: string;
 };
 
+export type MagicEdgeSystemPosition = {
+  id: string;
+  slot: GoldPlanSlot;
+  kind: 'breakout' | 'pullback' | 'reversal';
+  label: string;
+  side: GoldPlanSide;
+  riskR: number;
+  entry: number;
+  stop: number;
+  initialStop: number;
+  exit: GoldPlanExit;
+  invalidation: string;
+  signalTime: number;
+  openedAt: number;
+  sellNote?: string;
+};
+
 export type MagicEdgeSlotEvent = {
   slot: GoldPlanSlot;
   kind: 'skip' | 'stop' | 'target';
@@ -130,13 +147,18 @@ export type MagicEdge = {
   h4Atr14: number;
   high30: number;
   low30: number;
-  /** Primary trigger kept for display/back-compat; matches the active main plan when waiting. */
+  /** Primary trigger kept for display/back-compat; matches the active enterable main plan when waiting. */
   trigger: number;
   trendAbove?: number;
-  /** Primary and backup plans (always at least 1 plan when data is ready; main + alt in every regime). */
+  /** Primary and backup enterable plans (ready first, then wait; undefined when both slots have open system positions). */
   main?: MagicEdgePlanOption;
   alt?: MagicEdgePlanOption;
+  /** Enterable plans only (ready / wait). Never includes open system simulated positions. */
   options: MagicEdgePlanOption[];
+  /** Open simulated positions tracked by the system rules (separated from enterable plans). */
+  systemPositions?: MagicEdgeSystemPosition[];
+  /** Shown when both channels have open system positions so no new entry plan can be created yet. */
+  nextPlanCondition?: string;
   levels?: MagicEdgeLevels;
   estimate?: boolean;
   validUntil?: number;
@@ -562,30 +584,25 @@ function optionLabel(kind: MagicEdgePlanOption['kind'], side: GoldPlanSide): str
   return side === 'long' ? 'ย่อ EMA20 Buy' : 'เด้ง EMA20 Sell';
 }
 
-function fromActivePosition(pos: OpenPosition, role: 'main' | 'alt'): MagicEdgePlanOption {
+function fromSystemPosition(pos: OpenPosition): MagicEdgeSystemPosition {
   const side: GoldPlanSide = pos.side > 0 ? 'long' : 'short';
   const exit: GoldPlanExit = pos.target !== undefined
     ? {kind: 'tp', rr: GOLD_DUAL.sellReward, target: pos.target}
     : {kind: 'trail', trailAtr: pos.trailAtr ?? GOLD_DUAL.trailAtr, trailStop: pos.stop};
   return {
-    id: `${pos.kind}-${side}`,
-    role,
+    id: `${pos.slot}-${pos.kind}-${side}`,
     slot: pos.slot,
     kind: pos.kind,
     label: optionLabel(pos.kind, side),
     side,
-    status: 'open',
-    estimate: false,
     riskR: pos.riskR,
     entry: pos.entry,
     stop: pos.stop,
     initialStop: pos.initialStop,
     exit,
-    condition: `ถือไม้ ${side === 'long' ? 'Buy' : 'Sell'} อยู่แล้ว · ห้ามไล่ราคา`,
     invalidation: exit.kind === 'trail'
-      ? `ชน SL/Trail ที่ ${fmt2(pos.stop)} (SL เดิม ${fmt2(pos.initialStop)})`
-      : `ชน SL ที่ ${fmt2(pos.stop)} หรือถึง TP 2R ที่ ${fmt2(exit.target)}`,
-    invalidationLevel: pos.stop,
+      ? `ปิดเมื่อชน SL/Trail ที่ ${fmt2(pos.stop)} (SL ตั้งต้น ${fmt2(pos.initialStop)})`
+      : `ปิดเมื่อชน SL ที่ ${fmt2(pos.stop)} หรือถึง TP 2R ที่ ${fmt2(exit.target)}`,
     signalTime: pos.signalTime,
     openedAt: pos.openedAt,
     ...(side === 'short' ? {sellNote: GOLD_SELL_NOTE} : {}),
@@ -700,8 +717,9 @@ export function evaluateMagicEdge(
     pullback: simulateSlotLive(prep, 'pullback'),
   };
 
-  // Resolve forming candle for active/pending states in each slot.
-  const activeBySlot: Partial<Record<GoldPlanSlot, MagicEdgePlanOption>> = {};
+  // Resolve forming candle for ready signals and open system simulated positions separately.
+  const readyBySlot: Partial<Record<GoldPlanSlot, MagicEdgePlanOption>> = {};
+  const openBySlot: Partial<Record<GoldPlanSlot, MagicEdgeSystemPosition>> = {};
   let latestEvent: MagicEdgeSlotEvent | undefined = slots.breakout.lastEvent;
   if (slots.pullback.lastEvent && (!latestEvent || slots.pullback.lastEvent.at > latestEvent.at)) {
     latestEvent = slots.pullback.lastEvent;
@@ -711,7 +729,7 @@ export function evaluateMagicEdge(
     const st = slots[slot];
     if (st.pending) {
       const resolved = fromReadySignal(st.pending, forming, 'main');
-      if (resolved.option) activeBySlot[slot] = resolved.option;
+      if (resolved.option) readyBySlot[slot] = resolved.option;
       else if (resolved.event) latestEvent = resolved.event;
     } else if (st.open) {
       if (forming) {
@@ -721,7 +739,7 @@ export function evaluateMagicEdge(
           continue;
         }
       }
-      activeBySlot[slot] = fromActivePosition(st.open, 'main');
+      openBySlot[slot] = fromSystemPosition(st.open);
     }
   }
 
@@ -816,11 +834,11 @@ export function evaluateMagicEdge(
     sellNote: GOLD_SELL_NOTE,
   });
 
-  const waitPullbackSell = (): MagicEdgePlanOption => {
+  const waitPullbackSell = (needsD1Bear = false): MagicEdgePlanOption => {
     const trig = Math.min(h4Ema20, lastBar.low);
     const bounced = maxHigh4 > h4Ema20 || (forming ? forming.high > h4Ema20 : false);
     return {
-      id: 'pullback-short',
+      id: needsD1Bear ? 'pullback-short-wait-d1' : 'pullback-short',
       role: 'main',
       slot: 'pullback',
       kind: 'pullback',
@@ -835,8 +853,11 @@ export function evaluateMagicEdge(
       exit: {kind: 'tp', rr: GOLD_DUAL.sellReward, target: trig - GOLD_DUAL.sellReward * slDist},
       trigger: trig,
       triggerDir: 'below',
+      needsD1BearConfirm: needsD1Bear || undefined,
       needsPullbackTouch: !bounced,
-      condition: bounced
+      condition: needsD1Bear
+        ? `รอ D1 ยืนยันขาลง (EMA20 < EMA50 และปิดใต้ ${fmt2(d1Ema50)}) แล้ว H4 เด้ง EMA20 ปิดใต้ ${fmt2(trig)}`
+        : bounced
         ? `ราคาเคยเด้งเหนือ EMA20 (${fmt2(h4Ema20)}) แล้ว · รอ H4 ปิดใต้ ${fmt2(trig)} เพื่อเข้า Sell (0.25R)`
         : `รอ H4 เด้งเหนือ EMA20 (${fmt2(h4Ema20)}) แล้วปิดใต้ทั้ง EMA20 และ Low แท่งก่อน (${fmt2(trig)})`,
       invalidation: `D1 ปิดเหนือ EMA50 (${fmt2(d1Ema50)}) หรือ D1 EMA20 กลับเหนือ EMA50`,
@@ -846,26 +867,28 @@ export function evaluateMagicEdge(
     };
   };
 
-  // Assemble candidate options for the current regime.
+  // Assemble enterable candidate options ONLY for channels without an open system simulated position.
   const raw: MagicEdgePlanOption[] = [];
   if (regime === 'bull') {
-    raw.push(activeBySlot.breakout ?? waitBreakoutBuy(false));
-    raw.push(activeBySlot.pullback ?? waitPullbackBuy());
+    if (!openBySlot.breakout) raw.push(readyBySlot.breakout ?? waitBreakoutBuy(false));
+    if (!openBySlot.pullback) raw.push(readyBySlot.pullback ?? waitPullbackBuy());
   } else if (regime === 'bear-confirmed') {
-    if (activeBySlot.breakout) raw.push(activeBySlot.breakout);
-    else {
-      raw.push(waitBreakoutSell(false));
-      raw.push(waitBreakoutBuy(true));
+    if (!openBySlot.breakout) {
+      if (readyBySlot.breakout) raw.push(readyBySlot.breakout);
+      else {
+        raw.push(waitBreakoutSell(false));
+        raw.push(waitBreakoutBuy(true));
+      }
     }
-    raw.push(activeBySlot.pullback ?? waitPullbackSell());
+    if (!openBySlot.pullback) raw.push(readyBySlot.pullback ?? waitPullbackSell(false));
   } else {
     // bear-unconfirmed: D1 close <= EMA50 but EMA20 >= EMA50 (or exact tie).
-    raw.push(activeBySlot.breakout ?? waitBreakoutBuy(true));
-    raw.push(activeBySlot.pullback ?? waitBreakoutSell(true));
+    if (!openBySlot.breakout) raw.push(readyBySlot.breakout ?? waitBreakoutBuy(true));
+    if (!openBySlot.pullback) raw.push(readyBySlot.pullback ?? (openBySlot.breakout ? waitPullbackSell(true) : waitBreakoutSell(true)));
   }
 
-  // Prioritize: ready > open > wait; then directly actionable over D1-gated; then nearer trigger.
-  const statusRank = (s: GoldPlanStatus) => s === 'ready' ? 3 : s === 'open' ? 2 : 1;
+  // Prioritize enterable plans only: ready > wait; then directly actionable over D1-gated; then nearer trigger.
+  const statusRank = (s: GoldPlanStatus) => s === 'ready' ? 2 : 1;
   const waitScore = (o: MagicEdgePlanOption) => {
     const dist = Math.abs((o.trigger ?? o.entry) - refPrice);
     const penalty = (o.needsD1BearConfirm ? 1e6 : 0) + (o.needsPullbackTouch ? 500 : 0);
@@ -896,12 +919,14 @@ export function evaluateMagicEdge(
   }
 
   const assigned: MagicEdgePlanOption[] = ordered.map((opt, idx) => ({...opt, role: idx === 0 ? 'main' : 'alt'}));
+  const systemPositions: MagicEdgeSystemPosition[] = (['breakout', 'pullback'] as const)
+    .map(slot => openBySlot[slot])
+    .filter((item): item is MagicEdgeSystemPosition => Boolean(item));
   const main = assigned[0];
   const alt = assigned[1];
 
   const hasReady = assigned.some(o => o.status === 'ready');
-  const hasOpen = assigned.some(o => o.status === 'open');
-  const state: MagicEdgeState = hasReady ? 'go' : hasOpen ? 'open' : 'wait';
+  const state: MagicEdgeState = hasReady ? 'go' : assigned.length > 0 ? 'wait' : 'open';
 
   const toLevels = (opt: MagicEdgePlanOption): MagicEdgeLevels => ({
     signalTime: opt.signalTime ?? lastBar.time,
@@ -911,16 +936,22 @@ export function evaluateMagicEdge(
     ...(opt.exit.kind === 'tp' ? {target: opt.exit.target} : {trailAtr: opt.exit.trailAtr}),
   });
 
+  const nextPlanCondition = assigned.length === 0 && systemPositions.length > 0
+    ? 'ทั้ง 2 ช่องมีไม้จำลองของระบบเปิดอยู่ กฎจึงยังไม่เปิดไม้ใหม่ · แผนใหม่จะเกิดเมื่อไม้จำลองอย่างน้อย 1 ช่องปิดที่ SL/Trail หรือ TP 2R ก่อน'
+    : undefined;
+
   return {
     ...baseFields,
     state,
-    trigger: main.trigger ?? main.entry,
+    trigger: main ? (main.trigger ?? main.entry) : (trendUp ? high30 : low30),
     main,
     alt,
     options: assigned,
-    levels: toLevels(main),
-    estimate: main.estimate,
-    validUntil: main.validUntil,
+    systemPositions,
+    ...(nextPlanCondition ? {nextPlanCondition} : {}),
+    levels: main ? toLevels(main) : undefined,
+    estimate: main ? main.estimate : false,
+    validUntil: main?.validUntil,
     lastEvent: latestEvent,
   };
 }

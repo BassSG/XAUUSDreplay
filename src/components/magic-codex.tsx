@@ -106,12 +106,13 @@ export function CodexProblem({pair, message, requestId, onAsk, onPairMode, onRul
   </div>;
 }
 
-export function CodexAnswerView({headline, summary, watchTitle, watch, caution, model, seconds, requestId, stale, note, onAsk, onUnpaired, onUnrevoked}: {
-  headline: string; summary: string; watchTitle: string; watch: string[]; caution: string;
+export function CodexAnswerView({headline, summary, reasons, stance, choiceLabel, watchTitle, watch, caution, model, seconds, requestId, stale, note, onAsk, onUnpaired, onUnrevoked}: {
+  headline: string; summary: string; reasons?: string[]; stance?: 'play' | 'wait' | 'avoid'; choiceLabel?: string; watchTitle: string; watch: string[]; caution: string;
   model?: string; seconds?: number; requestId?: string; stale: boolean; note?: string; onAsk: () => void; onUnpaired?: (note?: string) => void;
   onUnrevoked?: (message: string) => void;
 }) {
   const [unpairing, setUnpairing] = useState(false);
+  const stanceLabel = stance === 'play' ? 'เล่นได้' : stance === 'avoid' ? 'ยังไม่เล่น' : stance === 'wait' ? 'รอเงื่อนไข' : undefined;
   async function handleUnpair() {
     if (unpairing) return;
     setUnpairing(true);
@@ -122,12 +123,14 @@ export function CodexAnswerView({headline, summary, watchTitle, watch, caution, 
       else if (!res.vpsRevoked) onUnrevoked?.(res.message);
     } finally { setUnpairing(false); }
   }
-  return <div className="magic-codex" data-phase="done" data-stale={stale || undefined}>
+  return <div className="magic-codex" data-phase="done" data-stale={stale || undefined} data-stance={stance}>
     {stale && <p className="magic-codex-stale" role="status"><b>คำตอบเก่า</b><span>แผนหรือเวลาเปลี่ยนแล้ว</span>
       <button type="button" onClick={onAsk}><RotateCcw size={14}/>ถาม Codex ใหม่</button></p>}
     {note && <p className="magic-codex-same" role="status">{note}</p>}
+    {stanceLabel && <p className="magic-codex-stance"><b>{stanceLabel}</b>{choiceLabel && <span>{choiceLabel}</span>}</p>}
     <p className="magic-codex-title">{headline}</p>
     {summary && <p>{summary}</p>}
+    {reasons && reasons.length > 0 && <div><h3>เหตุผล</h3><ul>{reasons.map(item => <li key={item}>{item}</li>)}</ul></div>}
     {watch.length > 0 && <div><h3>{watchTitle}</h3><ul>{watch.map(item => <li key={item}>{item}</li>)}</ul></div>}
     {caution && <p className="magic-codex-caution"><TriangleAlert size={14} aria-label="คำเตือน"/><span>{caution}</span></p>}
     <div className="magic-codex-meta">

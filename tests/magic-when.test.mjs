@@ -138,3 +138,26 @@ test('the chart gives the same numbers as the card and adds the time in front of
   // Without a time ahead the words are what they were.
   assert.deepEqual(goldScene(wait, 3700, '', false, price2).status.detail, ['อีก 47.64 · ยังไม่เข้า']);
 });
+
+test('H4 Dual with both slots open reports no new trade yet and never fabricates gates or chart levels', () => {
+  const bothOpen = {
+    state: 'open', regime: 'bull', trendUp: true, bearConfirmed: false,
+    d1Close: 3800, d1Ema20: 3750, d1Ema50: 3700, h4Close: 3810, h4Ema20: 3790, h4Atr14: 25,
+    high30: 3820, low30: 3720, trigger: 3820, lastClosedAt: friday,
+    options: [],
+    systemPositions: [
+      {id: 'breakout-breakout-long', slot: 'breakout', kind: 'breakout', label: 'เบรก 30 แท่ง Buy', side: 'long', riskR: 0.5, entry: 3760, stop: 3710, initialStop: 3710, exit: {kind: 'trail', trailAtr: 5}, invalidation: 'SL', signalTime: friday - 14400, openedAt: friday},
+      {id: 'pullback-pullback-long', slot: 'pullback', kind: 'pullback', label: 'ย่อ EMA20 Buy', side: 'long', riskR: 0.5, entry: 3770, stop: 3720, initialStop: 3720, exit: {kind: 'trail', trailAtr: 5}, invalidation: 'SL', signalTime: friday - 14400, openedAt: friday},
+    ],
+    nextPlanCondition: 'ทั้ง 2 ช่องมีไม้จำลองของระบบเปิดอยู่ กฎจึงยังไม่เปิดไม้ใหม่ · แผนใหม่จะเกิดเมื่อไม้จำลองอย่างน้อย 1 ช่องปิดที่ SL/Trail หรือ TP 2R ก่อน',
+  };
+  assert.equal(magicEdgeSoonest(bothOpen, now), undefined);
+  assert.deepEqual(magicEdgeGates(bothOpen, 3810, price2), []);
+  const when = say(bothOpen, 3810);
+  assert.equal(when.title, 'กฎยังไม่เปิดไม้ใหม่');
+  assert.match(when.note, /ไม้จำลองของระบบ/);
+  const scene = goldScene(bothOpen, 3810, '', false, price2);
+  assert.deepEqual([scene.levels, scene.boxes, scene.route], [[], [], []]);
+  assert.match(scene.status.title[0], /ยังไม่เปิดไม้ใหม่/);
+  assert.doesNotMatch(scene.status.title[0], /ถือ/);
+});

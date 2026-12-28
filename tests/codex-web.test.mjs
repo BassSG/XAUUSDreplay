@@ -35,6 +35,12 @@ afterEach(async () => {
 const VPS = 'https://vps-box.tailnet.ts.net:8444';
 const opinion = {headline: 'เธฃเธญเธเนเธญเธ', summary: 'เธขเธฑเธเนเธกเนเธเธฃเธ', reasons: [], watch: ['H4 เธเธดเธ”เน€เธซเธเธทเธญ 2000'], caution: 'เธญเธขเนเธฒเนเธฅเนเธฃเธฒเธเธฒ'};
 const ready = {
+  service: 'xauusd-tv-codex-helper', version: '0.6.2', mode: 'codex', ready: true,
+  goldStrategies: ['legacy', 'h4-dual'],
+  model: 'Sol 6.2 High', configuredModelId: REQUIRED_MODEL_ID, configuredEffort: REQUIRED_EFFORT,
+  verificationScope: 'config_default', accountLocked: true, accountVerified: true, authType: REQUIRED_AUTH_TYPE, deviceId: 'dev_11223344',
+};
+const legacyReady = {
   service: 'xauusd-tv-codex-helper', version: '0.6.1', mode: 'codex', ready: true,
   model: 'Sol 6.2 High', configuredModelId: REQUIRED_MODEL_ID, configuredEffort: REQUIRED_EFFORT,
   verificationScope: 'config_default', accountLocked: true, accountVerified: true, authType: REQUIRED_AUTH_TYPE, deviceId: 'dev_11223344',
@@ -246,7 +252,7 @@ test('gold question: nothing later than the chart, and the key changes with the 
   assert.notEqual(goldQuestion(edge, known, 500).key, goldQuestion(edge, known, 560).key);
 });
 
-test('gold question (H4 Dual): includes rule-locked options and askGold validates Codex choice against them', async () => {
+test('gold question (H4 Dual): includes rule-locked options, systemPositions, validates stance/choice, and gracefully rejects old VPS without showing old-rule text', async () => {
   const dualEdge = {
     state: 'wait', regime: 'bear-confirmed', trendUp: false, bearConfirmed: true,
     d1Close: 3639, d1Ema20: 3687, d1Ema50: 3815, h4Close: 3617, h4Ema20: 3626, h4Atr14: 26,
@@ -255,7 +261,7 @@ test('gold question (H4 Dual): includes rule-locked options and askGold validate
       id: 'breakout-short', role: 'main', slot: 'breakout', kind: 'breakout', label: 'Sell',
       side: 'short', status: 'wait', estimate: true, riskR: 0.25,
       entry: 3568, stop: 3620, initialStop: 3620, exit: {kind: 'tp', rr: 2, target: 3464},
-      condition: 'รอ Sell', invalidation: 'D1 > EMA50', sellNote: 'แผนสำรอง Sell',
+      condition: 'รอ Sell', invalidation: 'D1 > EMA50', sellNote: 'ฝั่ง Sell 10 ปีราว -1.5R ยังไม่พิสูจน์ว่าทำกำไร',
     },
     alt: {
       id: 'reversal-long', role: 'alt', slot: 'breakout', kind: 'reversal', label: 'Buy',
@@ -264,6 +270,9 @@ test('gold question (H4 Dual): includes rule-locked options and askGold validate
       condition: 'รอ Buy', invalidation: 'H4 < L30',
     },
     options: [],
+    systemPositions: [
+      {id: 'pullback-pullback-short', slot: 'pullback', kind: 'pullback', label: 'เด้ง EMA20 Sell', side: 'short', riskR: 0.25, entry: 3722.72, stop: 3822.69, initialStop: 3822.69, exit: {kind: 'tp', rr: 2, target: 3522.78}, invalidation: 'SL', signalTime: 50, openedAt: 60},
+    ],
   };
   dualEdge.options = [dualEdge.main, dualEdge.alt];
   const {payload} = goldQuestion(dualEdge, {h4: [{close: 3617}]});
@@ -271,15 +280,31 @@ test('gold question (H4 Dual): includes rule-locked options and askGold validate
   assert.equal(payload.options.length, 2);
   assert.equal(payload.options[1].target, undefined);
   assert.equal(payload.options[1].trailAtr, 5);
+  assert.equal(payload.systemPositions.length, 1);
+  assert.equal(payload.systemPositions[0].entry, 3722.72);
 
   fakeVps();
   await pairVps(VPS, 'ABCDE-12345');
-  fakeVps({answer: () => reply({...goodAsk, opinion: {...opinion, stance: 'wait', choice: 'breakout-short'}})});
+  fakeVps({answer: () => reply({...goodAsk, strategy: 'h4-dual', opinion: {...opinion, stance: 'wait', choice: 'breakout-short'}})});
   const ok = await askGold(payload);
   assert.deepEqual([ok.value.stance, ok.value.choice], ['wait', 'breakout-short']);
 
-  fakeVps({answer: () => reply({...goodAsk, opinion: {...opinion, stance: 'play', choice: 'invented-plan'}})});
+  // Rejects unknown choice or play on non-ready wait option.
+  fakeVps({answer: () => reply({...goodAsk, opinion: {...opinion, stance: 'wait', choice: 'invented-plan'}})});
   await assert.rejects(askGold(payload), {code: 'unverified_answer'});
+  fakeVps({answer: () => reply({...goodAsk, opinion: {...opinion, stance: 'play', choice: 'breakout-short'}})});
+  await assert.rejects(askGold(payload), {code: 'unverified_answer'});
+
+  // Old VPS 0.6.1 (no goldStrategies) fails fast with vps_outdated before calling /ask.
+  const oldCalls = fakeVps({status: legacyReady});
+  await assert.rejects(askGold(payload), error => error.code === 'vps_outdated' && error.message.includes('รุ่นเก่า'));
+  assert.equal(oldCalls.some(c => c.url.endsWith('/ask')), false, 'old VPS must not be asked for h4-dual');
+
+  // Even if /ask is reached, old-format opinion (no stance/choice) or invalid_plan maps to vps_outdated.
+  fakeVps({answer: () => reply(goodAsk)});
+  await assert.rejects(askGold(payload), {code: 'vps_outdated'});
+  fakeVps({answer: () => reply({error: 'invalid_plan', requestId: 'XAU-AABB1122'}, 400)});
+  await assert.rejects(askGold(payload), {code: 'vps_outdated'});
 });
 
 test('no code behind the button calls localhost, home PC, Worker or OpenRouter', () => {

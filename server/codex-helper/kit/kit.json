@@ -1,6 +1,6 @@
 {
   "product": "xauusd-tv-codex-helper",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "ports": [47831, 47840],
   "reservedPorts": [8443, 10000],
   "node": {

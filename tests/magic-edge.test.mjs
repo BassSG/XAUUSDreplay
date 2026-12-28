@@ -157,16 +157,23 @@ test('an unfinished daily candle never changes regime', () => {
   assert.equal(plan.trendUp, true);
 });
 
-test('open Trail position trails SL after bar close; open too close to SL skips cleanly and keeps waiting plans', () => {
+test('open Trail position is separated into systemPositions while free pullback slot stays main waiting plan; skip falls back cleanly', () => {
   const h4 = brokenUp();
-  h4[S + 1] = {...h4[S + 1], open: 103, high: 118, low: 102.8, close: 117};
+  // Keep 5-bar low strictly above EMA20 (~100.29 on bar S) and close <= prev.high (103.5) on S+1 so only breakout opens while pullback stays waiting.
+  for (let i = S - 4; i <= S; i++) h4[i] = {...h4[i], open: 100.6, low: 100.5, high: Math.max(h4[i].high, 101), close: i === S ? 103 : 100.6};
+  h4[S + 1] = {...h4[S + 1], open: 103, high: 118, low: 102.8, close: 103.2};
   const opened = at(h4, S + 1);
-  assert.equal(opened.state, 'open');
-  assert.equal(opened.main.status, 'open');
-  assert.equal(opened.main.openedAt, slots[S + 1]);
-  assert.equal(opened.main.exit.kind, 'trail');
+  // Breakout has an open simulated position, but Pullback is still enterable (waiting), so main answers what to play next.
+  assert.equal(opened.state, 'wait');
+  assert.equal(opened.main.slot, 'pullback');
+  assert.equal(opened.main.status, 'wait');
+  assert.equal(opened.options.every(o => o.status !== 'open'), true);
+  assert.equal(opened.systemPositions.length, 1);
+  assert.equal(opened.systemPositions[0].slot, 'breakout');
+  assert.equal(opened.systemPositions[0].openedAt, slots[S + 1]);
+  assert.equal(opened.systemPositions[0].exit.kind, 'trail');
   // Trail stop moved up from initial stop after high=118.
-  assert.ok(opened.main.stop > opened.main.initialStop);
+  assert.ok(opened.systemPositions[0].stop > opened.systemPositions[0].initialStop);
 
   // Gap open right at SL skips the breakout signal and falls back to waiting plans (never blank).
   const skip = at(brokenUp(), S, slots[S + 1] + 60, daily(),
@@ -174,6 +181,77 @@ test('open Trail position trails SL after bar close; open too close to SL skips 
   assert.equal(skip.state, 'wait');
   assert.equal(skip.lastEvent?.kind, 'skip');
   assert.ok(skip.main && skip.alt);
+});
+
+test('bear-confirmed: one slot open (pullback Sell) + breakout flat puts enterable breakout Sell as main and Reversal Buy as alt, with Sell note accurate for main', () => {
+  const d1Bear = daily(-0.5, 400);
+  const h4 = flat();
+  // Trigger a pullback Sell on bar S-2 without breaking the 30-bar low (90).
+  h4[S - 12] = {...h4[S - 12], low: 90, close: 100};
+  h4[S - 4] = {...h4[S - 4], high: 103, close: 101};
+  h4[S - 3] = {...h4[S - 3], open: 101, high: 101.5, low: 99.8, close: 100.4};
+  h4[S - 2] = {...h4[S - 2], open: 100.2, high: 100.5, low: 98.5, close: 98.8};
+  // Bar S-1 opens the pullback Sell and stays open without hitting SL or TP.
+  h4[S - 1] = {...h4[S - 1], open: 98.8, high: 99.5, low: 98.2, close: 98.6};
+  h4[S] = {...h4[S], open: 98.6, high: 99.2, low: 98.0, close: 98.4};
+  const plan = at(h4, S, closeAt(S), d1Bear);
+  assert.equal(plan.regime, 'bear-confirmed');
+  assert.equal(plan.state, 'wait');
+  assert.equal(plan.systemPositions.length, 1);
+  assert.equal(plan.systemPositions[0].slot, 'pullback');
+  assert.equal(plan.systemPositions[0].side, 'short');
+  assert.equal(plan.systemPositions[0].entry, 98.8);
+  assert.equal(plan.systemPositions[0].exit.kind, 'tp');
+  // Main and alt come ONLY from enterable breakout plans (wait Sell + wait Reversal Buy).
+  assert.equal(plan.main.slot, 'breakout');
+  assert.equal(plan.main.side, 'short');
+  assert.equal(plan.main.status, 'wait');
+  assert.equal(plan.main.sellNote, GOLD_SELL_NOTE);
+  assert.doesNotMatch(GOLD_SELL_NOTE, /แผนสำรอง/, 'Sell warning must remain accurate when Sell is main');
+  assert.equal(plan.alt.slot, 'breakout');
+  assert.equal(plan.alt.id, 'reversal-long');
+  assert.equal(plan.alt.status, 'wait');
+  assert.equal(plan.options.every(o => o.status === 'wait'), true);
+});
+
+test('both slots open: returns no fabricated enterable plan, lists both systemPositions, and states condition for a new plan', () => {
+  const h4 = flat();
+  // Bar S-2 triggers pullback Buy (dip below EMA20 then close > EMA20 and > prev high, staying below 30-bar high 105).
+  h4[S - 12] = {...h4[S - 12], high: 105, close: 100};
+  h4[S - 4] = {...h4[S - 4], low: 97, close: 99};
+  h4[S - 3] = {...h4[S - 3], open: 99, high: 100.2, low: 98.5, close: 99.5};
+  h4[S - 2] = {...h4[S - 2], open: 99.6, high: 101.5, low: 99.4, close: 101.2};
+  // Bar S-1 opens pullback Buy AND closes above 30-bar high (105) to trigger breakout Buy.
+  h4[S - 1] = {...h4[S - 1], open: 101.2, high: 106.5, low: 101.0, close: 106.0};
+  // Bar S opens breakout Buy while pullback Buy stays open.
+  h4[S] = {...h4[S], open: 106.0, high: 107.0, low: 105.5, close: 106.5};
+  const plan = at(h4, S);
+  assert.equal(plan.state, 'open');
+  assert.equal(plan.main, undefined);
+  assert.equal(plan.alt, undefined);
+  assert.deepEqual(plan.options, []);
+  assert.equal(plan.levels, undefined);
+  assert.equal(plan.systemPositions.length, 2);
+  assert.deepEqual(plan.systemPositions.map(p => p.slot), ['breakout', 'pullback']);
+  assert.match(plan.nextPlanCondition, /ไม้จำลองของระบบ/);
+});
+
+test('ready alongside an open system position: ready plan becomes main (state go) while open position stays in systemPositions', () => {
+  const h4 = flat();
+  // Bar S-2 triggers pullback Buy; Bar S-1 opens pullback Buy AND closes above 30-bar high (105) -> breakout Buy is ready!
+  h4[S - 12] = {...h4[S - 12], high: 105, close: 100};
+  h4[S - 4] = {...h4[S - 4], low: 97, close: 99};
+  h4[S - 3] = {...h4[S - 3], open: 99, high: 100.2, low: 98.5, close: 99.5};
+  h4[S - 2] = {...h4[S - 2], open: 99.6, high: 101.5, low: 99.4, close: 101.2};
+  h4[S - 1] = {...h4[S - 1], open: 101.2, high: 106.5, low: 101.0, close: 106.0};
+  const plan = at(h4, S - 1);
+  assert.equal(plan.state, 'go');
+  assert.equal(plan.main.slot, 'breakout');
+  assert.equal(plan.main.status, 'ready');
+  assert.equal(plan.alt, undefined);
+  assert.equal(plan.options.length, 1);
+  assert.equal(plan.systemPositions.length, 1);
+  assert.equal(plan.systemPositions[0].slot, 'pullback');
 });
 
 test('rewinding Replay sees no future candles and every timeframe yields the identical gold plan', () => {

@@ -23,8 +23,15 @@ export function magicEdgeStatus(
 ): {badge: string; tone: 'no' | 'wait' | 'go'; text: string} {
   const p = magicEdgePrice;
   if (plan.state === 'data') return {badge: 'พัก', tone: 'no', text: (plan.reason ?? 'ข้อมูลไม่พอ') + ' · ยังไม่ตัดสิน'};
-  const option = choice === 'alt' ? plan.alt ?? plan.main : plan.main;
-  if (option) {
+  if (Array.isArray(plan.options)) {
+    const option = choice === 'alt' ? plan.alt ?? plan.main : plan.main;
+    if (!option) {
+      return {
+        badge: 'ยังไม่เปิดไม้ใหม่',
+        tone: 'no',
+        text: plan.nextPlanCondition ?? 'ทั้ง 2 ช่องมีไม้จำลองของระบบเปิดอยู่ · รอปิดอย่างน้อย 1 ช่องก่อนมีแผนใหม่',
+      };
+    }
     const side = sideText(option.side);
     const size = riskText(option.riskR);
     if (option.status === 'ready') {
@@ -38,9 +45,9 @@ export function magicEdgeStatus(
     }
     if (option.status === 'open') {
       return {
-        badge: 'ถืออยู่',
-        tone: 'go',
-        text: `${option.label} (${size}) · เข้า ${p(option.entry)} แล้ว · ไม่ไล่ราคา`,
+        badge: 'ไม้จำลองระบบ',
+        tone: 'no',
+        text: `${option.label} (${size}) · เปิดที่ ${p(option.entry)} · ไม่ใช่ไม้ที่ถืออยู่`,
       };
     }
     const dirWord = option.triggerDir === 'below' ? 'ใต้' : 'เหนือ';
@@ -130,7 +137,7 @@ export function MagicEdgeCard({magic, pinned, narrow, time, price, style}: {
       {([['main', 'หลัก', main], ['alt', 'สำรอง', alt]] as const).map(([key, name, item]) => {
         const chosen = choice === key;
         const label = sideText(item.side);
-        const shortState = item.status === 'ready' ? 'พร้อมเข้า' : item.status === 'open' ? 'ถืออยู่' : 'รอปิดแท่ง';
+        const shortState = item.status === 'ready' ? 'พร้อมเข้า' : 'รอปิดแท่ง';
         return <button key={key} type="button" data-plan={key} data-side={item.side} aria-pressed={chosen} onClick={() => choose(key)}>
           <b>{item.side === 'long' ? <ArrowUp size={15} aria-hidden="true"/> : <ArrowDown size={15} aria-hidden="true"/>}{label}</b>
           <small>{name} · {riskText(item.riskR)} · {shortState}</small>
@@ -156,17 +163,23 @@ export function MagicEdgeCard({magic, pinned, narrow, time, price, style}: {
       : plan.regime === 'bear-confirmed' ? `D1 ขาลงยืนยัน (ปิด ${p(plan.d1Close)} < EMA50 ${p(plan.d1Ema50)} และ EMA20 ${p(plan.d1Ema20)} < EMA50)`
       : `D1 พักฐาน (ปิด ${p(plan.d1Close)} ≤ EMA50 ${p(plan.d1Ema50)} · ยังไม่ยืนยันขาลง)`
     : undefined;
-  const checks = plan && plan.state !== 'data' && (active ? [
+  const checks = plan && plan.state !== 'data' && (Array.isArray(plan.options) ? (active ? [
     {ok: plan.trendUp || plan.bearConfirmed, text: regimeText ?? 'D1 EMA50', need: !plan.trendUp && !plan.bearConfirmed ? 'กลับตัว Buy ใช้ 0.25R · ขาลง Sell รอ D1 EMA20 < EMA50' : undefined},
     {ok: active.status !== 'wait', text: active.condition, need: active.status === 'wait' ? 'ไส้เทียนแตะยังไม่นับ ต้องรอแท่ง H4 ปิดยืนยัน' : undefined},
   ] : [
+    {ok: plan.trendUp || plan.bearConfirmed, text: regimeText ?? 'D1 EMA50'},
+    {ok: false, text: 'ช่องเบรกและช่องย่อยังมีไม้จำลองของระบบเปิดอยู่ทั้งคู่', need: 'รออย่างน้อย 1 ช่องปิดที่ SL/Trail หรือ TP 2R ก่อนจึงจะมีแผนเข้าใหม่'},
+  ]) : [
     {ok: plan.trendUp, text: 'D1 ขาขึ้น', need: plan.trendAbove && 'รอ D1 ปิดเหนือ ' + p(plan.trendAbove)},
     {ok: ['go', 'skip', 'open', 'done'].includes(plan.state), text: 'H4 ปิดเหนือ ' + p(plan.trigger), need: 'ไส้เทียนแตะยังไม่นับ ต้องปิดแท่ง'},
   ]);
   const canPin = Boolean(edge.group);
   const zones = <button type="button" title="แผนโซนแบบเดิม · แบคเทสทองยังขาดทุน" disabled={codex.busy} onClick={() => { edge.preferZones(); magic.onRun(); }}><Layers size={15}/>ดูโซนเดิม</button>;
   const extraOption = plan?.options && plan.options.length > 2 ? plan.options[2] : undefined;
-  const showLevels = active ?? (plan?.levels ? {
+  const systemPositions = plan?.systemPositions ?? [];
+  const choiceOption = answer?.value.choice ? plan?.options?.find(opt => opt.id === answer.value.choice) : undefined;
+  const choiceLabel = answer?.value.choice === null ? 'ยังไม่เลือกแผนเข้าใหม่' : choiceOption ? `${choiceOption.label} (${riskText(choiceOption.riskR)})` : undefined;
+  const showLevels = active ?? (!Array.isArray(plan?.options) && plan?.levels ? {
     entry: plan.levels.entry,
     stop: plan.levels.stop,
     exit: plan.levels.target !== undefined
@@ -213,7 +226,7 @@ export function MagicEdgeCard({magic, pinned, narrow, time, price, style}: {
     {!asked && edge.settling && <p className="magic-card-status" role="status">{codexSettlingText}</p>}
     {plan && !collapsed && <>
       {asked?.phase === 'asking' && <CodexWaiting/>}
-      {answer && <CodexAnswerView headline={answer.value.headline} summary={answer.value.summary} watchTitle="จุดที่ต้องดู" watch={answer.value.watch}
+      {answer && <CodexAnswerView headline={answer.value.headline} summary={answer.value.summary} reasons={answer.value.reasons} stance={answer.value.stance} choiceLabel={choiceLabel} watchTitle="จุดที่ต้องดู" watch={answer.value.watch}
         caution={answer.value.caution} model={answer.model} seconds={answer.seconds} requestId={answer.requestId} stale={codex.stale} onAsk={codex.ask} onUnpaired={codex.openPair} onUnrevoked={magic.plan.noteRevoke}/>}
       {(asked?.phase === 'pair' || asked?.phase === 'failed') && <CodexProblem pair={asked.phase === 'pair'} message={asked.error} requestId={asked.requestId} onAsk={codex.ask}
         onPairMode={codex.openPair} onRules={asked.showRules ? undefined : codex.showRules}/>}
@@ -230,6 +243,14 @@ export function MagicEdgeCard({magic, pinned, narrow, time, price, style}: {
         {active.sellNote && <p data-kind="minus" role="note"><TriangleAlert size={14} aria-label="ข้อควรระวัง"/><span>{active.sellNote}</span></p>}
         {extraOption && <small>อีกช่องในโหมดนี้: {extraOption.label} ({riskText(extraOption.riskR)}) · รอปิด{extraOption.triggerDir === 'below' ? 'ใต้' : 'เหนือ'} {p(extraOption.trigger ?? extraOption.entry)}</small>}
       </div>}
+      {rules && systemPositions.length > 0 && <section className="magic-system-positions" aria-label="ไม้จำลองของระบบ">
+        <h3>ไม้จำลองของระบบ ({systemPositions.length} ช่อง) <small>ไม่ใช่ไม้ที่คุณถืออยู่</small></h3>
+        <ul>{systemPositions.map(pos => <li key={pos.id} data-side={pos.side}>
+          <div><b>{pos.slot === 'breakout' ? 'ช่องเบรก' : 'ช่องย่อ'} · {pos.label} ({riskText(pos.riskR)})</b>
+            <small>เปิดเมื่อ {time(pos.openedAt)}</small></div>
+          <p>เข้า {p(pos.entry)} · SL {p(pos.stop)} · {pos.exit.kind === 'tp' ? `TP ${pos.exit.rr}R ${p(pos.exit.target)}` : `ออก Trail ${pos.exit.trailAtr} ATR`}</p>
+        </li>)}</ul>
+      </section>}
       {rules && asked && showLevels && <p className="magic-rule-note">เข้า/SL/เป้า มาจากกฎที่ทดสอบไว้ Codex เปลี่ยนราคาไม่ได้</p>}
       {rules && <details className="magic-more" open={!answer || undefined}><summary>เงื่อนไขกฎและผลแบคเทส (H4 สองแผนคู่)</summary>
         {checks && <ul className="magic-edge-checks">{checks.map(check => <li key={check.text} data-ok={check.ok || undefined}>

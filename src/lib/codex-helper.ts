@@ -51,6 +51,7 @@ const messages: Record<string, string> = {
   hourly_limit: 'ถามครบจำนวนต่อชั่วโมงแล้ว ลองใหม่ภายหลัง',
   busy: 'ตัวช่วยกำลังตอบคำถามก่อนหน้า รอสักครู่แล้วลองใหม่',
   codex_timeout: 'Codex ตอบช้าเกินไป',
+  vps_outdated: 'ตัวช่วย Codex บน VPS ยังเป็นรุ่นเก่า ยังไม่รองรับแผนทองใหม่ · กำลังใช้แผนจากกฎตามปกติ',
   unverified_answer: 'คำตอบของ Codex ไม่ผ่านตัวตรวจ จึงไม่แสดง',
   codex_failed: 'Codex ตอบไม่สำเร็จ',
 };
@@ -495,6 +496,7 @@ type Status = {
   service?: string; version?: string; mode?: string; ready?: boolean; code?: string; message?: string;
   model?: string; configuredModelId?: string; configuredEffort?: string;
   accountLocked?: boolean; accountVerified?: boolean; authType?: string;
+  goldStrategies?: string[];
 };
 
 async function verifyVpsReady(pair: StoredPair): Promise<Status> {
@@ -530,6 +532,7 @@ const asking = new Map<string, Promise<{data: Record<string, unknown>; seconds: 
 /** The same question already on its way is not sent twice. */
 function send(question: Question) {
   const body = JSON.stringify(question);
+  const needsDual = question.kind === 'gold' && question.plan.strategy === 'h4-dual';
   return (async () => {
     const pair = await readStoredPair();
     if (!pair) throw new CodexError('not_paired');
@@ -539,7 +542,10 @@ function send(question: Question) {
     if (!pending) {
       pending = (async () => {
         const boundPair = {...pair, url};
-        await verifyVpsReady(boundPair);
+        const status = await verifyVpsReady(boundPair);
+        if (needsDual && !(Array.isArray(status.goldStrategies) && status.goldStrategies.includes('h4-dual'))) {
+          throw new CodexError('vps_outdated');
+        }
         const started = Date.now();
         const headers = {...await signHeaders(boundPair, 'POST', '/api/codex/ask', body), 'Content-Type': 'application/json'};
         const response = await fetch(url + '/api/codex/ask', {
@@ -559,7 +565,9 @@ function send(question: Question) {
           throw new CodexError('device_revoked', data.message, requestId);
         }
         if (!response.ok || !data) {
-          throw new CodexError(typeof data?.error === 'string' ? data.error : 'codex_failed', data?.message, requestId);
+          const errCode = typeof data?.error === 'string' ? data.error : 'codex_failed';
+          if (needsDual && errCode === 'invalid_plan') throw new CodexError('vps_outdated', undefined, requestId);
+          throw new CodexError(errCode, data?.message, requestId);
         }
         if (data.mock !== false) throw new CodexError('mock_mode', undefined, requestId);
         // Require positive runtime verification evidence from Codex app-server, never a display label alone.
@@ -581,10 +589,24 @@ export async function askGold(plan: GoldPlan): Promise<CodexAnswer<CodexOpinion>
   const {data, seconds, requestId} = await send({kind: 'gold', plan});
   const opinion = opinionSchema.safeParse(data.opinion);
   if (!opinion.success) throw new CodexError('unverified_answer', undefined, requestId);
-  // Codex may only pick among the rule-computed option ids; an unknown choice is rejected.
-  const choice = opinion.data.choice;
-  if (choice && plan.options?.length && !plan.options.some(opt => opt.id === choice)) {
-    throw new CodexError('unverified_answer', undefined, requestId);
+  const isDual = plan.strategy === 'h4-dual';
+  if (isDual) {
+    // Reject old-VPS responses that lack H4 Dual stance/choice so old-rule prose never overlays the new plan.
+    if (!opinion.data.stance || opinion.data.choice === undefined) {
+      throw new CodexError('vps_outdated', undefined, requestId);
+    }
+    const opts = plan.options ?? [];
+    const choice = opinion.data.choice;
+    const picked = choice === null ? null : opts.find(opt => opt.id === choice);
+    if (choice !== null && !picked) throw new CodexError('unverified_answer', undefined, requestId);
+    if (opinion.data.stance === 'play' && (!picked || picked.status !== 'ready')) {
+      throw new CodexError('unverified_answer', undefined, requestId);
+    }
+  } else {
+    const choice = opinion.data.choice;
+    if (choice && plan.options?.length && !plan.options.some(opt => opt.id === choice)) {
+      throw new CodexError('unverified_answer', undefined, requestId);
+    }
   }
   return {
     value: opinion.data,
@@ -615,16 +637,31 @@ export type GoldPlanOptionPayload = {
   role: 'main' | 'alt';
   slot: 'breakout' | 'pullback';
   side: 'long' | 'short';
-  status: 'ready' | 'wait' | 'open';
+  status: 'ready' | 'wait';
   estimate: boolean;
   riskR: number;
   entry: number;
   stop: number;
   target?: number;
   trailAtr?: number;
+  trigger?: number;
+  needsD1BearConfirm?: boolean;
+  needsPullbackTouch?: boolean;
   condition: string;
   invalidation: string;
   sellNote?: string;
+};
+
+export type GoldSystemPositionPayload = {
+  id: string;
+  slot: 'breakout' | 'pullback';
+  side: 'long' | 'short';
+  riskR: number;
+  entry: number;
+  stop: number;
+  initialStop: number;
+  target?: number;
+  trailAtr?: number;
 };
 
 export type GoldPlan = {
@@ -641,6 +678,7 @@ export type GoldPlan = {
   h4?: {close: number; ema20: number; atr14: number; high30: number; low30: number};
   levels?: {entry: number; stop: number; target?: number; trailAtr?: number};
   options?: GoldPlanOptionPayload[];
+  systemPositions?: GoldSystemPositionPayload[];
 };
 
 /**
@@ -653,25 +691,43 @@ export function goldQuestion(plan: MagicEdge, known: {h4: readonly MagicBar[]; f
   const legacyVotes = typeof (plan as unknown as {votes?: number}).votes === 'number'
     ? (plan as unknown as {votes: number}).votes
     : plan.trendUp ? 4 : plan.bearConfirmed ? 0 : 2;
-  const options: GoldPlanOptionPayload[] | undefined = plan.options?.length
-    ? plan.options.map(opt => ({
-      id: opt.id,
-      role: opt.role,
-      slot: opt.slot,
-      side: opt.side,
-      status: opt.status,
-      estimate: opt.estimate,
-      riskR: opt.riskR,
-      entry: opt.entry,
-      stop: opt.stop,
-      ...(opt.exit.kind === 'tp' ? {target: opt.exit.target} : {trailAtr: opt.exit.trailAtr}),
-      condition: opt.condition,
-      invalidation: opt.invalidation,
-      ...(opt.sellNote ? {sellNote: opt.sellNote} : {}),
+  const isDual = Array.isArray(plan.options);
+  const options: GoldPlanOptionPayload[] | undefined = isDual
+    ? plan.options
+      .filter((opt): opt is typeof opt & {status: 'ready' | 'wait'} => opt.status === 'ready' || opt.status === 'wait')
+      .map(opt => ({
+        id: opt.id,
+        role: opt.role,
+        slot: opt.slot,
+        side: opt.side,
+        status: opt.status,
+        estimate: opt.estimate,
+        riskR: opt.riskR,
+        entry: opt.entry,
+        stop: opt.stop,
+        ...(opt.exit.kind === 'tp' ? {target: opt.exit.target} : {trailAtr: opt.exit.trailAtr}),
+        ...(opt.trigger !== undefined ? {trigger: opt.trigger} : {}),
+        ...(opt.needsD1BearConfirm ? {needsD1BearConfirm: true} : {}),
+        ...(opt.needsPullbackTouch ? {needsPullbackTouch: true} : {}),
+        condition: opt.condition,
+        invalidation: opt.invalidation,
+        ...(opt.sellNote ? {sellNote: opt.sellNote} : {}),
+      }))
+    : undefined;
+  const systemPositions: GoldSystemPositionPayload[] | undefined = isDual && plan.systemPositions?.length
+    ? plan.systemPositions.map(pos => ({
+      id: pos.id,
+      slot: pos.slot,
+      side: pos.side,
+      riskR: pos.riskR,
+      entry: pos.entry,
+      stop: pos.stop,
+      initialStop: pos.initialStop,
+      ...(pos.exit.kind === 'tp' ? {target: pos.exit.target} : {trailAtr: pos.exit.trailAtr}),
     }))
     : undefined;
   const payload: GoldPlan = {
-    ...(options ? {strategy: 'h4-dual' as const, regime: plan.regime} : {}),
+    ...(isDual ? {strategy: 'h4-dual' as const, regime: plan.regime} : {}),
     state: plan.state,
     votes: legacyVotes,
     trigger: plan.trigger,
@@ -689,10 +745,14 @@ export function goldQuestion(plan: MagicEdge, known: {h4: readonly MagicBar[]; f
       ...(levels.target !== undefined ? {target: levels.target} : {}),
       ...(levels.trailAtr !== undefined ? {trailAtr: levels.trailAtr} : {}),
     },
-    ...(options ? {options} : {}),
+    ...(options !== undefined ? {options} : {}),
+    ...(systemPositions ? {systemPositions} : {}),
   };
   const optionKey = options
     ? options.map(opt => `${opt.id}:${opt.status}:${opt.side}:${opt.estimate}:${opt.status === 'wait' ? opt.entry.toFixed(2) : ''}`).join(',')
+    : '';
+  const systemKey = systemPositions
+    ? systemPositions.map(pos => `${pos.id}:${pos.stop.toFixed(2)}`).join(',')
     : '';
   const mainTrigger = plan.main?.status === 'wait' ? plan.trigger.toFixed(2) : (plan.main?.signalTime ?? plan.trigger.toFixed(2));
   return {
@@ -707,6 +767,7 @@ export function goldQuestion(plan: MagicEdge, known: {h4: readonly MagicBar[]; f
       plan.trendAbove?.toFixed(2) ?? '',
       plan.estimate === true,
       optionKey,
+      systemKey,
       replayAt ?? '',
     ].join('|'),
   };

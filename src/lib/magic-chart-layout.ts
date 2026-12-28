@@ -61,6 +61,13 @@ export function goldScene(
   if (state === 'skip') return empty({tone: 'muted', title: ['No trade · ข้ามไม้นี้'], detail: ['แท่งใหม่เปิดชิด SL']});
 
   const option = choice === 'alt' ? plan.alt ?? plan.main : plan.main;
+  if (Array.isArray(plan.options) && !option) {
+    return empty({
+      tone: 'muted',
+      title: ['ยังไม่เปิดไม้ใหม่ · ระบบมีไม้จำลองครบ 2 ช่อง', 'ยังไม่เปิดไม้ใหม่'],
+      detail: ['รอไม้จำลองของระบบอย่างน้อย 1 ช่องปิดที่ SL/Trail หรือ TP ก่อน'],
+    });
+  }
   if (option) {
     const exit = option.exit;
     const isTrail = exit.kind === 'trail';
@@ -95,10 +102,10 @@ export function goldScene(
         dots: {done: 1, total: 3},
       }
       : {
-        tone: 'go',
+        tone: 'muted',
         title: [
-          exit.kind === 'trail' ? `ถือ ${sideWord} · Trail ${exit.trailAtr} ATR` : `ถือ ${sideWord} · ไปเป้า ${format(exit.target)}`,
-          `ถือ ${sideWord}`,
+          exit.kind === 'trail' ? `ไม้จำลองระบบ ${sideWord} · Trail ${exit.trailAtr} ATR` : `ไม้จำลองระบบ ${sideWord} · เป้า ${format(exit.target)}`,
+          `ไม้จำลอง ${sideWord}`,
         ],
         detail: !known ? NO_PRICE
           : isTrail ? ['Trail SL ' + format(option.stop) + ' · ไม่ไล่ราคา']

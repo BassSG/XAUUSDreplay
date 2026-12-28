@@ -13,13 +13,17 @@ const ORIGIN = 'https://vps-box.tailnet.ts.net:8444';
 const model = {configuredModelId: 'gpt-6.2-sol', configuredEffort: 'high'};
 const runtime = {accountLocked: true, accountVerified: true, authType: 'chatgpt_oauth'};
 
-const vps = {asks: [], devices: 0, unpair: undefined, unpairFails: false, revoked: false};
+const vps = {asks: [], devices: 0, unpair: undefined, unpairFails: false, revoked: false, oldVersion: false};
 const json = (body, status = 200) => new Response(JSON.stringify(body), {status});
 async function fakeFetch(url, options = {}) {
   const path = new URL(url).pathname;
   if (path === '/api/codex/pair') return json({ok: true, deviceId: 'dev_' + String(++vps.devices).padStart(8, '0'), label: 'Browser', ...model});
   if (path === '/api/codex/status') return vps.revoked ? json({error: 'device_revoked', message: 'อุปกรณ์นี้ถูกเพิกถอนแล้ว'}, 401)
-    : json({service: 'xauusd-tv-codex-helper', mode: 'codex', ready: true, ...model, ...runtime});
+    : json({
+      service: 'xauusd-tv-codex-helper', version: vps.oldVersion ? '0.6.1' : '0.6.2', mode: 'codex', ready: true,
+      ...(vps.oldVersion ? {} : {goldStrategies: ['legacy', 'h4-dual']}),
+      ...model, ...runtime,
+    });
   if (path === '/api/codex/unpair') { await vps.unpair?.released; return vps.unpairFails ? json({error: 'busy'}, 503) : json({ok: true, revoked: true}); }
   assert.equal(path, '/api/codex/ask');
   return new Promise(resolve => {
@@ -29,7 +33,7 @@ async function fakeFetch(url, options = {}) {
         ask.open = false;
         resolve(json({ok: true, mock: false, modelVerified: true, verificationSource: 'codex_app_server', modelId: model.configuredModelId,
           effort: 'high', ...runtime, requestId: 'XAU-AABB1122',
-          opinion: {headline, summary: 'สรุป', reasons: [], watch: [], caution: 'ระวัง'},
+          opinion: {stance: 'wait', choice: null, headline, summary: 'สรุป', reasons: ['อ้างอิงจากกฎ H4 สองแผนคู่'], watch: [], caution: 'ระวัง'},
           reading: {source: 'ai', main: ids[0], stance: 'wait', headline, story: 'เรื่อง', why: [], caution: ''}}));
       },
       fail() { ask.open = false; resolve(json({error: 'busy', message: 'ตัวช่วยกำลังยุ่ง'}, 429)); },
@@ -88,6 +92,7 @@ afterEach(async () => {
   vps.unpair = undefined;
   vps.unpairFails = false;
   vps.revoked = false;
+  vps.oldVersion = false;
   // Nothing may stay on its way into the next test.
   await React.act(async () => {
     for (const ask of vps.asks.filter(item => item.open)) ask.fail();
@@ -978,4 +983,19 @@ test('pairing on the zone card frees the form of the gold plan underneath', asyn
   assert.doesNotMatch(kinds.gold.card(false), pairForm);
   await act(() => vps.asks[1].answer('คำตอบทอง'));
   await shows(kinds.gold, 'คำตอบทอง');
+});
+
+test('gold: old VPS (0.6.1 without h4-dual) falls back straight to rule plan with a clear short message and never asks /ask', async () => {
+  await pair();
+  vps.oldVersion = true;
+  const chart = await open(kinds.gold);
+  await chart.press();
+  await until(() => kinds.gold.state() === 'failed', 'vps_outdated failure');
+  assert.equal(vps.asks.length, 0, 'old VPS must not be asked for h4-dual');
+  const html = kinds.gold.card(false);
+  assert.match(html, /VPS ยังเป็นรุ่นเก่า/);
+  assert.match(html, /magic-edge-levels/, 'rule plan levels must stay immediately visible');
+  assert.match(html, /magic-edge-checks/, 'rule checks must stay immediately visible');
+  assert.doesNotMatch(html, /ดูแผนจากกฎ/, 'no extra click needed to view rules');
+  assert.doesNotMatch(html, /High 55 แท่ง/, 'old rule prose must never overlay new plan');
 });
