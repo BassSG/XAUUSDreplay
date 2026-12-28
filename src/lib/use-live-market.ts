@@ -1,7 +1,7 @@
 import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import type {Bar} from './engine';
 import {defaultMarketSymbol, isCryptoSymbol, isMt5FeedSymbol, marketInfoFor, type MarketSymbol} from './market-symbol.ts';
-import {forexHistoryPage, forexSnapshot} from './forex-feed';
+import {forexHistoryPage, forexSnapshot, mt5FeedClock} from './forex-feed';
 import {spotBookQuote, spotPageSize, spotServerTime, spotSnapshot} from './binance-spot';
 import {historyPage, requestMarket as request} from './live-feed';
 import {historyCatalog, loadBefore, loadWindow} from './history';
@@ -67,6 +67,7 @@ export function useLiveFeed(retry: number, symbol: MarketSymbol = defaultMarketS
     setMinutes({rows: emptyBars, minuteError: false, minuteForming: null});
   }, [symbol]);
   const serverNow = useCallback(() => {
+    if (isMt5FeedSymbol(feedSymbol.current)) return mt5FeedClock(now());
     const sample = clock.current;
     return sample ? Math.floor(sample.utc + (performance.now() - sample.receivedAt) / 1000) : now();
   }, []);

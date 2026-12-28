@@ -1,6 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {forexHistoryPage, forexSnapshot} from '../src/lib/forex-feed.ts';
+import {captureChartAnalysis} from '../src/lib/chart-analysis.ts';
+import {brokerTimeToUtc} from '../src/lib/engine.ts';
+import {forexHistoryPage, forexSnapshot, mt5FeedClock, mt5RunningClose} from '../src/lib/forex-feed.ts';
 import {readHistoryPages} from '../src/lib/live-market.ts';
 import {isCryptoSymbol, isForexSymbol, isIndexSymbol, isMt5FeedSymbol, marketInfoFor} from '../src/lib/market-symbol.ts';
 
@@ -82,4 +84,39 @@ test('Forex history retries a temporary rate limit without changing the requeste
     assert.equal(urls.length, 2);
     assert.equal(urls[0], urls[1]);
   } finally { globalThis.fetch = oldFetch; }
+});
+
+test('Now is read on the broker clock of the MT5 candles, in winter, in summer and in the hour a clock change skips', () => {
+  const at = text => Date.parse(text) / 1000;
+  assert.equal(mt5FeedClock(at('2026-12-28T00:42:10Z')), at('2026-12-28T02:42:10Z'));
+  assert.equal(mt5FeedClock(at('2026-07-15T00:42:10Z')), at('2026-07-15T03:42:10Z'));
+  for (const change of ['2026-03-08', '2026-11-01']) {
+    for (let minute = 0; minute < 1440; minute++) {
+      const utc = at(change + 'T00:00:00Z') + minute * 60, ahead = mt5FeedClock(utc) - utc;
+      assert.ok(ahead === 7200 || ahead === 10800, change + ' ' + minute);
+    }
+  }
+  for (const utc of [at('2026-12-28T00:42:10Z'), at('2026-07-15T00:42:10Z')]) assert.equal(brokerTimeToUtc(mt5FeedClock(utc)), utc);
+});
+
+test('The running MT5 candle has a closing time while the market is open and none at the weekend', () => {
+  const at = text => Date.parse(text) / 1000;
+  // The first hours of a week: the last closed candle is Friday's, but the running one still closes at 04:00.
+  assert.equal(mt5RunningClose(at('2026-12-28T02:42:10Z'), 14400), at('2026-12-28T04:00:00Z'));
+  assert.equal(mt5RunningClose(at('2026-12-28T04:00:00Z'), 14400), at('2026-12-28T08:00:00Z'));
+  assert.equal(mt5RunningClose(at('2026-12-31T23:59:59Z'), 86400), at('2027-01-01T00:00:00Z'));
+  for (const closed of ['2026-12-26T00:30:00Z', '2026-12-27T23:59:59Z']) assert.equal(mt5RunningClose(at(closed), 900), undefined);
+});
+
+test('The newest MT5 candles are closed evidence while the market is open', () => {
+  const utc = Date.parse('2026-12-28T00:42:10Z') / 1000, asOf = mt5FeedClock(utc);
+  const last = Math.floor(asOf / 60) * 60 - 60;
+  const bars = Array.from({length: 60}, (_, i) => ({time: last - (59 - i) * 60, open: 1.17, high: 1.171, low: 1.169, close: 1.17, volume: 1}));
+  // Compared with real UTC every one of these candles would lie in the future.
+  assert.ok(bars.every(bar => bar.time > utc));
+  const chart = captureChartAnalysis({mode: 'live', source: 'MT5', symbol: 'EURUSD', label: 'EURUSD', market: 'forex', currency: 'USD',
+    pricePrecision: 5, timeframeSeconds: 60, asOf, calendar: 'utc'}, bars, [], {current: true, drawings: [], tables: [], studies: []});
+  assert.equal(chart.bars.at(-1).time, last);
+  assert.equal(chart.lastClosedAt, last + 60);
+  assert.ok(chart.lastClosedAt <= chart.asOf);
 });

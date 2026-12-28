@@ -14,6 +14,7 @@ import {MagicCard, MagicMarks, type MagicChartProps} from './magic-layer';
 import {magicBarsAfter, trackMagicSetup} from '../lib/magic-plan';
 import {MagicEdgeCard, MagicEdgeMarks} from './magic-edge-layer';
 import {magicWhenText} from '../lib/magic-when';
+import {mt5RunningClose} from '../lib/forex-feed';
 import {drawingsBesidePlan} from '../lib/magic-source';
 import {candleWindow} from '../lib/live-market';
 import './mobile-chart.css';
@@ -26,7 +27,7 @@ import {bindPriceAxisTouch} from '../lib/price-axis-touch';
 import {studyStateLabel, type LiveStudyBadge} from '../lib/live-indicators';
 import {rendererZoneCluster} from '../lib/focused-indicators';
 import {StudyVisibilityButton} from './live-study-legend';
-import type {Bar,Trade,Drawing,DrawingKind} from '../lib/engine';
+import {brokerTimeToUtc,type Bar,type Trade,type Drawing,type DrawingKind} from '../lib/engine';
 import type {ChartAppearance,ChartView} from '../lib/live-layouts';
 export type ChartLevel={id:string;price:number;kind:'entry'|'sl'|'tp';label:string;color:string;draft?:boolean;tradeId?:string;orderId?:string;editable:boolean;pending?:boolean};
 export type PinePlotPoint={time:number;value:number|null;color?:string;ohlc?:[number,number,number,number];wickColor?:string;borderColor?:string};
@@ -149,6 +150,8 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
  function toggleTables(){setShowPineTables(v=>{try{localStorage.setItem('xau-pine-tables',String(!v));}catch{}return !v;});}
  const magicView=magic?.plan.view, magicSetup=magicView?.phase==='ready'?magic?.plan.active:undefined;
  const magicNow=magic?.plan.now;
+ // The MT5 feed stamps candles with the broker's clock; people read Thai time.
+ const mt5=isMt5FeedSymbol(symbol),realTime=(at:number)=>mt5?brokerTimeToUtc(at):at;
  const magicProgress=useMemo(()=>{
   if(!magicSetup||!magicView?.basis||magicNow===undefined)return undefined;
   const after=magicBarsAfter(bars,magicView.basis,magicNow);
@@ -660,7 +663,7 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
     data-fibo-label-count={labelLayouts.filter(l=>l.isFibo).length} aria-hidden="true"/>
    {magicMarks}
    {edgeMarks}
-   {analysisLayer && <ChartAnalysisBadge layer={analysisLayer} right={host.current.clientWidth-w+analysisInset+8}/>}
+   {analysisLayer && <ChartAnalysisBadge layer={analysisLayer} asOf={realTime(analysisLayer.asOf)} right={host.current.clientWidth-w+analysisInset+8}/>}
     {analysisLayer && <ChartAnalysisSummary layer={analysisLayer}/>}
   </>})();
  const priceAt=(clientY:number)=>{const r=ref.current;if(!r||!host.current)return null;const y=clientY-host.current.getBoundingClientRect().top;if(y<0||y>r.chart.panes()[0].getHeight())return null;const value=r.series.coordinateToPrice(y);return value===null?null:Math.round(value*100)/100;};
@@ -877,11 +880,13 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
    const style=narrow?{left:6,width:Math.min(plotWidth-12,420),bottom:host.current.clientHeight-pane+6,maxHeight:Math.min(pane-50,pane*.72)}
     :{left:10,top,width:290,maxHeight:Math.max(220,host.current.clientHeight-top-40)};
    const lastBar=bars.at(-1),lastClose=lastBar?candleWindow(lastBar.time,seconds,instrument.calendar).close:0,forming=magicNow!==undefined&&lastClose>magicNow;
-   const confirmed=magicProgress?.time,entry={closeAt:magicView?.mode==='live'&&forming?magicWhenText(lastClose,magicNow):undefined,
+   const runningClose=forming?lastClose:mt5&&magicNow!==undefined?mt5RunningClose(magicNow,seconds):undefined;
+   const confirmed=magicProgress?.time,entry={closeAt:magicView?.mode==='live'&&runningClose!==undefined&&magicNow!==undefined?magicWhenText(realTime(runningClose),realTime(magicNow)):undefined,
     fresh:confirmed!==undefined&&confirmed===(forming?bars.at(-2):lastBar)?.time};
    if(!magicView)return <MagicEdgeCard magic={magic} pinned={edgePinned} narrow={narrow} style={style} time={edgeTime} price={bars.at(-1)?.close}/>;
+   const shownClose=Math.min(magicView.asOf,candleWindow(magicView.lastBarTime,seconds,instrument.calendar).close);
    return <MagicCard magic={magic} progress={magicProgress} pinned={magicPinned} narrow={narrow} label={instrument.label} entry={entry}
-    time={'แท่งปิดล่าสุด '+(magicView.mode==='replay'&&isMt5FeedSymbol(symbol)?rawDateFmt:dateFmt).format(Math.min(magicView.asOf,candleWindow(magicView.lastBarTime,seconds,instrument.calendar).close)*1000)}
+    time={'แท่งปิดล่าสุด '+(magicView.mode==='replay'&&mt5?rawDateFmt.format(shownClose*1000):dateFmt.format(realTime(shownClose)*1000))}
     style={style}/>;
   })()}
  </>;

@@ -17,6 +17,8 @@ import {
   type ChartAnalysisContextSource,
   type ChartAnalysisResult,
 } from '../lib/chart-analysis';
+import {brokerTimeToUtc} from '../lib/engine';
+import {isMt5FeedSymbol} from '../lib/market-symbol';
 import {deskEvidenceAt, isTradingDesk, type DeskEvidence} from '../lib/chart-analysis-desk';
 import {chartEvidence, type DeskChartEvidence} from '../lib/desk-chart-evidence';
 import {collectDeskEvidence, collectDeskExternal, writeDeskAudit, type DeskCollection} from '../lib/desk-sources';
@@ -49,17 +51,21 @@ const timeframeLabel = (seconds: number) => seconds >= 86400 ? seconds / 86400 +
   : seconds >= 3600 ? seconds / 3600 + 'H' : seconds / 60 + 'm';
 const contextNames: Record<AnalysisPeriod, string> = {'1m': 'M1', '5m': 'M5', '15m': 'M15', '1h': 'H1', '4h': 'H4', '1d': 'D1', '1w': 'W1'};
 
+/** MT5 feed symbols carry the broker's clock; the report is read in Thai time. */
+const realTime = (snapshot: ChartAnalysis, time: number) =>
+  snapshot.symbol && isMt5FeedSymbol(snapshot.symbol) ? brokerTimeToUtc(time) : time;
+
 function marketReference(snapshot: ChartAnalysis) {
   const precision = snapshot.pricePrecision ?? 2;
   const parts: string[] = [];
   if (snapshot.lastClosedTime !== undefined && snapshot.lastClosedAt !== undefined) {
-    const sameDay = day.format(snapshot.lastClosedTime * 1000) === day.format(snapshot.lastClosedAt * 1000);
+    const opened = realTime(snapshot, snapshot.lastClosedTime) * 1000, closed = realTime(snapshot, snapshot.lastClosedAt) * 1000;
+    const sameDay = day.format(opened) === day.format(closed);
     parts.push('แท่งปิดล่าสุด ' + (sameDay
-      ? clock.format(snapshot.lastClosedTime * 1000) + '–' + clock.format(snapshot.lastClosedAt * 1000)
-      : clock.format(snapshot.lastClosedTime * 1000) + ' ' + formatDate.format(snapshot.lastClosedTime * 1000) +
-        ' – ' + formatDate.format(snapshot.lastClosedAt * 1000)));
+      ? clock.format(opened) + '–' + clock.format(closed)
+      : clock.format(opened) + ' ' + formatDate.format(opened) + ' – ' + formatDate.format(closed)));
   } else {
-    parts.push('อ้างอิงตลาด ' + formatDate.format(snapshot.asOf * 1000));
+    parts.push('อ้างอิงตลาด ' + formatDate.format(realTime(snapshot, snapshot.asOf) * 1000));
   }
   if (snapshot.livePrice) parts.push('ราคา ' + (snapshot.livePrice.kind === 'bid' ? 'Bid ' : '') +
     priceText(snapshot.livePrice.value, precision) + ' (' + clockSeconds.format(snapshot.livePrice.time * 1000) +
@@ -509,7 +515,7 @@ export default function ChartAnalysisButton({capture, magic, magicSource, magicA
   const chartContext = snapshot && <>
       <p className="muted">{snapshot.label ?? snapshot.symbol ?? 'สินทรัพย์'} · {snapshot.mode === 'live' ? 'Live' : 'Replay'} · TF&nbsp;
         {timeframeLabel(snapshot.timeframeSeconds)}
-        {' · '}วิเคราะห์ {formatDate.format(snapshot.asOf * 1000)} น.</p>
+        {' · '}วิเคราะห์ {formatDate.format(realTime(snapshot, snapshot.asOf) * 1000)} น.</p>
       <p className="muted">{marketReference(snapshot)}</p>
       <p className="muted">{snapshot.indicators.length
         ? snapshot.indicators.map(indicator => indicator.name).join(' · ')

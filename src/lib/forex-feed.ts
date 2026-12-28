@@ -1,12 +1,24 @@
-import type {Bar} from './engine.ts';
+import {utcToBrokerTime, type Bar} from './engine.ts';
 import type {Period} from './live-market.ts';
 import {isMt5FeedSymbol} from './market-symbol.ts';
 
-// This preview endpoint is public and contains no credentials. The reported
-// timestamps are raw MT5 values; their timezone has not been verified.
+// This preview endpoint is public and contains no credentials. Its timestamps are
+// raw MT5 values: the broker's wall clock (New York + 7 h) written as if it were UTC.
 const forexOrigin = 'https://win-q8884bo9dqs.tail70c5e1.ts.net:10000';
 const cached = new Map<string, {at: number; frames: Record<string, Bar[]>}>();
 const pending = new Map<string, Promise<Record<string, Bar[]>>>();
+
+/** "Now" on the clock of these candles. Real UTC is 2-3 h behind them and would put every new candle in the future. */
+export function mt5FeedClock(utc: number): number {
+  // The hour a clock change skips has no broker time; it falls on a Sunday, while the market is closed.
+  try { return utcToBrokerTime(utc); } catch { return utc + 7200; }
+}
+
+/** When the running candle closes, on the clock of the feed, which sends closed candles only. None at the weekend. */
+export function mt5RunningClose(now: number, seconds: number): number | undefined {
+  const day = new Date(now * 1000).getUTCDay();
+  return day === 0 || day === 6 ? undefined : (Math.floor(now / seconds) + 1) * seconds;
+}
 
 async function fetchForex(url: string, signal: AbortSignal): Promise<Response> {
   for (let attempt = 0; ; attempt++) {

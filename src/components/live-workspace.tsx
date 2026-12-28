@@ -52,7 +52,7 @@ import {replayBatch,type LiveViewport} from '../lib/chart-tools';
 import {drawingTools} from '../lib/drawing-definitions';
 import {positionMetrics} from '../lib/drawing-geometry';
 import {forwardPlan, forwardQuoteMaxAge, isFreshForwardQuote, matchesForwardPlan, startForwardTest, updateForwardTest} from '../lib/forward-test';
-import type {Bar, Drawing, DrawingKind, IndicatorSpec, Trade} from '../lib/engine';
+import {brokerOffsetSeconds, type Bar, type Drawing, type DrawingKind, type IndicatorSpec, type Trade} from '../lib/engine';
 import {candleWindow, joinClosedBars, mergeClosedBars, olderPageSize, periods, readBars, recentBarsSize, shortPageSize, type Period} from '../lib/live-market';
 import type {LiveStudy} from '../lib/live-indicators';
 import {useLiveFeed} from '../lib/use-live-market';
@@ -531,7 +531,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
     ? positionMetrics(activeDrawing.kind, activeDrawing.points) : null;
   const quote = market.quote;
   const headerPrice = forex ? bars.at(-1)?.close : spot ? (feed.minuteForming ?? feed.rows.at(-1))?.close : quote?.bid;
-  const status = forex ? (market.barError ? 'โหลด Forex ไม่สำเร็จ' : 'ราคาแท่งล่าสุด · เวลา MT5 ยังไม่ยืนยัน') : market.quoteError ? 'การเชื่อมต่อขัดข้อง' : quote?.status === 'live' ? 'ราคาสด'
+  const status = forex ? (market.barError ? 'โหลด Forex ไม่สำเร็จ' : 'ราคาแท่งล่าสุด · เวลาโบรกเกอร์ MT5') : market.quoteError ? 'การเชื่อมต่อขัดข้อง' : quote?.status === 'live' ? 'ราคาสด'
     : quote?.status === 'closed' ? 'ตลาดปิด' : quote ? 'ราคาล่าช้า' : 'กำลังเชื่อมต่อ';
   const shortStatus = forex ? (market.barError ? 'ขัดข้อง' : 'แท่งล่าสุด') : market.quoteError ? 'ขัดข้อง' : quote?.status === 'live' ? 'สด'
     : quote?.status === 'closed' ? 'ปิด' : quote ? 'ล่าช้า' : 'เชื่อมต่อ';
@@ -557,7 +557,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
     }
     setTrial(null);
   }, [trial, pine.completed, pine.error, pine.calculating, proposedScripts, scripts]);
-  const chartStatus = forex ? 'Forex · เวลา MT5 ยังไม่ยืนยันเขตเวลา · ยังไม่มีราคา Bid สด' : storageFailed ? 'บันทึกลงเครื่องไม่ได้' : historyLabel ||
+  const chartStatus = forex ? 'Forex · แกนเวลาเป็นเวลาโบรกเกอร์ ไทยเร็วกว่า ' + (7 - brokerOffsetSeconds(market.serverNow()) / 3600) + ' ชม. · ยังไม่มีราคา Bid สด' : storageFailed ? 'บันทึกลงเครื่องไม่ได้' : historyLabel ||
     (market.windowUnavailable ? 'ไม่พบช่วงเวลาเดิมในไทม์เฟรมนี้' : market.archive ? 'มุมมองย้อนหลัง'
       : historical.length ? 'ข้อมูลสำรอง' : !replaying && liveFrame.updating ? 'กำลังอัปเดตแท่งล่าสุด' : liveNow && market.provisional ? (spot ? 'OHLC กำลังก่อตัว · Binance TH' : 'OHLC กำลังก่อตัวจาก Bid สด')
         : market.barError || market.minuteError ? 'แสดงแท่งที่โหลดไว้'
@@ -725,7 +725,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
     void market.loadOlder(false);
   }
   function jumpToDate(day: string) {
-    // Forex timestamps are still raw MT5 clock fields, not verified UTC.
+    // Forex candles keep the broker's clock, so the day starts on that clock too.
     const time = Date.parse(day + (forex ? 'T00:00:00Z' : 'T00:00:00+07:00')) / 1000;
     if (!Number.isFinite(time) || time <= 0 || (!forex && time > market.serverNow())) return;
     const view = chart.current?.viewport();
@@ -1237,12 +1237,12 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
     {panel === 'history' && <LivePanel title="แท่งย้อนหลัง" onClose={closePanel}>
       <div className="live-history" aria-label="แท่งเทียนย้อนหลัง">
         <div className="live-history-detail">
-          <strong>{bars.length ? 'ย้อนหลังถึง ' + (forex ? forexHistoryDate : historyDate).format(bars[0].time * 1000) + (forex ? ' · เวลา MT5 ยังไม่ยืนยันเขตเวลา' : '') : 'กำลังโหลดแท่งราคา'}</strong>
+          <strong>{bars.length ? 'ย้อนหลังถึง ' + (forex ? forexHistoryDate : historyDate).format(bars[0].time * 1000) + (forex ? ' · เวลาโบรกเกอร์ MT5' : '') : 'กำลังโหลดแท่งราคา'}</strong>
           <span>{counts.format(market.closed.length || historical.length)} แท่งปิด · {period === '1d' ? '1D' : period}</span>
           <span role="status">{historyLabel}</span>
         </div>
         <form className="live-history-date" onSubmit={event => { event.preventDefault(); jumpToDate(historyDay); }}>
-          <label>{forex ? 'ไปวันที่ (เวลา MT5 ยังไม่ยืนยันเขตเวลา)' : 'ไปวันที่ (กรุงเทพฯ)'}
+          <label>{forex ? 'ไปวันที่ (เวลาโบรกเกอร์ MT5)' : 'ไปวันที่ (กรุงเทพฯ)'}
             <input type="date" min="1970-01-02" max={forex ? undefined : bangkokDate.format(market.serverNow() * 1000)}
               value={historyDay} required onChange={event => setHistoryDay(event.target.value)}/>
           </label>
