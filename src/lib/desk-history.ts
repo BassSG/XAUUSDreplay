@@ -2,6 +2,8 @@ import {z} from 'zod';
 import {analysisPeriodWindow} from './chart-analysis.ts';
 import {aggregateDeskBars} from './desk-chart-levels.ts';
 import type {CandleCalendar} from './engine.ts';
+import type {ChartAnalysis} from './chart-analysis.ts';
+import type {MagicEdge, MagicEdgePlanOption, MagicEdgeSystemPosition} from './magic-edge.ts';
 import type {DeskM1Check, DeskOutcome, DeskPhase, DeskPlanKind, DeskSuppressedPlan} from './desk-entry-plan.ts';
 import type {
   DeskActivePlan, DeskBriefStatus, DeskChartLine, DeskChartOverlay, DeskFocus, DeskOldPlan,
@@ -46,6 +48,53 @@ export type DeskHistoryContext = {
 export type DeskHistoryParkedSummary = Pick<DeskSuppressedPlan,
   'kind' | 'direction' | 'edge' | 'target' | 'setupClosedAt' | 'barClosedAt' | 'suppression' | 'reason'>;
 
+export type DeskHistoryGoldOption = {
+  id: string;
+  role: 'main' | 'alt';
+  slot: 'breakout' | 'pullback';
+  kind: 'breakout' | 'pullback' | 'reversal';
+  label: string;
+  side: 'long' | 'short';
+  status: 'ready' | 'wait';
+  estimate: boolean;
+  riskR: number;
+  entry: number;
+  stop: number;
+  exitKind: 'trail' | 'tp';
+  target?: number;
+  trailAtr?: number;
+  trigger?: number;
+  triggerDir?: 'above' | 'below';
+  condition: string;
+  invalidation: string;
+  sellNote?: string;
+};
+
+export type DeskHistoryGoldSystemPosition = {
+  id: string;
+  slot: 'breakout' | 'pullback';
+  label: string;
+  side: 'long' | 'short';
+  riskR: number;
+  entry: number;
+  stop: number;
+  exitKind: 'trail' | 'tp';
+  target?: number;
+  trailAtr?: number;
+  openedAt: number;
+};
+
+export type DeskHistoryGoldPlan = {
+  strategy: 'h4-dual';
+  state: 'data' | 'wait' | 'go' | 'open';
+  regime?: 'bull' | 'bear-confirmed' | 'bear-unconfirmed';
+  reason?: string;
+  nextPlanCondition?: string;
+  main?: DeskHistoryGoldOption;
+  alt?: DeskHistoryGoldOption;
+  systemPositions: DeskHistoryGoldSystemPosition[];
+};
+
 export type DeskHistorySnapshot = {
   status: DeskBriefStatus;
   phase: DeskPhase;
@@ -63,6 +112,8 @@ export type DeskHistorySnapshot = {
   m1?: Pick<DeskM1Check, 'status' | 'detail' | 'bars'>;
   reference: DeskWatchBrief['reference'];
   chart: DeskChartOverlay;
+  /** Populated when the magic button showed the H4 Dual gold plan; omitted on legacy/zone history rows. */
+  goldPlan?: DeskHistoryGoldPlan;
 };
 
 export type DeskHistoryStage = 'retest' | 'post-trigger' | 'observation' | 'terminal' | 'unavailable';
@@ -195,11 +246,56 @@ const chartSchema = z.object({
   status: statusSchema, title: z.string(), detail: z.string(), reference: z.string(),
   referenceAt: finite, expired: z.boolean(), lines: z.array(chartLineSchema),
 });
+const goldOptionSchema = z.object({
+  id: z.string().min(1).max(64),
+  role: z.enum(['main', 'alt']),
+  slot: z.enum(['breakout', 'pullback']),
+  kind: z.enum(['breakout', 'pullback', 'reversal']),
+  label: z.string(),
+  side: directionSchema,
+  status: z.enum(['ready', 'wait']),
+  estimate: z.boolean(),
+  riskR: finite,
+  entry: finite,
+  stop: finite,
+  exitKind: z.enum(['trail', 'tp']),
+  target: finite.optional(),
+  trailAtr: finite.optional(),
+  trigger: finite.optional(),
+  triggerDir: z.enum(['above', 'below']).optional(),
+  condition: z.string(),
+  invalidation: z.string(),
+  sellNote: z.string().optional(),
+});
+const goldSystemPositionSchema = z.object({
+  id: z.string().min(1).max(80),
+  slot: z.enum(['breakout', 'pullback']),
+  label: z.string(),
+  side: directionSchema,
+  riskR: finite,
+  entry: finite,
+  stop: finite,
+  exitKind: z.enum(['trail', 'tp']),
+  target: finite.optional(),
+  trailAtr: finite.optional(),
+  openedAt: finite,
+});
+const goldPlanSchema = z.object({
+  strategy: z.literal('h4-dual'),
+  state: z.enum(['data', 'wait', 'go', 'open']),
+  regime: z.enum(['bull', 'bear-confirmed', 'bear-unconfirmed']).optional(),
+  reason: z.string().optional(),
+  nextPlanCondition: z.string().optional(),
+  main: goldOptionSchema.optional(),
+  alt: goldOptionSchema.optional(),
+  systemPositions: z.array(goldSystemPositionSchema),
+});
 const snapshotSchema = z.object({
   status: statusSchema, phase: phaseSchema, terminal: z.boolean(), expired: z.boolean(), usable: z.boolean(),
   headline: z.string(), shortReason: z.string(), nextStep: z.string(), reason: z.string(),
   focus: focusSchema, activePlan: activePlanSchema.optional(), oldPlan: oldPlanSchema.optional(),
   parkedPlans: z.array(parkedSchema), m1: m1Schema.optional(), reference: referenceSchema, chart: chartSchema,
+  goldPlan: goldPlanSchema.optional(),
 });
 const basisSchema = z.object({
   pricePrecision: z.number().int().min(0).max(8), stage: z.enum(['retest', 'post-trigger', 'observation', 'terminal', 'unavailable']),
@@ -278,6 +374,188 @@ export function buildDeskHistoryBasis(brief: DeskWatchBrief, pricePrecision = 2)
       return {...base, stage: 'observation', observationSide: observation.side, edge, barrier};
   }
   return base;
+}
+
+const fmtGoldPrice = (value: number, precision = 2) =>
+  value.toLocaleString('en-US', {minimumFractionDigits: precision, maximumFractionDigits: precision});
+
+function toGoldHistoryOption(opt: MagicEdgePlanOption): DeskHistoryGoldOption {
+  const status: 'ready' | 'wait' = opt.status === 'ready' ? 'ready' : 'wait';
+  return {
+    id: opt.id,
+    role: opt.role,
+    slot: opt.slot,
+    kind: opt.kind,
+    label: opt.label,
+    side: opt.side,
+    status,
+    estimate: opt.estimate,
+    riskR: opt.riskR,
+    entry: opt.entry,
+    stop: opt.stop,
+    exitKind: opt.exit.kind,
+    ...(opt.exit.kind === 'tp' ? {target: opt.exit.target} : {trailAtr: opt.exit.trailAtr}),
+    ...(opt.trigger !== undefined ? {trigger: opt.trigger} : {}),
+    ...(opt.triggerDir !== undefined ? {triggerDir: opt.triggerDir} : {}),
+    condition: opt.condition,
+    invalidation: opt.invalidation,
+    ...(opt.sellNote ? {sellNote: opt.sellNote} : {}),
+  };
+}
+
+function toGoldHistorySystemPosition(pos: MagicEdgeSystemPosition): DeskHistoryGoldSystemPosition {
+  return {
+    id: pos.id,
+    slot: pos.slot,
+    label: pos.label,
+    side: pos.side,
+    riskR: pos.riskR,
+    entry: pos.entry,
+    stop: pos.stop,
+    exitKind: pos.exit.kind,
+    ...(pos.exit.kind === 'tp' ? {target: pos.exit.target} : {trailAtr: pos.exit.trailAtr}),
+    openedAt: pos.openedAt,
+  };
+}
+
+function formatGoldOptionBrief(opt: DeskHistoryGoldOption, precision: number): string {
+  const side = opt.side === 'long' ? 'Buy' : 'Sell';
+  const status = opt.status === 'ready' ? 'เข้าได้' : 'รอ';
+  const about = opt.estimate ? '≈' : '';
+  const exit = opt.exitKind === 'tp' && opt.target !== undefined
+    ? `ออกที่เป้า${about} ${fmtGoldPrice(opt.target, precision)}`
+    : `ออก เลื่อน SL ตาม (${opt.trailAtr ?? 5} ATR · ไม่มีเป้า)`;
+  return `${side} (${status}) เข้า${about} ${fmtGoldPrice(opt.entry, precision)} · SL${about} ${fmtGoldPrice(opt.stop, precision)} · ${exit}`;
+}
+
+/**
+ * Builds a DeskHistory snapshot & basis directly from the H4 Dual gold plan displayed on the card.
+ * Keeps main + alt (side, status, entry, SL, exit), system simulated positions, and feed-drop states intact
+ * without ever fabricating a fixed TP target on a trailing Buy plan.
+ */
+export function buildGoldHistoryEntry(
+  plan: MagicEdge | undefined,
+  chart: Pick<ChartAnalysis, 'mode' | 'asOf' | 'pricePrecision' | 'bidAsk'>,
+): {snapshot: DeskHistorySnapshot; basis: DeskHistoryBasis} {
+  const precision = chart.pricePrecision ?? 2;
+  const asOfText = ictTime(chart.asOf);
+  const reference: DeskWatchBrief['reference'] = {
+    mode: chart.mode,
+    asOf: chart.asOf,
+    asOfText,
+    ...(chart.bidAsk ? {quote: chart.bidAsk} : {}),
+    expiryLabel: 'แผนทอง H4 + D1 ณ ตอนกด',
+    expiryShort: 'H4 + D1',
+  };
+  const basis: DeskHistoryBasis = {pricePrecision: precision, stage: 'unavailable'};
+
+  if (!plan || plan.state === 'data') {
+    const reason = plan?.reason ?? 'โหลดแท่ง H4/D1 ไม่ครบ · ยังไม่ตัดสิน';
+    const headline = 'พัก · ' + reason;
+    const goldPlan: DeskHistoryGoldPlan = {strategy: 'h4-dual', state: 'data', reason, systemPositions: []};
+    return {
+      basis,
+      snapshot: {
+        status: 'NO-TRADE',
+        phase: 'unavailable',
+        terminal: false,
+        expired: false,
+        usable: false,
+        headline,
+        shortReason: reason,
+        nextStep: 'รอฟีดแท่ง H4/D1 ครบแล้วกดปุ่มวิเศษใหม่',
+        reason,
+        focus: {kind: 'unavailable', title: headline, note: reason, levels: []},
+        parkedPlans: [],
+        reference,
+        chart: {status: 'NO-TRADE', title: headline, detail: reason, reference: asOfText, referenceAt: chart.asOf, expired: false, lines: []},
+        goldPlan,
+      },
+    };
+  }
+
+  const main = plan.main ? toGoldHistoryOption(plan.main) : undefined;
+  const alt = plan.alt ? toGoldHistoryOption(plan.alt) : undefined;
+  const systemPositions = (plan.systemPositions ?? []).map(toGoldHistorySystemPosition);
+
+  if (!main) {
+    const condition = plan.nextPlanCondition ?? 'ทั้ง 2 ช่องมีไม้จำลองของระบบเปิดอยู่ · รอปิดอย่างน้อย 1 ช่องก่อนมีแผนใหม่';
+    const headline = 'ยังไม่เปิดไม้ใหม่ · ไม้จำลองของระบบเปิดครบ 2 ช่อง';
+    const goldPlan: DeskHistoryGoldPlan = {
+      strategy: 'h4-dual',
+      state: 'open',
+      regime: plan.regime,
+      nextPlanCondition: condition,
+      systemPositions,
+    };
+    return {
+      basis,
+      snapshot: {
+        status: 'NO-TRADE',
+        phase: 'unavailable',
+        terminal: false,
+        expired: false,
+        usable: true,
+        headline,
+        shortReason: condition,
+        nextStep: 'รอไม้จำลองของระบบอย่างน้อย 1 ช่องปิดก่อน (ไม่ใช่ไม้ที่คุณถือ)',
+        reason: condition,
+        focus: {kind: 'none', title: headline, note: condition, levels: []},
+        parkedPlans: [],
+        reference,
+        chart: {status: 'NO-TRADE', title: headline, detail: condition, reference: asOfText, referenceAt: chart.asOf, expired: false, lines: []},
+        goldPlan,
+      },
+    };
+  }
+
+  const sideWord = main.side === 'long' ? 'Buy' : 'Sell';
+  const about = main.estimate ? '≈' : '';
+  const status: DeskBriefStatus = main.status === 'ready' ? 'PASS' : 'WAIT';
+  const phase: DeskPhase = main.status === 'ready' ? 'confirmed' : 'setup';
+  const dirWord = main.triggerDir === 'below' ? 'ใต้' : 'เหนือ';
+  const headline = main.status === 'ready'
+    ? `เข้า ${sideWord} ได้ · เข้า${about} ${fmtGoldPrice(main.entry, precision)}`
+    : `รอ ${sideWord} · แท่ง 4 ชม. ปิด${dirWord} ${fmtGoldPrice(main.trigger ?? main.entry, precision)}`;
+  const mainBrief = 'หลัก: ' + formatGoldOptionBrief(main, precision);
+  const altBrief = alt ? ' · สำรอง: ' + formatGoldOptionBrief(alt, precision) : '';
+  const detailSummary = mainBrief + altBrief;
+  const shortReason = `แผนทอง H4 สองแผนคู่ · หลัก ${main.label} (${main.riskR}R)` + (alt ? ` · สำรอง ${alt.label} (${alt.riskR}R)` : '');
+  const tone: 'long' | 'short' = main.side;
+  const lines: DeskChartLine[] = [
+    {kind: 'entry-zone', low: main.entry, high: main.entry, label: `เข้า${about} ${fmtGoldPrice(main.entry, precision)}`, tone},
+    {kind: 'stop', low: main.stop, high: main.stop, label: `SL${about} ${fmtGoldPrice(main.stop, precision)}`, tone},
+    ...(main.exitKind === 'tp' && main.target !== undefined
+      ? [{kind: 'target' as const, low: main.target, high: main.target, label: `ออกที่เป้า${about} ${fmtGoldPrice(main.target, precision)}`, tone}]
+      : []),
+  ];
+  const goldPlan: DeskHistoryGoldPlan = {
+    strategy: 'h4-dual',
+    state: main.status === 'ready' ? 'go' : 'wait',
+    regime: plan.regime,
+    main,
+    ...(alt ? {alt} : {}),
+    systemPositions,
+  };
+  return {
+    basis,
+    snapshot: {
+      status,
+      phase,
+      terminal: false,
+      expired: false,
+      usable: true,
+      headline,
+      shortReason,
+      nextStep: main.condition,
+      reason: main.invalidation,
+      focus: {kind: main.status === 'ready' ? 'confirmed' : 'active', title: headline, note: detailSummary, levels: []},
+      parkedPlans: [],
+      reference,
+      chart: {status, title: headline, detail: detailSummary, reference: asOfText, referenceAt: chart.asOf, expired: false, lines},
+      goldPlan,
+    },
+  };
 }
 
 /** Validate stored rows one by one. Corrupted or older rows are skipped instead of crashing the button. */
@@ -439,6 +717,9 @@ export function evaluateDeskHistoryFollowUp(record: DeskHistoryRecord,
     extra: {terminal?: boolean; events?: DeskHistoryFollowUpEvent[]} = {}): DeskHistoryFollowUp => ({
     state, summary, terminal: extra.terminal ?? false, events: extra.events ?? [], cutoff, basis: 'closed-bars',
   });
+  if (record.snapshot.goldPlan) {
+    return follow('unavailable', 'ผล ณ ตอนกดเป็นแผนทอง H4 สองแผนคู่ · ติดตามผลต่อใน Paper Trade หรือกดปุ่มวิเศษใหม่');
+  }
   if (basis.stage === 'terminal') {
     return follow('terminal', 'ผล ณ ตอนกดเป็นแผนที่จบแล้ว · ' + record.snapshot.shortReason +
       ' · ประวัติคงผลเดิมและไม่ชุบแผนกลับมา', {terminal: true});

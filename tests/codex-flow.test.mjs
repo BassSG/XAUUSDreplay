@@ -20,7 +20,7 @@ async function fakeFetch(url, options = {}) {
   if (path === '/api/codex/pair') return json({ok: true, deviceId: 'dev_' + String(++vps.devices).padStart(8, '0'), label: 'Browser', ...model});
   if (path === '/api/codex/status') return vps.revoked ? json({error: 'device_revoked', message: 'อุปกรณ์นี้ถูกเพิกถอนแล้ว'}, 401)
     : json({
-      service: 'xauusd-tv-codex-helper', version: vps.oldVersion ? '0.6.1' : '0.6.2', mode: 'codex', ready: true,
+      service: 'xauusd-tv-codex-helper', version: vps.oldVersion ? '0.6.1' : '0.6.3', mode: 'codex', ready: true,
       ...(vps.oldVersion ? {} : {goldStrategies: ['legacy', 'h4-dual']}),
       ...model, ...runtime,
     });
@@ -1000,4 +1000,19 @@ test('gold: old VPS (0.6.1 without h4-dual) falls back straight to rule plan wit
   assert.match(html, /magic-edge-checks/, 'rule checks must stay immediately visible');
   assert.doesNotMatch(html, /ดูแผนจากกฎ/, 'no extra click needed to view rules');
   assert.doesNotMatch(html, /High 55 แท่ง/, 'old rule prose must never overlay new plan');
+});
+
+test('gold: client-side check rejects AI answer with price numbers, never renders it on card, and keeps rule plan visible', async () => {
+  await pair();
+  const chart = await open(kinds.gold);
+  await chart.press();
+  await asked(1);
+  await act(() => vps.asks[0].answer('เข้า Buy ที่ 2986.43'));
+  await until(() => kinds.gold.state() === 'failed', 'unverified_answer failure');
+  for (const narrow of [false, true]) {
+    const html = kinds.gold.card(narrow);
+    assert.doesNotMatch(html, /2986\.43/, 'rejected AI prose must never appear on card');
+    assert.match(html, /ไม่ผ่านตัวตรวจ/, 'clear failure message must show');
+    assert.match(html, /magic-edge-levels/, 'rule plan levels must stay visible');
+  }
 });

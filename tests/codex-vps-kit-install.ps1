@@ -2,10 +2,10 @@ param([Parameter(Mandatory=$true)][string]$OldZip,[Parameter(Mandatory=$true)][s
 $ErrorActionPreference = 'Stop'
 function Get-FreePort { $s=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0);$s.Start();$p=([Net.IPEndPoint]$s.LocalEndpoint).Port;$s.Stop();$p }
 function Get-Hash([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash }
-$root=Split-Path (Split-Path ([IO.Path]::GetFullPath($NewZip)));$fixture=Join-Path $root ('upgrade-simulation-' + [guid]::NewGuid().ToString('N'));$install=Join-Path $fixture 'installed-0.5.0';$new=Join-Path $fixture 'kit-0.6.1';New-Item -ItemType Directory -Force -Path $install,$new | Out-Null
+$root=Split-Path (Split-Path ([IO.Path]::GetFullPath($NewZip)));$fixture=Join-Path $root ('upgrade-simulation-' + [guid]::NewGuid().ToString('N'));$install=Join-Path $fixture 'installed-0.5.0';$new=Join-Path $fixture 'kit-new';New-Item -ItemType Directory -Force -Path $install,$new | Out-Null
 Expand-Archive -LiteralPath $OldZip -DestinationPath $install
 Expand-Archive -LiteralPath $NewZip -DestinationPath $new
-$kit=Join-Path $new 'scripts';$data=Join-Path $install 'data';$launch=Join-Path $install 'codex-launch';$codex=Join-Path $install 'codex';$cli=Join-Path $launch 'node_modules\@openai\codex\bin\codex.js';$envModule=Join-Path $install 'app\env.mjs';$sim=Join-Path $codex 'codex-sim.cjs';$capture=Join-Path $data 'codex-env-capture.json';$codexHome=Join-Path $codex 'isolated-home';$sqlite=Join-Path $data 'codex-state'
+$kit=Join-Path $new 'scripts';$expectedVersion=(Get-Content -LiteralPath (Join-Path $kit 'kit.json') -Raw|ConvertFrom-Json).version;$data=Join-Path $install 'data';$launch=Join-Path $install 'codex-launch';$codex=Join-Path $install 'codex';$cli=Join-Path $launch 'node_modules\@openai\codex\bin\codex.js';$envModule=Join-Path $install 'app\env.mjs';$sim=Join-Path $codex 'codex-sim.cjs';$capture=Join-Path $data 'codex-env-capture.json';$codexHome=Join-Path $codex 'isolated-home';$sqlite=Join-Path $data 'codex-state'
 # Incomplete custom layouts must fail before changing even the old marker or env.mjs.
 $preflight=Join-Path $fixture 'incomplete-layout';$preflightData=Join-Path $preflight 'data';New-Item -ItemType Directory -Force -Path $preflight | Out-Null;Expand-Archive -LiteralPath $OldZip -DestinationPath $preflight
 $preflightEnv=Join-Path $preflight 'app\env.mjs';[IO.File]::WriteAllText($preflightEnv,"process.env.PATH = 'custom';`n",[Text.UTF8Encoding]::new($false));$preflightHash=Get-Hash $preflightEnv;$preflightMarker=Get-Hash (Join-Path $preflight 'scripts\kit.json');$preflightFailed=$false
@@ -40,7 +40,7 @@ if(-not $configureFailed -or (Test-Path $missingHome)){throw 'configure-runtime 
 # Start the real installed helper with the real start.ps1 and packaged Node.
 & (Join-Path $install 'scripts\start.ps1') -InstallDir $install -Mode codex
 $health=$null;for($i=0;$i -lt 10 -and -not $health;$i++){try{$health=Invoke-RestMethod -Uri "http://127.0.0.1:$port/health" -TimeoutSec 3}catch{Start-Sleep -Milliseconds 250}}
-if(-not $health -or $health.version -ne '0.6.2' -or -not $health.ready){throw 'Started helper did not return a ready 0.6.2 health response'}
+if(-not $health -or $health.version -ne $expectedVersion -or -not $health.ready){throw "Started helper did not return a ready $expectedVersion health response"}
 for($i=0;$i -lt 20 -and -not (Test-Path $capture);$i++){Start-Sleep -Milliseconds 100}
 $seen=Get-Content -LiteralPath $capture -Raw|ConvertFrom-Json
 if([IO.Path]::GetFullPath($seen.CODEX_HOME) -ne [IO.Path]::GetFullPath($codexHome) -or [IO.Path]::GetFullPath($seen.CODEX_SQLITE_HOME) -ne [IO.Path]::GetFullPath($sqlite) -or -not $seen.PATH.StartsWith($launch,[StringComparison]::OrdinalIgnoreCase)){throw 'Simulated Codex did not receive launcher values and helper PATH'}

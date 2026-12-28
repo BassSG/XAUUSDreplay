@@ -75,7 +75,8 @@ export default function ReplayApp({onLive}: {onLive: () => void}){
  const visible=useMemo(()=>session?.timeframe===baseTf?revealedBase:aggregate(revealedBase,session?.timeframe??60,ds?.calendar??'utc'),[revealedBase,session?.timeframe,baseTf,ds?.calendar]);
  const magic = useMagicPlan([session?.id, session?.timeframe].join(':'),
   replayLast === undefined ? 0 : candleWindow(replayLast, baseTf, ds?.calendar ?? 'utc').close, visible, undefined,
-  session ? {key: 'replay:' + session.id, symbol: 'XAUUSD', timeframeSeconds: session.timeframe, calendar: ds?.calendar ?? 'utc'} : undefined, String(session?.id));
+  session ? {key: 'replay:' + session.id, symbol: 'XAUUSD', timeframeSeconds: session.timeframe, calendar: ds?.calendar ?? 'utc',
+    subBars: {bars: revealedBase, seconds: baseTf}} : undefined, String(session?.id));
  const price=bars[session?.cursor??0]?.close??0;const isReview=!!session&&session.cursor<session.furthest;const positions=engine.trades.filter(t=>t.remaining>0);
  const reference=orderType==='market'?price+(side==='long'?1:-1)*((session?.settings.spread??0)/2+(session?.settings.slippage??0)):Number(entry);
  const riskMoney=engine.balance*riskPercent/100;const distance=Math.abs(reference-Number(sl));const lots=sizeMode==='risk'?Math.floor(riskMoney/(distance*(session?.settings.contractSize||100))*100)/100:fixedLots;
@@ -238,8 +239,14 @@ export default function ReplayApp({onLive}: {onLive: () => void}){
           signal.throwIfAborted();
           const history = source ? await loadBefore(source.id, before, recentBarsSize) : [];
           const native = tf === '1w' ? weeklyAnalysisBars(history, snapshot.asOf, snapshot.calendar ?? 'eightcap') : history;
-          const derived = replayAnalysisContext(revealedBase, baseTf, snapshot.timeframeSeconds, snapshot.asOf,
-            snapshot.calendar ?? 'eightcap', snapshot.symbol).find(frame => frame.timeframeSeconds === analysisPeriods[tf])?.bars ?? [];
+          const targetSeconds = analysisPeriods[tf];
+          const derived = tf === '1w'
+            ? (86400 >= baseTf && 86400 % baseTf === 0
+              ? weeklyAnalysisBars(replayAnalysisBars(revealedBase, baseTf, 86400, snapshot.asOf, snapshot.calendar ?? 'eightcap'), snapshot.asOf, snapshot.calendar ?? 'eightcap')
+              : [])
+            : (targetSeconds >= baseTf && targetSeconds % baseTf === 0
+              ? replayAnalysisBars(revealedBase, baseTf, targetSeconds, snapshot.asOf, snapshot.calendar ?? 'eightcap')
+              : []);
           const combined = new Map(derived.map(bar => [bar.time, bar]));
           for (const bar of native) combined.set(bar.time, bar);
           return [...combined.values()].sort((a, b) => a.time - b.time);

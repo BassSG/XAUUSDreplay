@@ -199,7 +199,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
   const replaying=replay.active&&!replay.picking;
   const [paperShown,setPaperShown]=usePaperShown();
   const period=replay.active?replay.period:livePeriod;
-  const replayAsOf=replay.frames[period]?.asOf;
+  const replayAsOf=replay.asOf??replay.frames[period]?.asOf;
   const liveQuote = spot || feed.quoteError ? null : feed.quote;
   const [alertDrawing,setAlertDrawing] = useState<Drawing>();
   const alerts = usePriceAlerts(liveQuote, !spot);
@@ -330,6 +330,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
       active: !replay.picking && (replaying || (!market.archive && !historical.length)),
       settledThrough: !replaying && minuteBased && market.minuteTime ? market.minuteTime + 60 : undefined,
       minutes: replaying || market.archive ? undefined : market.minutes,
+      subBars: replaying && replay.base ? {bars: replay.revealed, seconds: periods[replay.base]} : undefined,
       // The feed keeps the last candle before a market break to itself until the next tick.
       marketClosed: tradingStopped(market.quote, market.minuteTime),
       settling: !replaying && (!market.quote || market.minutes.length <= shortPageSize)},
@@ -389,10 +390,18 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
       : native.filter(bar => closedCandleWindow(cutoff, bar));
     if (!replaying) return selected;
 
-    const local = replay.frames[period]?.revealed ?? [];
-    replayContext ??= replayAnalysisContext(local, periods[replay.base ?? period],
+    const local = replay.revealed.length ? replay.revealed : (replay.frames[period]?.revealed ?? []);
+    const baseSeconds = periods[replay.base ?? period];
+    const directDerived = tf === '1w'
+      ? (86400 >= baseSeconds && 86400 % baseSeconds === 0
+        ? weeklyAnalysisBars(replayAnalysisBars(local, baseSeconds, 86400, snapshot.asOf, 'eightcap'), snapshot.asOf, 'eightcap')
+        : [])
+      : (seconds >= baseSeconds && seconds % baseSeconds === 0
+        ? replayAnalysisBars(local, baseSeconds, seconds, snapshot.asOf, 'eightcap')
+        : []);
+    replayContext ??= replayAnalysisContext(local, baseSeconds,
       snapshot.timeframeSeconds, snapshot.asOf, 'eightcap', symbol);
-    const derived = replayContext.find(frame => frame.timeframeSeconds === seconds)?.bars ?? [];
+    const derived = directDerived.length ? directDerived : (replayContext.find(frame => frame.timeframeSeconds === seconds)?.bars ?? []);
     const combined = new Map(derived.map(bar => [bar.time, bar]));
     for (const bar of selected) combined.set(bar.time, bar);
     return [...combined.values()].sort((a, b) => a.time - b.time);

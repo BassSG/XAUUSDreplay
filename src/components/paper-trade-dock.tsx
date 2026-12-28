@@ -23,6 +23,11 @@ function bookStatus(book: PaperBook, paused: boolean): {tone: string; label: str
   if (book.stale) return {tone: 'bad', label: 'ข้อมูลขาด'};
   if (paused) return {tone: 'paused', label: 'พักไว้'};
   if (book.pending) {
+    if (book.previewOutcome) {
+      if (book.previewOutcome.kind === 'stop') return {tone: 'bad', label: 'ชน SL แล้ว'};
+      if (book.previewOutcome.kind === 'tp') return {tone: 'live', label: 'ถึง TP แล้ว'};
+      return {tone: 'wait', label: 'ข้ามไม้นี้'};
+    }
     const side = book.pending.side === 'short' ? 'Sell' : book.pending.side === 'long' ? 'Buy' : '';
     return {tone: 'ready', label: book.pending.add ? 'รอเติมไม้' : side ? `รอเข้า ${side}` : 'รอเข้าไม้'};
   }
@@ -34,15 +39,21 @@ function bookStatus(book: PaperBook, paused: boolean): {tone: string; label: str
 }
 
 function Round({name, book, status, paper, mark, now}: {name: string; book: PaperBook; status: ReturnType<typeof bookStatus>; paper: AnyPaperState; mark?: number; now: number}) {
-  const last = book.rounds.at(-1), {pending, preview} = book;
+  const last = book.rounds.at(-1), {pending, preview, previewOutcome} = book;
   const dual = isDualPaperState(paper);
   const shortSwap = dual ? paper.shortSwapRate : PAPER_SHORT_SWAP_RATE;
   return <section className="paper-dock-round">
     <h4>{name}<span className="paper-dock-status" data-tone={status.tone}>{status.label}</span>
       {last && <span className="paper-dock-roundr">รอบล่าสุด <R value={paperRoundR(last, mark, now, paper.costPerOz, paper.swapRate, shortSwap)}/></span>}</h4>
-    {pending && <p className="paper-dock-next">{preview
-      ? <><strong>{preview.add ? 'ไม้เติม' : preview.side === 'short' ? `Sell ${preview.weight ?? 0.25}R` : preview.side === 'long' ? `Buy ${preview.weight ?? 0.5}R` : 'ไม้ใหม่'}</strong> เข้า {price(preview.entry)} · SL {price(preview.stop)} · {preview.target !== undefined ? `TP 2R ${price(preview.target)}` : preview.trailAtr ? `Trail ${preview.trailAtr} ATR` : `+1R ${price(preview.entry + preview.risk)}`}</>
-      : <><strong>{pending.add ? 'รอเติม' : pending.side === 'short' ? `รอ Sell ${pending.weight ?? 0.25}R` : pending.side === 'long' ? `รอ Buy ${pending.weight ?? 0.5}R` : 'รอเข้า'}</strong> ที่ราคาเปิด H4 ถัดไป · SL {price(pending.stop)}</>}</p>}
+    {pending && <p className="paper-dock-next">{previewOutcome
+      ? previewOutcome.kind === 'stop'
+        ? <><strong>ชน SL ระหว่างแท่งเข้า</strong> ({previewOutcome.stop !== undefined ? price(previewOutcome.stop) : '—'}) · ไม่ใช่ไม้ที่ยังเข้าได้ · รอแท่ง H4 ปิดเพื่อบันทึกผล</>
+        : previewOutcome.kind === 'tp'
+          ? <><strong>ถึงเป้า TP 2R ระหว่างแท่งเข้า</strong> ({previewOutcome.exitPrice !== undefined ? price(previewOutcome.exitPrice) : '—'}) · ไม่ใช่ไม้ที่ยังเข้าได้ · รอแท่ง H4 ปิดเพื่อบันทึกผล</>
+          : <><strong>ข้ามไม้นี้</strong> · แท่งเข้าเปิดชิด SL เกิน 0.15 ATR</>
+      : preview
+        ? <><strong>{preview.add ? 'ไม้เติม' : preview.side === 'short' ? `Sell ${preview.weight ?? 0.25}R` : preview.side === 'long' ? `Buy ${preview.weight ?? 0.5}R` : 'ไม้ใหม่'}</strong> เข้า {price(preview.entry)} · SL {price(preview.stop)} · {preview.target !== undefined ? `TP 2R ${price(preview.target)}` : preview.trailAtr ? `Trail ${preview.trailAtr} ATR` : `+1R ${price(preview.entry + preview.risk)}`}</>
+        : <><strong>{pending.add ? 'รอเติม' : pending.side === 'short' ? `รอ Sell ${pending.weight ?? 0.25}R` : pending.side === 'long' ? `รอ Buy ${pending.weight ?? 0.5}R` : 'รอเข้า'}</strong> ที่ราคาเปิด H4 ถัดไป · SL {price(pending.stop)}</>}</p>}
     {!last && !pending && <p className="paper-dock-empty">ยังไม่มีไม้ตั้งแต่เริ่มจำลอง</p>}
     {last && <ol>{last.tickets.map((ticket, index) => {
       const closed = ticket.closedAt !== undefined;
@@ -119,10 +130,12 @@ export default function PaperTradeDock({plan, mark, h4, disabled, onStart, onSel
     ['แพ้ติดกัน / สูงสุด', totals => `${totals.losingStreak} / ${totals.maxLosingStreak}`],
   ];
   const barStatus = dual
-    ? (firstStatus.tone === 'bad' || secondStatus.tone === 'bad' ? {tone: 'bad', label: 'ข้อมูลขาด'}
+    ? (firstBook.stale || secondBook.stale ? {tone: 'bad', label: 'ข้อมูลขาด'}
       : paperPaused ? {tone: 'paused', label: 'พักไว้'}
       : firstStatus.tone === 'ready' || secondStatus.tone === 'ready' ? {tone: 'ready', label: 'รอเข้าไม้'}
       : first.openTickets + second.openTickets > 0 ? {tone: 'live', label: `ถือ ${first.openTickets + second.openTickets} ไม้`}
+      : firstBook.previewOutcome?.kind === 'stop' || secondBook.previewOutcome?.kind === 'stop' ? {tone: 'bad', label: 'ชน SL แล้ว'}
+      : firstBook.previewOutcome?.kind === 'tp' || secondBook.previewOutcome?.kind === 'tp' ? {tone: 'live', label: 'ถึง TP แล้ว'}
       : {tone: 'wait', label: 'รอสัญญาณ'})
     : secondStatus;
 

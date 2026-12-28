@@ -7,7 +7,13 @@ export type PaperTicket={id:string;openedAt:number;entry:number;initialStop:numb
   side?:'long'|'short';weight?:number;exitKind?:'trail'|'tp';target?:number;trailAtr?:number;kind?:'breakout'|'pullback'|'reversal'};
 export type PaperRound={id:string;startedAt:number;tickets:PaperTicket[];closedAt?:number;netR?:number};
 export type PaperPreview={openedAt:number;entry:number;stop:number;risk:number;add:boolean;side?:'long'|'short';weight?:number;target?:number;trailAtr?:number};
-export type PaperBook={rounds:PaperRound[];pending?:{signalTime:number;stop:number;atr:number;add:boolean;side?:'long'|'short';weight?:number;exitKind?:'trail'|'tp';kind?:'breakout'|'pullback'|'reversal'};preview?:PaperPreview;lastBarTime:number;stale:boolean;reason:string;
+export type PaperPreviewOutcome={kind:'stop'|'tp'|'skip';openedAt:number;side:'long'|'short';entry?:number;stop?:number;exitPrice?:number};
+export type DualEntryBarCheck=
+ |{status:'skip'}
+ |{status:'stop';exitPrice:number;entry:number;stop:number;risk:number;target?:number}
+ |{status:'tp';exitPrice:number;entry:number;stop:number;risk:number;target:number}
+ |{status:'open';entry:number;stop:number;risk:number;target?:number};
+export type PaperBook={rounds:PaperRound[];pending?:{signalTime:number;stop:number;atr:number;add:boolean;side?:'long'|'short';weight?:number;exitKind?:'trail'|'tp';kind?:'breakout'|'pullback'|'reversal'};preview?:PaperPreview;previewOutcome?:PaperPreviewOutcome;lastBarTime:number;stale:boolean;reason:string;
  equityR?:number;peakR?:number;drawdownR?:number;losingStreak?:number;maxLosingStreak?:number};
 export type PaperState={version:2;mode:'live'|'replay';symbol:string;startedAt:number;cursor:number;lastBarTime:number;books:{single:PaperBook;add2R:PaperBook};h4:MagicBar[];d1:MagicBar[];updatedAt:number;costPerOz:number;swapRate:number};
 export type DualPaperState={version:3;strategy:'h4-dual';mode:'live'|'replay';symbol:string;startedAt:number;cursor:number;lastBarTime:number;books:{breakout:PaperBook;pullback:PaperBook};h4:MagicBar[];d1:MagicBar[];updatedAt:number;costPerOz:number;swapRate:number;shortSwapRate:number};
@@ -173,6 +179,24 @@ function dualRoll(values:readonly number[],period:number,max:boolean){
 
 export function isDualPaperState(state:AnyPaperState|undefined):state is DualPaperState{return state?.version===3;}
 
+/** Shared entry-bar decision for H4 Dual: min risk > 0.15 ATR, stop checked before TP (stop wins on same bar). */
+export function evaluateDualEntryBar(
+ signal:{side:'long'|'short';stop:number;atr:number;exitKind:'trail'|'tp';rr?:number},
+ bar:Pick<MagicBar,'open'|'high'|'low'>,
+):DualEntryBarCheck{
+ const sign=signal.side==='short'?-1:1,entry=bar.open,risk=sign*(entry-signal.stop);
+ if(!(risk>.15*signal.atr))return{status:'skip'};
+ const target=signal.exitKind==='tp'?entry+sign*(signal.rr??2)*risk:undefined;
+ if(sign>0?bar.low<=signal.stop:bar.high>=signal.stop){
+  return{status:'stop',exitPrice:signal.stop,entry,stop:signal.stop,risk,...(target!==undefined?{target}:{})};
+ }
+ if(target!==undefined){
+  const fav=sign>0?bar.high:bar.low;
+  if(sign*(fav-target)>=0)return{status:'tp',exitPrice:target,entry,stop:signal.stop,risk,target};
+ }
+ return{status:'open',entry,stop:signal.stop,risk,...(target!==undefined?{target}:{})};
+}
+
 export function startDualPaper(mode:'live'|'replay',symbol:string,startedAt:number,h4:readonly MagicBar[],d1:readonly MagicBar[]):DualPaperState{
  const history=h4.filter(b=>b.time+H4<=startedAt),lastBarTime=history.at(-1)?.time??0;
  const book=():PaperBook=>({rounds:[],lastBarTime,stale:false,reason:'รอสัญญาณ H4 สองแผนคู่และ D1 EMA50',equityR:0,peakR:0,drawdownR:0,losingStreak:0,maxLosingStreak:0});
@@ -187,7 +211,7 @@ function processDualBook(book:PaperBook,bars:readonly MagicBar[],d1:readonly Mag
  const l5=dualRoll(bars.map(b=>b.low),5,false),h5=dualRoll(bars.map(b=>b.high),5,true);
  const d1E20=dualEma(d1.map(b=>b.close),20),d1E50=dualEma(d1.map(b=>b.close),50);
  const d1Days=d1.map(b=>brokerDay(b.time));
- delete out.preview;out.stale=false;
+ delete out.preview;delete out.previewOutcome;out.stale=false;
 
  for(let i=0;i<bars.length;i++){
   const b=bars[i];if(b.time<=out.lastBarTime||i<30)continue;
@@ -281,17 +305,28 @@ export function advanceDualPaper(state:DualPaperState,h4:readonly MagicBar[],d1:
  const next=(book:PaperBook,slot:'breakout'|'pullback')=>{
   const result=processDualBook(book,out.h4,out.d1,slot,out.costPerOz,out.swapRate,out.shortSwapRate),p=result.pending;
   const bar=p&&!result.stale?h4.filter(b=>b.time>p.signalTime&&b.time<=now).sort((a,b)=>a.time-b.time)[0]:undefined;
-  const sign=p?.side==='short'?-1:1,risk=p&&bar?sign*(bar.open-p.stop):0;
-  if(p&&bar&&!paperMissingH4(p.signalTime,bar.time)&&risk>.15*p.atr){
-   result.preview={openedAt:bar.time,entry:bar.open,stop:p.stop,risk,add:false,side:p.side,weight:p.weight,
-    ...(p.exitKind==='tp'?{target:bar.open+sign*2*risk}:{trailAtr:5})};
+  if(p&&bar&&!paperMissingH4(p.signalTime,bar.time)){
+   const side=p.side??'long',exitKind=p.exitKind??'trail';
+   const checked=evaluateDualEntryBar({side,stop:p.stop,atr:p.atr,exitKind},bar);
+   if(checked.status==='open'){
+    result.preview={openedAt:bar.time,entry:checked.entry,stop:checked.stop,risk:checked.risk,add:false,side,weight:p.weight,
+     ...(checked.target!==undefined?{target:checked.target}:{trailAtr:5})};
+   }else{
+    result.previewOutcome={kind:checked.status,openedAt:bar.time,side,
+     ...(checked.status!=='skip'?{entry:checked.entry,stop:checked.stop,exitPrice:checked.exitPrice}:{})};
+    result.reason=checked.status==='stop'
+     ?`แท่งเข้าชน SL (${p.stop.toFixed(2)}) แล้ว · รอแท่ง H4 ปิดเพื่อบันทึกผล`
+     :checked.status==='tp'
+      ?`แท่งเข้าถึงเป้า TP 2R (${checked.exitPrice.toFixed(2)}) แล้ว · รอแท่ง H4 ปิดเพื่อบันทึกผล`
+      :'แท่งเข้าเปิดชิด SL เกิน 0.15 ATR · ข้ามไม้นี้';
+   }
   }
   return result;
  };
  out.books.breakout=next(out.books.breakout,'breakout');
  out.books.pullback=next(out.books.pullback,'pullback');
  const lastComplete=out.h4.at(-1);
- if(live&&lastComplete&&paperMissingH4(lastComplete.time,now)>2)for(const book of Object.values(out.books)){book.stale=true;book.reason='ข้อมูล Live ขาดช่วงล่าสุด · งดสัญญาณจนข้อมูลใหม่มา';delete book.preview;}
+ if(live&&lastComplete&&paperMissingH4(lastComplete.time,now)>2)for(const book of Object.values(out.books)){book.stale=true;book.reason='ข้อมูล Live ขาดช่วงล่าสุด · งดสัญญาณจนข้อมูลใหม่มา';delete book.preview;delete book.previewOutcome;}
  out.lastBarTime=Math.max(out.books.breakout.lastBarTime,out.books.pullback.lastBarTime);
  out.cursor=live?Math.max(out.startedAt,lastComplete?lastComplete.time+H4:0):now;out.updatedAt=out.cursor;return out;
 }

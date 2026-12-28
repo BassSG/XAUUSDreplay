@@ -1,6 +1,6 @@
-import {aggregate, type Bar, type Drawing} from './engine.ts';
+import {aggregate, brokerTimeToUtc, type Bar, type Drawing} from './engine.ts';
 import type {MagicBar} from './magic-plan.ts';
-import {brokerTime, expectedD1Day, paperMissingH4, paperTradingDay} from './paper-trade.ts';
+import {brokerTime, evaluateDualEntryBar, expectedD1Day, paperMissingH4, paperTradingDay} from './paper-trade.ts';
 
 /**
  * XAU/USD H4 Dual-Plan engine (PORT_H4_DUAL from run-phase4-final.mjs):
@@ -173,6 +173,14 @@ type Chart = {bars: readonly Bar[]; seconds: number; settled?: number; live: boo
 const plain = ({time, open, high, low, close}: MagicBar): MagicBar => ({time, open, high, low, close});
 const brokerDay = (time: number) => Math.floor(brokerTime(time) / DAY);
 const fmt2 = (value: number) => value.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+/** Next tradable H4 open after `closedAt` (matches magicEdgeEntryAt: skips daily 1h break, weekends, holidays). */
+function nextH4OpenAt(closedAt: number) {
+  const slot = Math.round(brokerTime(closedAt) / H4) * H4;
+  if (slot % DAY) return closedAt;
+  let day = slot / DAY;
+  while (!paperTradingDay(day)) day++;
+  return brokerTimeToUtc(day * DAY + 3600);
+}
 
 /** Exponential moving average seeded at values[0], matching engine.mjs `ema`. */
 export function emaValues(values: readonly number[] | Float64Array, period: number): Float64Array {
@@ -215,7 +223,7 @@ export function rollingExtremum(values: readonly number[] | Float64Array, period
   return out;
 }
 
-/** Closed candles by `now`, continued from the open chart so the plan moves on without another download. */
+/** Closed candles by `now`, continued from timeframe-independent sub-bars so every timeframe yields the same plan. */
 export function magicEdgeBars(source: MagicEdgeSource, now: number, chart?: Chart) {
   const h4 = source.h4.filter(bar => bar.time + H4 <= now).map(plain);
   const d1 = source.d1.filter(bar => bar.time + DAY <= now).map(plain);
@@ -225,13 +233,27 @@ export function magicEdgeBars(source: MagicEdgeSource, now: number, chart?: Char
     const from = last.time + H4;
     let start = chart.bars.length;
     while (start && chart.bars[start - 1].time >= from) start--;
-    // The chart must reach back past the last known candle, or its first bucket could be cut.
-    const next = start ? aggregate(chart.bars.slice(start).filter(bar => bar.time <= now), H4, 'eightcap') : [];
+    // Sub-bars in Replay are strictly cut at closed sub-bar completion so no future OHLC can leak.
+    const aligned = start > 0 || chart.bars[0].time === from;
+    const eligible = aligned
+      ? chart.bars.slice(start).filter(bar => (!chart.live && chart.seconds < H4) ? bar.time + chart.seconds <= now : bar.time <= now)
+      : [];
+    const next = eligible.length ? aggregate(eligible, H4, 'eightcap') : [];
     next.forEach((bar, i) => {
       const newer = i < next.length - 1;
       if (bar.time + H4 <= now && (!chart.live || newer || bar.time + H4 <= (chart.settled ?? now))) h4.push(plain(bar));
       else if (!newer) forming = plain(bar);
     });
+  }
+  const latestClosed = h4.at(-1);
+  let missingForming = false;
+  if (chart && latestClosed && !forming) {
+    const nextOpen = nextH4OpenAt(latestClosed.time + H4);
+    if (!chart.live) {
+      missingForming = chart.seconds > H4 ? now > nextOpen : now >= nextOpen + chart.seconds;
+    } else if (chart.seconds > H4) {
+      missingForming = now > nextOpen;
+    }
   }
   // A finished daily candle is exactly its H4 candles, so it never has to wait for the feed.
   const lastDay = d1.length ? brokerDay(d1.at(-1)!.time) : Infinity, newest = h4.length ? brokerDay(h4.at(-1)!.time) : 0;
@@ -253,7 +275,7 @@ export function magicEdgeBars(source: MagicEdgeSource, now: number, chart?: Char
     days.push(bar);
   }
   flush();
-  return {h4, d1, forming};
+  return {h4, d1, forming, ...(missingForming ? {missingForming: true} : {})};
 }
 
 /** The market is closed and every candle up to the last quote is here. A dropped request must not undo that. */
@@ -616,13 +638,19 @@ function fromReadySignal(
 ): {option?: MagicEdgePlanOption; event?: MagicEdgeSlotEvent} {
   const side: GoldPlanSide = sig.side > 0 ? 'long' : 'short';
   if (forming) {
-    const opened = tryOpenPosition(sig, forming, -1);
-    if (!opened) return {event: {slot: sig.slot, kind: 'skip', side, at: forming.time}};
-    const hit = checkExitOnBar(opened, forming, true);
-    if (hit) return {event: {slot: sig.slot, kind: hit.reason === 'tp' ? 'target' : 'stop', side, at: forming.time}};
-    const exit: GoldPlanExit = opened.target !== undefined
-      ? {kind: 'tp', rr: GOLD_DUAL.sellReward, target: opened.target}
-      : {kind: 'trail', trailAtr: opened.trailAtr ?? GOLD_DUAL.trailAtr, trailStop: opened.stop};
+    const checked = evaluateDualEntryBar({
+      side,
+      stop: sig.stop,
+      atr: sig.atr,
+      exitKind: sig.exit.kind,
+      rr: sig.exit.kind === 'tp' ? sig.exit.rr : undefined,
+    }, forming);
+    if (checked.status !== 'open') {
+      return {event: {slot: sig.slot, kind: checked.status === 'tp' ? 'target' : checked.status, side, at: forming.time}};
+    }
+    const exit: GoldPlanExit = checked.target !== undefined
+      ? {kind: 'tp', rr: GOLD_DUAL.sellReward, target: checked.target}
+      : {kind: 'trail', trailAtr: sig.exit.kind === 'trail' ? sig.exit.trailAtr : GOLD_DUAL.trailAtr, trailStop: checked.stop};
     return {
       option: {
         id: `${sig.kind}-${side}`,
@@ -634,13 +662,13 @@ function fromReadySignal(
         status: 'ready',
         estimate: false,
         riskR: sig.riskR,
-        entry: opened.entry,
-        stop: opened.stop,
-        initialStop: opened.initialStop,
+        entry: checked.entry,
+        stop: checked.stop,
+        initialStop: checked.stop,
         exit,
         condition: `H4 ปิดยืนยันแล้ว · เข้า ${side === 'long' ? 'Buy' : 'Sell'} แท่งเปิดรอบนี้`,
-        invalidation: `ชน SL ที่ ${fmt2(opened.stop)} · หมดแท่งนี้ไม่ไล่ราคา`,
-        invalidationLevel: opened.stop,
+        invalidation: `ชน SL ที่ ${fmt2(checked.stop)} · หมดแท่งนี้ไม่ไล่ราคา`,
+        invalidationLevel: checked.stop,
         signalTime: sig.signalTime,
         openedAt: forming.time,
         validUntil: forming.time + H4,
@@ -677,7 +705,7 @@ function fromReadySignal(
 }
 
 export function evaluateMagicEdge(
-  {h4, d1, forming}: ReturnType<typeof magicEdgeBars>,
+  {h4, d1, forming, missingForming}: ReturnType<typeof magicEdgeBars>,
   now: number,
   options?: {clock?: 'utc' | 'broker'},
 ): MagicEdge | undefined {
@@ -716,6 +744,11 @@ export function evaluateMagicEdge(
     breakout: simulateSlotLive(prep, 'breakout'),
     pullback: simulateSlotLive(prep, 'pullback'),
   };
+
+  // Never guess an entry price or active position outcome when the current H4 candle has opened without sub-bar data.
+  if (missingForming && (slots.breakout.pending || slots.pullback.pending || slots.breakout.open || slots.pullback.open)) {
+    return dataStop('ไม่มีข้อมูลแท่งย่อยของแท่ง H4 รอบนี้ · ยังไม่แสดงราคาเข้า');
+  }
 
   // Resolve forming candle for ready signals and open system simulated positions separately.
   const readyBySlot: Partial<Record<GoldPlanSlot, MagicEdgePlanOption>> = {};

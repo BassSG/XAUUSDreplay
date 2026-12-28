@@ -5,6 +5,7 @@ import {MAGIC_LIMITS, buildMagicBasis, magicTimeframe, repeatMagicReading, syste
   type MagicReading, type MagicSetup} from './magic-plan.ts';
 import {magicFramePeriods, magicInput} from './magic-source.ts';
 import {useMagicEdge} from './use-magic-edge.ts';
+import type {MagicEdge} from './magic-edge.ts';
 import {CodexError, askZone, getPairedVps, isVpsPaired} from './codex-helper.ts';
 import {advanceAnyPaper, isDualPaperState, paperClosedH4, paperH4Aligned, paperNeedsD1, startDualPaper, type AnyPaperState} from './paper-trade.ts';
 
@@ -18,6 +19,8 @@ export type PaperFeed = {key: string; symbol: string; timeframeSeconds: number; 
   active?: boolean; settledThrough?: number;
   /** Live only: the newest closed 1m candles, the same ones whatever timeframe is open, and whether trading has stopped after them. */
   minutes?: readonly Bar[]; marketClosed?: boolean;
+  /** Replay only: the finest tape candles cut at the Replay cursor, identical across every timeframe (1m..D1). */
+  subBars?: {bars: readonly Bar[]; seconds: number};
   /** Live only: the first quote or the minutes back to the last H4 candle are still on their way, so that candle may not count as closed yet. */
   settling?: boolean};
 const paperBars = (bars: readonly Bar[], calendar?: ChartAnalysis['calendar']) =>
@@ -28,6 +31,7 @@ export type MagicContextLoader = (period: AnalysisPeriod, chart: ChartAnalysis, 
   Promise<ChartAnalysisContextSource['bars']>;
 export type MagicStart = {chart: ChartAnalysis; bars: readonly Bar[]; drawings: readonly Drawing[]; livePrice?: number;
   loadContext?: MagicContextLoader};
+export type MagicStartOutcome = {kind: 'gold'; plan: MagicEdge | undefined; asOf: number; stale?: boolean} | {kind: 'zone'};
 export type MagicView = {
   id: number; asOf: number; mode: ChartAnalysis['mode']; lastBarTime: number;
   phase: 'frames' | 'thinking' | 'ready' | 'failed';
@@ -204,13 +208,14 @@ export function useMagicPlan(scope: string, now: number, bars: readonly Bar[], c
     setViews(current => Object.fromEntries(Object.entries(current).filter(([key, item]) => key !== target && item.over?.scope !== goldScope)));
   }
 
-  async function start(press: MagicStart) {
+  async function start(press: MagicStart): Promise<MagicStartOutcome> {
     const {chart, bars, drawings, livePrice, loadContext} = press;
     const target = scope, id = ++run.current, before = view, over = gold.view && {scope: goldScope, id: gold.view.id};
     unseen.current = true;
     setQueue(undefined);
     // Gold uses the plan that held up in the backtest; zones remain for other symbols and short histories.
-    if (await edge.start(press)) { closeZones(target); return; }
+    const goldOutcome = await edge.start(press);
+    if (goldOutcome.used) { closeZones(target); return {kind: 'gold', plan: goldOutcome.plan, asOf: goldOutcome.asOf, stale: goldOutcome.stale}; }
     const base = magicInput(chart, bars, drawings, [], livePrice);
     setViews(current => {
       const others = Object.entries(current).filter(([key]) => key !== target).slice(1 - keptScopes);
@@ -243,7 +248,7 @@ export function useMagicPlan(scope: string, now: number, bars: readonly Bar[], c
     if (!basis?.setups.length) {
       change(target, id, {phase: 'failed', error: input.bars.length < 30
         ? 'แท่งปิดยังไม่ถึง 30 แท่ง เลื่อนกราฟหรือเปลี่ยนกรอบเวลาแล้วกดใหม่' : 'กราฟช่วงนี้ยังไม่มีโซนพอให้วางแผน'});
-      return;
+      return {kind: 'zone'};
     }
     const shown = input.frames.map(frame => magicTimeframe(frame.timeframeSeconds));
     change(target, id, {input, basis, frames: shown,
@@ -251,6 +256,7 @@ export function useMagicPlan(scope: string, now: number, bars: readonly Bar[], c
     const same = repeatMagicReading(before, input, basis);
     if (same) change(target, id, {phase: 'ready', reading: same, repeated: true, seconds: before!.seconds, requestId: before!.requestId});
     else await read(target, id, input, basis);
+    return {kind: 'zone'};
   }
 
   /** Shows the pairing form for the chart's latest plan, even when an older render's button calls this. */

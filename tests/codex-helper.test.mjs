@@ -115,25 +115,28 @@ test('h4-dual plan: readPlan strips free text, validates options/systemPositions
   assert.equal(planSchema(cleanBear).required.includes('stance'), true);
   assert.match(planInstructions(cleanBear), /stance/);
 
-  // Wait plan: wait/avoid allowed, Sell mention allowed because Sell option exists, play MUST be rejected!
+  // Wait plan: wait/avoid allowed, Sell mention allowed because Sell option exists, play MUST be rejected, and NO price numbers allowed in prose!
   const goodWait = {
     stance: 'wait',
     choice: 'breakout-short',
-    headline: 'รอ H4 ปิดใต้ 3568.02 ก่อน Sell',
-    summary: 'ราคาอยู่ราว 3608.40 ยังต้องรอ H4 ปิดใต้ 3568.02 เพื่อเข้า Sell 0.25R',
-    reasons: ['D1 ขาลงยืนยันแต่แท่ง H4 ยังไม่ปิดหลุด 3568.02'],
-    watch: ['H4 ปิดใต้ 3,568.02', 'ถ้าทะลุ 3,690.07 ค่อยดูกลับตัว Buy'],
+    headline: 'รอ H4 ปิดหลุดแนวเบรก 30 แท่งก่อน Sell',
+    summary: 'D1 ขาลงยืนยันใต้ EMA50 และ EMA20 ต่ำกว่า EMA50 แต่แท่ง H4 ยังไม่ปิดหลุดแนวเบรก 30 แท่งสำหรับแผน Sell 0.25R',
+    reasons: ['D1 ขาลงยืนยันแต่แท่ง H4 ยังไม่ปิดหลุดแนวเบรก 30 แท่ง'],
+    watch: ['รอแท่ง H4 ปิดหลุดกรอบ 30 แท่งตามการ์ดของกฎ', 'ถ้ากลับขึ้นผ่านกรอบ 30 แท่งค่อยดูแผนกลับตัว Buy'],
     caution: 'ฝั่ง Sell 10 ปีราว -1.5R ยังไม่พิสูจน์ว่าทำกำไร',
   };
   const checkedWait = verifyOpinion(JSON.stringify(goodWait), cleanBear);
   assert.deepEqual([checkedWait.stance, checkedWait.choice], ['wait', 'breakout-short']);
   assert.deepEqual(verifyOpinion(JSON.stringify({...goodWait, stance: 'avoid', choice: null}), cleanBear).choice, null);
-  // Cannot play a non-ready plan, cannot pick invented id or systemPositions id, cannot invent/modify numbers!
+  // Cannot play a non-ready plan, cannot pick invented id or systemPositions id, cannot put ANY price number in prose!
   for (const badReply of [
     {...goodWait, stance: 'play'},
     {...goodWait, choice: 'invented-id'},
     {...goodWait, choice: 'pullback-pullback-short'},
     {...goodWait, summary: 'ย้าย SL ไป 3615 ดีกว่า'},
+    {...goodWait, summary: 'รอ H4 ปิดใต้ 3568.02 เพื่อเข้า Sell'},
+    {...goodWait, summary: 'เข้า ๓,๕๖๘.๐๒ ได้เลย'},
+    {...goodWait, summary: 'โซนราคา 3568-3620 รอดู'},
     {...goodWait, reasons: ['ตั้งเป้า 3400 ได้เลย']},
     {...goodWait, reasons: []},
   ]) {
@@ -141,7 +144,7 @@ test('h4-dual plan: readPlan strips free text, validates options/systemPositions
   }
   assert.ok(verifyOpinion(mockAnswer(cleanBear), cleanBear));
 
-  // Bull ready plan (NO Sell option): play on ready option succeeds, mentioning Sell is strictly rejected!
+  // Bull ready plan (NO Sell option): play on ready option succeeds, mentioning Sell or price numbers is strictly rejected!
   const bullReady = readPlan({
     strategy: 'h4-dual',
     state: 'go',
@@ -159,12 +162,13 @@ test('h4-dual plan: readPlan strips free text, validates options/systemPositions
     stance: 'play',
     choice: 'breakout-long',
     headline: 'เข้า Buy เบรก 30 แท่งได้',
-    summary: 'H4 ปิดยืนยันแล้ว เข้า Buy 0.5R ที่ 3820 SL 3770 ออกด้วย Trail 5 ATR',
-    reasons: ['D1 ขาขึ้นและช่องเบรกพร้อมเข้าแล้ว'],
-    watch: ['คุมความเสี่ยงที่ SL 3,770.00'],
+    summary: 'H4 ปิดยืนยันแล้ว เข้า Buy 0.5R ตัดขาดทุน 2 ATR และออกด้วย Trail 5 ATR ตามการ์ดของกฎ',
+    reasons: ['D1 ขาขึ้นเหนือ EMA50 และช่องเบรกพร้อมเข้าแล้ว'],
+    watch: ['ยึดจุดเข้า SL และ Trail 5 ATR จากการ์ดของกฎ'],
     caution: 'ห้ามไล่ราคาถ้าหลุดกรอบแท่งเปิดนี้',
   };
   assert.equal(verifyOpinion(JSON.stringify(goodPlay), bullReady).stance, 'play');
+  assert.throws(() => verifyOpinion(JSON.stringify({...goodPlay, summary: 'เข้า Buy ที่ 3770 และ SL 3820'}), bullReady), {code: 'unverified_answer'}, 'cannot swap or cite prices in prose');
   assert.throws(() => verifyOpinion(JSON.stringify({...goodPlay, choice: 'pullback-long'}), bullReady), {code: 'unverified_answer'}, 'cannot play a wait option');
   assert.throws(() => verifyOpinion(JSON.stringify({...goodPlay, choice: null}), bullReady), {code: 'unverified_answer'}, 'cannot play with null choice');
   assert.throws(() => verifyOpinion(JSON.stringify({...goodPlay, caution: 'อย่าเพิ่ง Sell สวนเทรนด์'}), bullReady), {code: 'unverified_answer'}, 'cannot mention Sell when no Sell option exists');

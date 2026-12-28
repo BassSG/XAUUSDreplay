@@ -1,6 +1,7 @@
 param([Parameter(Mandatory=$true)][string]$KitDir)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $KitDir 'common.ps1')
+$kitVersion = (Get-Content -LiteralPath (Join-Path $KitDir 'kit.json') -Raw | ConvertFrom-Json).version
 $node=(Get-Command node.exe -ErrorAction Stop).Source
 function Get-FreePort { $s=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0);$s.Start();$p=([Net.IPEndPoint]$s.LocalEndpoint).Port;$s.Stop();$p }
 foreach($case in @(@{delay=4;slow=$false},@{delay=12;slow=$false},@{delay=22;slow=$true})){
@@ -10,7 +11,7 @@ foreach($case in @(@{delay=4;slow=$false},@{delay=12;slow=$false},@{delay=22;slo
   Copy-Item -LiteralPath (Join-Path $KitDir 'kit.json') -Destination (Join-Path $scripts 'kit.json')
   $port=Get-FreePort;Write-JsonFile (Join-Path $data 'config.json') ([pscustomobject]@{port=$port;mode='codex';account='health-test@example.invalid';tailscale=[pscustomobject]@{host='test.invalid';owner='health-test@example.invalid'}})
   $server=@"
-import http from 'node:http';const port=Number(process.argv[2]);let n=0;http.createServer((q,r)=>{const requestNo=++n;const wait=${delay}===22?22:(requestNo===1?${delay}:0);setTimeout(()=>{const b=JSON.stringify({ok:true,service:'xauusd-tv-codex-helper',version:'0.6.1',pid:process.pid,mode:'codex',configuredModelId:'gpt-6.2-sol',configuredEffort:'high',verificationScope:'config_default',authType:'chatgpt_oauth',accountLocked:true,accountVerified:true,ready:true});r.writeHead(200,{'Content-Length':Buffer.byteLength(b)}).end(b)},wait*1000)}).listen(port,'127.0.0.1');
+import http from 'node:http';const port=Number(process.argv[2]);let n=0;http.createServer((q,r)=>{const requestNo=++n;const wait=${delay}===22?22:(requestNo===1?${delay}:0);setTimeout(()=>{const b=JSON.stringify({ok:true,service:'xauusd-tv-codex-helper',version:'${kitVersion}',pid:process.pid,mode:'codex',configuredModelId:'gpt-6.2-sol',configuredEffort:'high',verificationScope:'config_default',authType:'chatgpt_oauth',accountLocked:true,accountVerified:true,ready:true});r.writeHead(200,{'Content-Length':Buffer.byteLength(b)}).end(b)},wait*1000)}).listen(port,'127.0.0.1');
 "@
   $serverFile=Join-Path $app 'delayed-health.mjs';[IO.File]::WriteAllText($serverFile,$server,[Text.UTF8Encoding]::new($false))
   $proc=$null
@@ -30,7 +31,7 @@ import http from 'node:http';const port=Number(process.argv[2]);let n=0;http.cre
       if($output -notmatch 'HELPER_RUNNING_HEALTH_SLOW' -or $global:LaunchCalls -ne 0){throw "Slow health caused a duplicate launch: $output"}
       "PASS verify timeout delay=${delay}s | running=true | healthResponded=false | state=slow | exit=$verifyExit | duplicateLaunches=0"
     } else {
-      if($verifyExit -ne 0 -or -not $verify.running -or -not $verify.healthResponded -or $verify.healthState -ne 'responding' -or $verify.version -ne '0.6.1'){throw "Healthy /health verify failed: exit=$verifyExit json=$verifyText"}
+      if($verifyExit -ne 0 -or -not $verify.running -or -not $verify.healthResponded -or $verify.healthState -ne 'responding' -or $verify.version -ne $kitVersion){throw "Healthy /health verify failed: exit=$verifyExit json=$verifyText"}
       $output=& (Join-Path $KitDir 'start.ps1') -InstallDir $fixture -Mode codex | Out-String
       if($output -notmatch 'Already running' -or $global:LaunchCalls -ne 0){throw "Delay $delay opened another process: $output"}
       $health=& (Join-Path $KitDir 'health.ps1') -InstallDir $fixture | Out-String

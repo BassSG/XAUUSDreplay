@@ -35,7 +35,7 @@ afterEach(async () => {
 const VPS = 'https://vps-box.tailnet.ts.net:8444';
 const opinion = {headline: 'เธฃเธญเธเนเธญเธ', summary: 'เธขเธฑเธเนเธกเนเธเธฃเธ', reasons: [], watch: ['H4 เธเธดเธ”เน€เธซเธเธทเธญ 2000'], caution: 'เธญเธขเนเธฒเนเธฅเนเธฃเธฒเธเธฒ'};
 const ready = {
-  service: 'xauusd-tv-codex-helper', version: '0.6.2', mode: 'codex', ready: true,
+  service: 'xauusd-tv-codex-helper', version: '0.6.3', mode: 'codex', ready: true,
   goldStrategies: ['legacy', 'h4-dual'],
   model: 'Sol 6.2 High', configuredModelId: REQUIRED_MODEL_ID, configuredEffort: REQUIRED_EFFORT,
   verificationScope: 'config_default', accountLocked: true, accountVerified: true, authType: REQUIRED_AUTH_TYPE, deviceId: 'dev_11223344',
@@ -285,14 +285,17 @@ test('gold question (H4 Dual): includes rule-locked options, systemPositions, va
 
   fakeVps();
   await pairVps(VPS, 'ABCDE-12345');
-  fakeVps({answer: () => reply({...goodAsk, strategy: 'h4-dual', opinion: {...opinion, stance: 'wait', choice: 'breakout-short'}})});
+  const dualOpinion = {headline: 'รอ H4 ปิดหลุดกรอบ 30 แท่ง', summary: 'D1 ขาลงยืนยันใต้ EMA50 ยังรอแท่งปิด H4', reasons: ['อ้างอิงกฎ H4 สองแผนคู่'], watch: ['รอ H4 ปิดหลุดกรอบ 30 แท่ง'], caution: 'ฝั่ง Sell 10 ปีราว -1.5R ยังไม่พิสูจน์ว่าทำกำไร'};
+  fakeVps({answer: () => reply({...goodAsk, strategy: 'h4-dual', opinion: {...dualOpinion, stance: 'wait', choice: 'breakout-short'}})});
   const ok = await askGold(payload);
   assert.deepEqual([ok.value.stance, ok.value.choice], ['wait', 'breakout-short']);
 
-  // Rejects unknown choice or play on non-ready wait option.
-  fakeVps({answer: () => reply({...goodAsk, opinion: {...opinion, stance: 'wait', choice: 'invented-plan'}})});
+  // Rejects unknown choice, play on non-ready wait option, or ANY price numbers in h4-dual prose.
+  fakeVps({answer: () => reply({...goodAsk, opinion: {...dualOpinion, stance: 'wait', choice: 'invented-plan'}})});
   await assert.rejects(askGold(payload), {code: 'unverified_answer'});
-  fakeVps({answer: () => reply({...goodAsk, opinion: {...opinion, stance: 'play', choice: 'breakout-short'}})});
+  fakeVps({answer: () => reply({...goodAsk, opinion: {...dualOpinion, stance: 'play', choice: 'breakout-short'}})});
+  await assert.rejects(askGold(payload), {code: 'unverified_answer'});
+  fakeVps({answer: () => reply({...goodAsk, opinion: {...dualOpinion, stance: 'wait', choice: 'breakout-short', summary: 'เข้าที่ 3568.02 SL 3620.02'}})});
   await assert.rejects(askGold(payload), {code: 'unverified_answer'});
 
   // Old VPS 0.6.1 (no goldStrategies) fails fast with vps_outdated before calling /ask.
