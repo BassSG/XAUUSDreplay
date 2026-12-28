@@ -557,7 +557,9 @@ for (const [name, kind] of Object.entries(kinds)) {
     const chart = await answered(kind);
     await (await (await unpairPress(kind))())();
     await until(() => pairForm.test(kind.card(false)), 'pairing form after unpair');
-    await act(() => part(kind, 'CodexProblem').props.onRules());
+    // The gold card shows its rule plan without being asked; the zone card has a button for it.
+    if (kind === kinds.gold) assert.match(kind.card(false), /magic-edge-levels/);
+    else await act(() => part(kind, 'CodexProblem').props.onRules());
     assert.doesNotMatch(kind.card(false), /คำตอบแรก|magic-codex-unpair/);
     await chart.press();
     await tick(60);

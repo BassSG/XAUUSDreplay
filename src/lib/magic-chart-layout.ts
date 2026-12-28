@@ -83,7 +83,7 @@ export function goldScene(
       ? {
         tone: 'wait',
         title: [
-          `รอ ${roleTag}${sideWord} · H4 ปิด${long ? 'เหนือ' : 'ใต้'} ${format(trig)}`,
+          `รอ ${roleTag}${sideWord} · ปิด${long ? 'เหนือ' : 'ใต้'} ${format(trig)}`,
           `รอ ${sideWord} ${format(trig)}`,
         ],
         detail: !known ? NO_PRICE
@@ -95,7 +95,7 @@ export function goldScene(
       ? {
         tone: 'go',
         title: [
-          exit.kind === 'trail' ? `${sideWord} ได้ · Trail ${exit.trailAtr} ATR` : `${sideWord} ได้ · เป้า ${about}${format(exit.target)}`,
+          exit.kind === 'trail' ? `${sideWord} ได้ · เลื่อน SL ตาม` : `${sideWord} ได้ · เป้า ${about}${format(exit.target)}`,
           `${sideWord} ได้`,
         ],
         detail: [statusText],
@@ -104,11 +104,11 @@ export function goldScene(
       : {
         tone: 'muted',
         title: [
-          exit.kind === 'trail' ? `ไม้จำลองระบบ ${sideWord} · Trail ${exit.trailAtr} ATR` : `ไม้จำลองระบบ ${sideWord} · เป้า ${format(exit.target)}`,
+          exit.kind === 'trail' ? `ไม้จำลองระบบ ${sideWord} · เลื่อน SL ตาม` : `ไม้จำลองระบบ ${sideWord} · เป้า ${format(exit.target)}`,
           `ไม้จำลอง ${sideWord}`,
         ],
         detail: !known ? NO_PRICE
-          : isTrail ? ['Trail SL ' + format(option.stop) + ' · ไม่ไล่ราคา']
+          : isTrail ? ['SL เลื่อนตาม ' + format(option.stop) + ' · ไม่ไล่ราคา']
           : [ahead(target!) ? 'อีก ' + far(target!) + ' · ไม่ไล่ราคา' : 'ถึงราคาเป้าแล้ว · รอแท่งยืนยัน'],
         dots: {done: 2, total: 3},
       };
@@ -117,7 +117,7 @@ export function goldScene(
     const level = (key: string, value: number, tone: Tone, words: string[], extra?: Partial<SceneLevel>): SceneLevel =>
       ({key, price: value, tone, labels: words.map(word => word + ' ' + about + format(value)), ...extra});
     const entryLabels = waiting ? [`รอ ${sideWord}`, sideWord] : [`เข้า ${sideWord}`, sideWord];
-    const stopLabels = isTrail && open ? ['Trail SL', 'SL'] : ['หยุด (SL)', 'หยุด', 'SL'];
+    const stopLabels = isTrail && open ? ['SL เลื่อนตาม', 'SL'] : ['หยุด (SL)', 'หยุด', 'SL'];
     const sceneLevels: SceneLevel[] = [
       ...(target !== undefined ? [level('target', target, 'target', ['เป้า (TP)', 'เป้า', 'TP'], {watch: open})] : []),
       level('entry', option.entry, 'entry', entryLabels, {gate: true, passed: !waiting, watch: waiting || ready}),

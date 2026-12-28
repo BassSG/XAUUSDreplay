@@ -4,10 +4,12 @@ import {CodexError, askGold, getPairedVps, isVpsPaired, type CodexAnswer, type C
 export type CodexAsk = {
   viewId: number; key: string; seq: number; phase: 'pair' | 'asking' | 'done' | 'failed';
   answer?: CodexAnswer<CodexOpinion>; error?: string; errorCode?: string; requestId?: string; showRules: boolean;
+  /** The pairing form was asked for (pair again, unpair), so it opens at once. A first press leaves it folded. */
+  opened?: boolean;
 };
 
 export function enterCodexPairState(ask: CodexAsk, note?: string): CodexAsk {
-  return {...ask, phase: 'pair', answer: undefined, requestId: undefined, error: note, errorCode: 'not_paired', showRules: false};
+  return {...ask, phase: 'pair', answer: undefined, requestId: undefined, error: note, errorCode: 'not_paired', showRules: false, opened: true};
 }
 
 export function visibleCodexAnswer(ask: CodexAsk | undefined) {

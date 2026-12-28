@@ -33,8 +33,10 @@ export function CodexPairAgain({onPairMode}: {onPairMode: () => void}) {
 }
 
 /** Private VPS pairing form or failure notice. The rule plan stays one tap away. */
-export function CodexProblem({pair, message, requestId, onAsk, onPairMode, onRules}: {
+export function CodexProblem({pair, message, requestId, onAsk, onPairMode, onRules, fold}: {
   pair: boolean; message?: string; requestId?: string; onAsk: () => void; onPairMode?: () => void; onRules?: () => void;
+  /** Keeps the pairing form in one row until it is pressed. A form that was asked for, or has something to say, starts open. */
+  fold?: {opened: boolean};
 }) {
   const existing = getPairedVps();
   const [vpsUrl, setVpsUrl] = useState(existing?.url ?? defaultVpsUrl);
@@ -42,9 +44,13 @@ export function CodexProblem({pair, message, requestId, onAsk, onPairMode, onRul
   const [busy, setBusy] = useState(false);
   const [pairError, setPairError] = useState('');
   const pairForm = useRef<HTMLFormElement>(null);
+  const wanted = !fold || fold.opened || Boolean(message);
+  const [open, setOpen] = useState(wanted);
+  useEffect(() => { if (pair && wanted) setOpen(true); }, [pair, wanted, message]);
 
   useEffect(() => {
-    if (!pair) return;
+    // A folded form must not move the card: its tabs, state and prices stay where they are.
+    if (!pair || (fold && !open)) return;
     const form = pairForm.current;
     // The button that opened the form left with the old view. Keep the keyboard here, without opening a phone keyboard.
     if (form && document.activeElement === document.body) form.focus({preventScroll: true});
@@ -52,7 +58,7 @@ export function CodexProblem({pair, message, requestId, onAsk, onPairMode, onRul
     if (!form || !card) return;
     const top = form.getBoundingClientRect().top - card.getBoundingClientRect().top + card.scrollTop - 8;
     card.scrollTop = Math.max(0, Math.min(top, card.scrollHeight - card.clientHeight));
-  }, [pair, message]);
+  }, [pair, message, open]);
 
   async function submitPair(event: FormEvent) {
     event.preventDefault();
@@ -71,7 +77,7 @@ export function CodexProblem({pair, message, requestId, onAsk, onPairMode, onRul
   }
 
   if (pair) {
-    return <form ref={pairForm} tabIndex={-1} className="magic-codex magic-codex-pair" data-phase="pair" role="region" aria-label="จับคู่อุปกรณ์กับตัวช่วย VPS" onSubmit={submitPair}>
+    const form = <form ref={pairForm} tabIndex={-1} className="magic-codex magic-codex-pair" data-phase="pair" role="region" aria-label="จับคู่อุปกรณ์กับตัวช่วย VPS" onSubmit={submitPair}>
       <p className="magic-codex-title">จับคู่กับตัวช่วย Codex บน VPS</p>
       <p>{message || 'เชื่อมต่อผ่าน HTTPS ส่วนตัว (Tailscale) เท่านั้น ไม่เรียกเครื่องบ้านหรือ AI ตัวอื่น'}</p>
       <label className="magic-codex-field">
@@ -92,6 +98,10 @@ export function CodexProblem({pair, message, requestId, onAsk, onPairMode, onRul
         {onRules && <button type="button" className="magic-link" onClick={onRules}>ดูแผนจากกฎ</button>}
       </div>
     </form>;
+    return fold ? <details className="magic-pair-row" open={open} onToggle={e => setOpen(e.currentTarget.open)}>
+      <summary><Link2 size={15} aria-hidden="true"/><span>เชื่อม Codex ให้ช่วยอ่าน <small>ไม่บังคับ</small></span></summary>
+      {form}
+    </details> : form;
   }
 
   return <div className="magic-codex" data-phase="failed" role="alert">
