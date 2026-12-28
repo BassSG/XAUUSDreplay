@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {buildMagicBasis, magicBarsAfter, magicGoodText, magicInputSchema, magicNoTrade, magicReadingSchema, magicSetupNow, repeatMagicReading, scoreMagicSetup, systemMagicReading, trackMagicSetup,
+import {buildMagicBasis, magicBarsAfter, magicGoodText, magicInputSchema, magicNoTrade, magicZoneWhen, magicReadingSchema, magicSetupNow, repeatMagicReading, scoreMagicSetup, systemMagicReading, trackMagicSetup,
   verifiedMagicText, verifyMagicAnswer} from '../src/lib/magic-plan.ts';
 import {drawingsBesidePlan, magicDrawings, magicFramePeriods, magicInput, magicMarks} from '../src/lib/magic-source.ts';
 import {OPENROUTER_MODEL, OPENROUTER_URL, answerMagic, magicMessages, readMagic} from '../server/magic-plan.ts';
@@ -105,6 +105,22 @@ test('no trade always names where to wait until the entry is confirmed', () => {
   assert.equal(magicNoTrade(at, sell, 'broken'), 'ไปรอ Sell ที่ 1,980.00–1,985.00');
   for (const state of ['active', 'tp1']) assert.equal(magicNoTrade(at, buy, state), null);
   for (const state of ['tp2', 'stopped', 'cancelled', 'missed']) assert.match(magicNoTrade(at, buy, state), /จบแล้ว/);
+});
+
+test('the zone card says what still has to happen before the entry', () => {
+  const at = {precision: 2, timeframe: 'M15'};
+  const buy = {side: 'long', kind: 'pullback', entryLow: 1990, entryHigh: 1995, entry: 1995};
+  assert.equal(magicZoneWhen(at, buy, 'waiting'), 'ราคาแตะโซน → M15 ปิดเหนือ 1,995.00 → Buy');
+  assert.equal(magicZoneWhen(at, buy, 'in-zone'), 'แท่งไหนปิดเหนือแนวนี้ → Buy');
+  assert.equal(magicZoneWhen(at, buy, 'in-zone', {closeAt: 'วันนี้ 14:45 น.'}), 'แท่งนี้ปิด วันนี้ 14:45 น. ถ้าปิดเหนือแนวนี้ → Buy');
+  const sell = {side: 'short', kind: 'breakout', entryLow: 1980, entryHigh: 1985, entry: 1980};
+  assert.equal(magicZoneWhen(at, sell, 'waiting'), 'M15 ปิดใต้ 1,980.00 → ย้อนมาแตะโซน → ปิดใต้อีกครั้ง → Sell');
+  assert.equal(magicZoneWhen(at, sell, 'broken'), 'ราคาแตะโซน → M15 ปิดใต้ 1,980.00 → Sell');
+  // Only the candle that has just confirmed is an entry; later ones are a chase.
+  assert.equal(magicZoneWhen(at, buy, 'active', {fresh: true}), 'แท่งเพิ่งปิดยืนยัน จุด Buy คือตอนนี้');
+  for (const [state, entry] of [['active'], ['active', {closeAt: 'วันนี้ 14:45 น.'}], ['tp1', {fresh: true}]])
+    assert.equal(magicZoneWhen(at, buy, state, entry), 'จุดเข้าผ่านไปแล้ว ไม่ไล่ราคา');
+  for (const state of ['tp2', 'stopped', 'cancelled', 'missed']) assert.equal(magicZoneWhen(at, buy, state), null);
 });
 
 test('a gold plan starts at 100 and loses the tested points for each gap', () => {

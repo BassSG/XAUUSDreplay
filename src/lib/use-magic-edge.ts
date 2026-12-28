@@ -24,8 +24,11 @@ async function loadSource({chart, loadContext}: Omit<Load, 'id'>, asOf: number):
 const merge = (before: readonly MagicBar[], next: readonly MagicBar[]) =>
   [...new Map([...before, ...next].map(bar => [bar.time, bar])).values()].sort((a, b) => a.time - b.time);
 
-/** The gold plan of the magic button: the same H4 + D1 answer on every timeframe, and it moves on with the chart. */
-export function useMagicEdge(scope: string, now: number, bars: readonly Bar[], feed?: PaperFeed) {
+/**
+ * The gold plan of the magic button: the same H4 + D1 answer on every timeframe, and it moves on with the chart.
+ * `covered` is the view the trader has laid a zone plan over: it is kept, but asks Codex nothing meanwhile.
+ */
+export function useMagicEdge(scope: string, now: number, bars: readonly Bar[], feed?: PaperFeed, covered?: number) {
   const [views, setViews] = useState<Record<string, MagicEdgeView>>({});
   const run = useRef(0), skip = useRef(false), loads = useRef<Record<string, Load>>({});
   const retry = useRef({key: '', at: 0, tries: 0, busy: false});
@@ -37,8 +40,9 @@ export function useMagicEdge(scope: string, now: number, bars: readonly Bar[], f
   const seconds = feed?.timeframeSeconds ?? 0, usable = feed?.active !== false && feed?.calendar !== 'utc' && seconds > 0;
   const minutes = live && feed?.minutes?.length ? feed.minutes : undefined;
   const settled = !minutes ? feed?.settledThrough : feed?.marketClosed ? undefined : minutes.at(-1)!.time + 60;
-  const known = useMemo(() => view?.source && magicEdgeBars(view.source, clock, !usable ? undefined
-    : minutes ? {bars: minutes, seconds: 60, settled, live} : {bars, seconds, settled, live}),
+  // A timeframe that opens on its backup candles changes nothing here: the 1m candles are the same ones.
+  const known = useMemo(() => view?.source && magicEdgeBars(view.source, clock, minutes ? {bars: minutes, seconds: 60, settled, live}
+    : usable ? {bars, seconds, settled, live} : undefined),
     [view?.source, minutes ?? bars, clock, usable, seconds, settled, live]);
   const plan = useMemo(() => known && evaluateMagicEdge(known, clock), [known, clock]);
 
@@ -49,11 +53,13 @@ export function useMagicEdge(scope: string, now: number, bars: readonly Bar[], f
   const change = (target: string, id: number, part: Partial<MagicEdgeView>) => setViews(current =>
     current[target]?.id === id ? {...current, [target]: {...current[target], ...part}} : current);
 
-  /** False when this chart needs the zone plan instead: another symbol, too little history, or the trader asked for it. */
+  /** False when this chart needs the zone plan instead: another symbol, too little history, or the trader asked for it.
+   *  Only the trader's own choice keeps the gold plan, for the other timeframes. */
   async function start({chart, loadContext}: MagicStart) {
     const target = scope, wantsZones = skip.current;
     skip.current = false;
-    if (wantsZones || !loadContext || chart.symbol?.toUpperCase() !== 'XAUUSD' || chart.calendar === 'utc') { remove(target); return false; }
+    if (wantsZones) return false;
+    if (!loadContext || chart.symbol?.toUpperCase() !== 'XAUUSD' || chart.calendar === 'utc') { remove(target); return false; }
     const id = --run.current, load = {id, chart, loadContext};
     setViews(current => ({...Object.fromEntries(Object.entries(current).filter(([key]) => key !== target).slice(1 - keptScopes)),
       [target]: {id, asOf: chart.asOf, mode: chart.mode, phase: 'loading', hidden: false, collapsed: matchMedia(compact).matches}}));
@@ -99,7 +105,8 @@ export function useMagicEdge(scope: string, now: number, bars: readonly Bar[], f
   }, [settling, view?.id]);
   const question = view?.phase === 'ready' && plan && plan.state !== 'data' && known && !settling
     ? goldQuestion(plan, known, view.mode === 'replay' ? clock : undefined) : undefined;
-  const codex = useCodexOpinion(scope, view?.id, question);
+  const shown = view && view.id !== covered;
+  const codex = useCodexOpinion(scope, shown ? view.id : undefined, shown ? question : undefined);
 
   const levels = plan && ['go', 'open'].includes(plan.state) ? plan.levels : undefined;
   return {

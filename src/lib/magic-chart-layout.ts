@@ -2,6 +2,7 @@
 // and where they go so nothing covers anything else. Display only, every number comes from the plan.
 import type {MagicEdge} from './magic-edge.ts';
 import type {MagicProgress, MagicSetup} from './magic-plan.ts';
+import {magicEdgeGates} from './magic-when.ts';
 
 export type Tone = 'entry' | 'target' | 'stop';
 export type Rect = {x: number; y: number; w: number; h: number};
@@ -44,15 +45,16 @@ const noPrices = () => empty({tone: 'muted', title: ['พัก · ราคา�
 const rule = (to: number | undefined, price: number, format: Format) =>
   to === undefined || !latest(price) ? {} : {ruler: to, distance: 'อีก ' + format(Math.abs(to - price))};
 
-export function goldScene(plan: MagicEdge, price: number, statusText: string, pinned: boolean, format: Format): Scene {
+/** `soonest` says in a few words when one can get in at the earliest. It is left out when there is no answer. */
+export function goldScene(plan: MagicEdge, price: number, statusText: string, pinned: boolean, format: Format, soonest?: string): Scene {
   const {levels, state} = plan, far = (level: number) => format(Math.abs(level - price)), known = latest(price);
+  const when = (words: string) => soonest ? [words + ' · ' + soonest] : [];
   if (state === 'data') return empty({tone: 'muted', title: ['พัก · ยังไม่ตัดสิน'], detail: [plan.reason ?? 'ข้อมูลยังไม่พอ']});
   if (state === 'skip') return empty({tone: 'muted', title: ['No trade · ข้ามไม้นี้'], detail: ['แท่งใหม่เปิดชิด SL']});
 
   if (state === 'off') {
     // Nothing to buy yet, so only the two closes that are still ahead: no entry, stop or target.
-    const closes = [{key: 'd1', level: plan.trendAbove, frame: 'D1'}, {key: 'h4', level: plan.trigger, frame: 'H4'}]
-      .flatMap(({key, level, frame}) => real(level) && (!known || price < level) ? [{key, level, frame}] : []);
+    const closes: {key: string; level: number; frame: string}[] = magicEdgeGates(plan, price, format).filter(gate => gate.ahead);
     // Two closes written as the same number are one line, with one number and one label.
     const both = closes.length === 2 && format(closes[0].level) === format(closes[1].level);
     const ahead = both ? [{key: 'h4d1', level: Math.max(closes[0].level, closes[1].level), frame: 'H4+D1'}] : closes;
@@ -69,8 +71,8 @@ export function goldScene(plan: MagicEdge, price: number, statusText: string, pi
     // The nearest close is the one to watch, whichever frame it is.
     for (const item of gates) if (item.price === route[0]) { item.watch = true; break; }
     const detail = !known ? NO_PRICE
-      : real(plan.trendAbove) && price >= plan.trendAbove ? ['ราคาเหนือด่าน D1 แล้ว · รอ D1 ปิด', 'รอแท่ง D1 ปิดยืนยัน']
-      : near ? ['ด่านใกล้สุด ' + near.frame + ' อีก ' + far(near.level), 'ด่านใกล้อีก ' + far(near.level)] : ['รอแท่งปิดยืนยัน'];
+      : real(plan.trendAbove) && price >= plan.trendAbove ? [...when('ราคาเหนือด่าน D1 แล้ว'), 'ราคาเหนือด่าน D1 แล้ว · รอ D1 ปิด', 'รอแท่ง D1 ปิดยืนยัน']
+      : near ? [...when('ด่านใกล้สุด ' + near.frame + ' อีก ' + far(near.level)), 'ด่านใกล้สุด ' + near.frame + ' อีก ' + far(near.level), 'ด่านใกล้อีก ' + far(near.level)] : ['รอแท่งปิดยืนยัน'];
     return {strength: 'faint', levels: gates, boxes: [], route, routeSolid: false, ring: false, ...rule(near?.level, price, format),
       status: {tone: 'muted', title: ['ยังไม่เข้า · D1 ยังไม่ขึ้น'], detail, dots: {done: 0, total: 2}}};
   }
@@ -80,7 +82,8 @@ export function goldScene(plan: MagicEdge, price: number, statusText: string, pi
   const about = state === 'wait' || plan.estimate ? '≈ ' : '';
   const won = plan.result === 'target';
   const status: SceneStatus = state === 'wait' ? {tone: 'wait', title: ['รอ · H4 ปิดเหนือ ' + format(plan.trigger)],
-    detail: !known ? NO_PRICE : [price < plan.trigger ? 'อีก ' + far(plan.trigger) + ' · ยังไม่เข้า' : 'ราคาเหนือแล้ว · รอแท่ง H4 ปิด'], dots: {done: 0, total: 3}}
+    detail: !known ? NO_PRICE : price < plan.trigger ? [...when('อีก ' + far(plan.trigger)), 'อีก ' + far(plan.trigger) + ' · ยังไม่เข้า']
+      : [...when('ราคาเหนือแล้ว'), 'ราคาเหนือแล้ว · รอแท่ง H4 ปิด'], dots: {done: 0, total: 3}}
     : state === 'go' ? {tone: 'go', title: ['Buy ได้ · เป้า ' + about + format(levels.target), 'Buy ได้'], detail: [statusText], dots: {done: 1, total: 3}}
     : state === 'open' ? {tone: 'go', title: ['ถืออยู่ · ไปเป้า ' + format(levels.target)],
       detail: !known ? NO_PRICE : [price < levels.target ? 'อีก ' + far(levels.target) + ' · ไม่ไล่ราคา' : 'ถึงราคาเป้าแล้ว · รอแท่งยืนยัน'], dots: {done: 2, total: 3}}

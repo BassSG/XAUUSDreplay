@@ -1,9 +1,10 @@
 import {useId, type CSSProperties} from 'react';
-import {Check, ChevronDown, ChevronUp, Circle, Eye, EyeOff, Layers, Loader2, Pin, Sparkles, X} from 'lucide-react';
+import {Check, ChevronDown, ChevronUp, Circle, Clock, Eye, EyeOff, Layers, Loader2, Pin, Sparkles, X} from 'lucide-react';
 import {MAGIC_EDGE, magicEdgeRecord, type MagicEdge} from '../lib/magic-edge';
 import {type MagicChartProps} from './magic-layer';
 import {MagicScene, useOverlay} from './magic-scene';
 import {goldScene, layoutScene, type Frame} from '../lib/magic-chart-layout';
+import {magicEdgeEarliest, magicEdgeWhen, type MagicWhen} from '../lib/magic-when';
 import {visibleCodexAnswer} from '../lib/use-codex-opinion';
 import {CodexAnswerView, CodexPairAgain, CodexProblem, CodexUnrevoked, CodexUnsaved, CodexWaiting, codexSettlingText, codexWaitingText} from './magic-codex';
 import './magic.css';
@@ -33,7 +34,7 @@ export function MagicEdgeMarks({magic, pinned, width, height, leftInset, rightIn
   const {view, plan} = magic.plan.edge, sweep = Math.max(120, width * .24);
   const id = useId().replace(/[^a-zA-Z0-9_-]/g, '') + 'edge-scan';
   const [ref, overlay] = useOverlay();
-  const scene = plan && goldScene(plan, price, magicEdgeStatus(plan, time).text, pinned, magicEdgePrice);
+  const scene = plan && goldScene(plan, price, magicEdgeStatus(plan, time).text, pinned, magicEdgePrice, magicEdgeEarliest(plan, price, magic.plan.now, time, magicEdgePrice));
   const layout = scene && layoutScene(scene, {width, height, leftInset, rightInset, narrow, lastX, last, price, barWidth, yAt, ...overlay});
   return <svg ref={ref} className="magic-overlay" key={view!.id} width={width} height={height} aria-hidden="true" data-magic-edge={plan?.state ?? 'loading'}>
     <defs><linearGradient id={id}><stop offset="0" stopColor="#f3d082" stopOpacity="0"/>
@@ -44,10 +45,23 @@ export function MagicEdgeMarks({magic, pinned, width, height, leftInset, rightIn
   </svg>;
 }
 
-export function MagicEdgeCard({magic, pinned, narrow, time, style}: {
-  magic: MagicChartProps; pinned: boolean; narrow: boolean; time: (at: number) => string; style: CSSProperties;
+/** The answer to "when do I get in?", right under the state of the plan. */
+function MagicWhenBlock({when}: {when: MagicWhen}) {
+  return <section className="magic-when" aria-label="ได้เข้าตอนไหน">
+    <h3>ได้เข้าตอนไหน</h3>
+    <b>{when.title}</b>
+    {when.note && <p>{when.note}</p>}
+    {when.steps.length > 0 && <ol>{when.steps.map(step => <li key={step.key}>
+      <i aria-hidden="true">{step.n ?? <Clock size={12}/>}</i><span>{step.text}<small>{step.note}</small></span></li>)}</ol>}
+    {when.then && <p className="magic-when-then">{when.then}</p>}
+  </section>;
+}
+
+export function MagicEdgeCard({magic, pinned, narrow, time, price, style}: {
+  magic: MagicChartProps; pinned: boolean; narrow: boolean; time: (at: number) => string; price?: number; style: CSSProperties;
 }) {
   const {edge} = magic.plan, view = edge.view!, {plan} = edge, status = plan && magicEdgeStatus(plan, time), p = magicEdgePrice;
+  const when = plan && magicEdgeWhen(plan, price, magic.plan.now, time, p);
   const state = status || view.phase === 'ready' ? <div className="magic-where magic-edge-state" role="status" data-tone={status?.tone ?? 'no'}>
     <b>{status?.badge ?? 'พัก'}</b><span>{status?.text ?? 'โหลดแท่ง H4/D1 ไม่ครบ · กำลังลองใหม่'}</span></div>
     : <p className="magic-card-status" role="status"><Loader2 className="magic-edge-spin" size={15} aria-hidden="true"/>กำลังอ่าน H4 และ D1…</p>;
@@ -65,6 +79,7 @@ export function MagicEdgeCard({magic, pinned, narrow, time, style}: {
     {view.phase === 'ready' && <button type="button" className="magic-dock-tool" aria-label="ดูรายละเอียดแผน" title="ดูรายละเอียดแผน" aria-expanded={false}
       onClick={edge.toggleCollapsed}><ChevronUp size={18}/></button>}
     {close}
+    {when?.short && <p className="magic-dock-when">{when.short}</p>}
     {asked && <p className="magic-dock-codex" role="status" data-failed={asked.phase === 'failed' || undefined}>
       {asked.phase === 'asking' ? <><span>{codexWaitingText}</span><Loader2 size={15} aria-hidden="true"/></>
         : answer ? <><span>{codex.stale ? 'คำตอบเก่า · ' : 'Codex · '}{answer.value.headline}</span>{codex.stale && <button type="button" onClick={codex.ask}>ถามใหม่</button>}</>
@@ -95,6 +110,8 @@ export function MagicEdgeCard({magic, pinned, narrow, time, style}: {
       </div>
     </header>
     {state}
+    {when && !collapsed && <MagicWhenBlock when={when}/>}
+    {when?.short && collapsed && <p className="magic-card-status">{when.short}</p>}
     {asked && asked.phase !== 'pair' && <CodexUnsaved/>}
     {unrevoked}
     {asked && collapsed && (asked.phase === 'failed'

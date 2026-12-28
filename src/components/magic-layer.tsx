@@ -1,6 +1,6 @@
 import {useId, type CSSProperties} from 'react';
-import {ArrowDown, ArrowUp, Check, ChevronDown, ChevronUp, Eye, EyeOff, Loader2, Pin, RotateCcw, Sparkles, TriangleAlert, X} from 'lucide-react';
-import {magicGoodText, magicNoTrade, magicPrice, magicSetupName, magicVisibleZones, magicWaitText, scoreMagicSetup, type MagicProgress, type MagicSetup} from '../lib/magic-plan';
+import {ArrowDown, ArrowUp, Check, ChevronDown, ChevronUp, Clock, Eye, EyeOff, Loader2, Pin, RotateCcw, Sparkles, TriangleAlert, X} from 'lucide-react';
+import {magicGoodText, magicNoTrade, magicPrice, magicSetupName, magicVisibleZones, magicWaitText, magicZoneWhen, scoreMagicSetup, type MagicEntryTime, type MagicProgress, type MagicSetup} from '../lib/magic-plan';
 import type {MagicPlan, MagicView} from '../lib/use-magic-plan';
 import './magic.css';
 import {MagicScene, useOverlay} from './magic-scene';
@@ -91,8 +91,9 @@ function Scanning({view}: {view: MagicView}) {
       {step.done ? <Check size={15}/> : i === current ? <Loader2 size={15}/> : <i/>}{step.text}</li>)}</ol>;
 }
 
-export function MagicCard({magic, progress, pinned, narrow, time, label, style}: {
+export function MagicCard({magic, progress, pinned, narrow, time, label, entry, style}: {
   magic: MagicChartProps; progress?: MagicProgress; pinned: boolean; narrow: boolean; time: string; label: string; style: CSSProperties;
+  entry?: MagicEntryTime;
 }) {
   const {plan} = magic, view = plan.view!, {basis, reading} = view, setup = plan.active;
   const tools = <div className="magic-card-tools">
@@ -104,6 +105,7 @@ export function MagicCard({magic, progress, pinned, narrow, time, label, style}:
   </div>;
   const p = (value: number) => magicPrice(value, basis?.precision ?? 2);
   const noTrade = basis && setup && progress ? magicNoTrade(basis, setup, progress.state) : null;
+  const when = basis && setup && progress ? magicZoneWhen(basis, setup, progress.state, entry) : null;
   // The score was tested with every larger frame present.
   const scoreOf = (item?: MagicSetup) => basis && item && view.input && !view.missing.length ? scoreMagicSetup(item, basis, view.input) : null;
   const rating = scoreOf(setup), weak = rating ? rating.score < weakScore : view.choice === 'main' && reading?.stance === 'avoid';
@@ -185,6 +187,7 @@ export function MagicCard({magic, progress, pinned, narrow, time, label, style}:
     {view.phase === 'ready' && !held && basis && reading && setup && progress && <>
       {noTrade ? <div className="magic-where" role="status"><b>No trade</b><span>{noTrade}</span></div>
         : <p className="magic-card-status" role="status" data-state={progress.state}><i aria-hidden="true"/>{magicProgressText(setup, progress.state)}</p>}
+      {when && <p className="magic-zone-when"><Clock size={14} aria-label="ได้เข้าตอนไหน"/><span>{when}</span></p>}
       {view.collapsed && answered && stale && <div className="magic-card-retry"><p className="magic-card-status" role="status">{'คำตอบเก่า · ' + answered.headline}</p>
         <button type="button" onClick={askAgain}>ถามใหม่</button></div>}
       {view.collapsed && answered && same && <p className="magic-card-status" role="status">{same}</p>}
