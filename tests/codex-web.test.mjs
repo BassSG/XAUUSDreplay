@@ -35,7 +35,7 @@ afterEach(async () => {
 const VPS = 'https://vps-box.tailnet.ts.net:8444';
 const opinion = {headline: 'เธฃเธญเธเนเธญเธ', summary: 'เธขเธฑเธเนเธกเนเธเธฃเธ', reasons: [], watch: ['H4 เธเธดเธ”เน€เธซเธเธทเธญ 2000'], caution: 'เธญเธขเนเธฒเนเธฅเนเธฃเธฒเธเธฒ'};
 const ready = {
-  service: 'xauusd-tv-codex-helper', version: '0.6.3', mode: 'codex', ready: true,
+  service: 'xauusd-tv-codex-helper', version: '0.6.4', mode: 'codex', ready: true,
   goldStrategies: ['legacy', 'h4-dual'],
   model: 'Sol 6.2 High', configuredModelId: REQUIRED_MODEL_ID, configuredEffort: REQUIRED_EFFORT,
   verificationScope: 'config_default', accountLocked: true, accountVerified: true, authType: REQUIRED_AUTH_TYPE, deviceId: 'dev_11223344',

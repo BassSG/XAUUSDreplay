@@ -585,12 +585,10 @@ function send(question: Question) {
   })();
 }
 
-const DUAL_RULE_LITERALS = new Set(['0.15', '0.25', '0.5', '1', '1.5', '2', '5', '10', '14', '20', '30', '50']);
-const DUAL_STRIP_IDENTIFIERS = /(?<![\d.,๐-๙])(?:H4|H1|D1|W1|M(?:1|5|15|30)|1D|4H|1H|1W|EMA\s*(?:20|50)|ATR\s*\(?14\)?|TP\s*2R)(?![\d.,๐-๙])/gi;
-const DUAL_PRICE_RANGE = /\d[\d,]*(?:\.\d+)?\s*(?:[-–—~/]|ถึง|\bto\b)\s*\d[\d,]*(?:\.\d+)?/i;
-const DUAL_PRICE_CUE = /(?:\$\s*\d|\d[\d,]*(?:\.\d+)?\s*(?:USD|\$|ดอลลาร์|เหรียญ)|(?:ราคา|เข้า(?:ที่)?|จุดเข้า|ระดับ|แนว|ที่|SL|TP|เป้า(?:หมาย)?)\s*[:=]?\s*\d[\d,]*(?:\.\d+)?(?!\s*(?:ATR|R\b|แท่ง|ช่อง|ปี|เท่า|แผน|ฝั่ง|หน่วย)))/i;
+const DUAL_ALLOWED_TERMS = /(?<![\p{L}\p{N}])(?:H4|H1|D1|W1|M(?:1|5|15|30)|1D|4H|1H|1W|EMA\s*(?:20|50)|ATR\s*\(?14\)?|TP\s*2R|[+-]?\d+(?:\.\d+)?\s*(?:ATR|R|แท่ง|ปี|ช่อง|bars?|years?|y))(?![\p{N}A-Za-z])/giu;
+const THAI_SPOKEN_NUMBER = /(?:ศูนย์|หนึ่ง|สอง|สาม|สี่|ห้า|หก|เจ็ด|แปด|เก้า|เอ็ด|สิบ|ยี่สิบ|สามสิบ|สี่สิบ|ห้าสิบ|หกสิบ|เจ็ดสิบ|แปดสิบ|เก้าสิบ)(?:\s*(?:ล้าน|แสน|หมื่น|พัน|ร้อย|สิบ)\s*(?:ศูนย์|หนึ่ง|สอง|สาม|สี่|ห้า|หก|เจ็ด|แปด|เก้า|เอ็ด|ยี่สิบ|สามสิบ|สี่สิบ|ห้าสิบ|หกสิบ|เจ็ดสิบ|แปดสิบ|เก้าสิบ)?)+/iu;
 
-/** Client-side mirror of opinion.mjs: h4-dual AI text must never contain price numbers, only rule names/constants. */
+/** Client-side mirror: only an identifier or explicitly unit-qualified rule term may retain digits. */
 export function verifyDualOpinionText(opinion: CodexOpinion, plan: GoldPlan): boolean {
   const allowSell = Array.isArray(plan.options) && plan.options.some(opt => opt.side === 'short');
   const blocked = allowSell
@@ -599,10 +597,9 @@ export function verifyDualOpinionText(opinion: CodexOpinion, plan: GoldPlan): bo
   const check = (text: string) => {
     const clean = text.replace(/\s+/g, ' ').trim();
     if (!clean || blocked.test(clean)) return false;
-    const normalized = clean.replace(/[๐-๙]/g, digit => String('๐๑๒๓๔๕๖๗๘๙'.indexOf(digit)));
-    const plain = normalized.replace(DUAL_STRIP_IDENTIFIERS, ' ');
-    if (DUAL_PRICE_RANGE.test(plain) || DUAL_PRICE_CUE.test(plain)) return false;
-    return (plain.match(/\d[\d,]*(?:\.\d+)?/g) ?? []).every(found => !found.includes(',') && DUAL_RULE_LITERALS.has(found));
+    const normalized = clean.normalize('NFKC').replace(/[๐-๙]/g, digit => String('๐๑๒๓๔๕๖๗๘๙'.indexOf(digit)));
+    if (THAI_SPOKEN_NUMBER.test(normalized)) return false;
+    return !normalized.replace(DUAL_ALLOWED_TERMS, ' ').match(/\p{N}/u);
   };
   return check(opinion.headline)
     && check(opinion.summary)

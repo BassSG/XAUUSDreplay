@@ -20,7 +20,7 @@ async function fakeFetch(url, options = {}) {
   if (path === '/api/codex/pair') return json({ok: true, deviceId: 'dev_' + String(++vps.devices).padStart(8, '0'), label: 'Browser', ...model});
   if (path === '/api/codex/status') return vps.revoked ? json({error: 'device_revoked', message: 'อุปกรณ์นี้ถูกเพิกถอนแล้ว'}, 401)
     : json({
-      service: 'xauusd-tv-codex-helper', version: vps.oldVersion ? '0.6.1' : '0.6.3', mode: 'codex', ready: true,
+      service: 'xauusd-tv-codex-helper', version: vps.oldVersion ? '0.6.1' : '0.6.4', mode: 'codex', ready: true,
       ...(vps.oldVersion ? {} : {goldStrategies: ['legacy', 'h4-dual']}),
       ...model, ...runtime,
     });
@@ -833,12 +833,14 @@ test('gold: a device without a pairing sees the form at once, also before the fi
   assert.equal(vps.asks.length, 0);
 });
 
-test('gold: a Replay press does not wait for the live quote', async () => {
+test('gold: a Replay press with no H4 opening data reports data and does not invent a Codex question', async () => {
   await pair();
   const chart = await open(kinds.gold);
   await chart.feed({key: 'live-replay', symbol: 'XAUUSD', timeframeSeconds: H4, calendar: 'eightcap', settling: true});
   await chart.press('replay');
-  await asked(1);
+  await until(() => plan.edge.plan?.state === 'data', 'missing H4 opening data');
+  assert.match(kinds.gold.card(false), /ไม่มีข้อมูลแท่งย่อยของแท่ง H4 รอบนี้/);
+  assert.equal(vps.asks.length, 0, 'Codex cannot be asked to explain a plan without a supported entry price');
 });
 
 test('gold: an answer already given is shown on the other timeframes, and an unpair clears it on all of them', async () => {

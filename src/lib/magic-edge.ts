@@ -231,28 +231,54 @@ export function magicEdgeBars(source: MagicEdgeSource, now: number, chart?: Char
   const last = h4.at(-1);
   if (last && chart && chart.seconds <= H4 && chart.bars.length) {
     const from = last.time + H4;
-    let start = chart.bars.length;
-    while (start && chart.bars[start - 1].time >= from) start--;
+    const expectedOpen = nextH4OpenAt(from);
+    const directOpen = source.h4.find(bar => bar.time === expectedOpen && bar.time <= now);
+    const chartOpen = chart.seconds === H4
+      ? chart.bars.find(bar => bar.time === expectedOpen && bar.time <= now)
+      : undefined;
+    const firstAtOrAfterOpen = chart.seconds < H4
+      ? chart.bars.find(bar => bar.time >= expectedOpen)
+      : undefined;
+    const firstSubBar = firstAtOrAfterOpen?.time === expectedOpen ? firstAtOrAfterOpen : undefined;
+    const openBar = directOpen ?? chartOpen ?? firstSubBar;
+    let start = chart.bars.findIndex(bar => bar.time >= expectedOpen);
+    if (start < 0) start = chart.bars.length;
     // Sub-bars in Replay are strictly cut at closed sub-bar completion so no future OHLC can leak.
-    const aligned = start > 0 || chart.bars[0].time === from;
-    const eligible = aligned
-      ? chart.bars.slice(start).filter(bar => (!chart.live && chart.seconds < H4) ? bar.time + chart.seconds <= now : bar.time <= now)
+    const afterExpectedOpen = chart.bars.slice(start).filter(bar => bar.time < expectedOpen + H4);
+    const eligible = chart.seconds < H4 && (openBar || afterExpectedOpen[0]?.time === expectedOpen)
+      ? afterExpectedOpen.filter(bar => bar.time + chart.seconds <= now)
       : [];
     const next = eligible.length ? aggregate(eligible, H4, 'eightcap') : [];
     next.forEach((bar, i) => {
       const newer = i < next.length - 1;
-      if (bar.time + H4 <= now && (!chart.live || newer || bar.time + H4 <= (chart.settled ?? now))) h4.push(plain(bar));
-      else if (!newer) forming = plain(bar);
+      const group = eligible.filter(item => item.time >= bar.time && item.time < bar.time + H4);
+      const complete = group.length === H4 / chart.seconds
+        && group.every((item, index) => item.time === bar.time + index * chart.seconds);
+      if (complete && bar.time + H4 <= now && (!chart.live || newer || bar.time + H4 <= (chart.settled ?? now))) h4.push(plain(bar));
+      else if (bar.time + H4 > now || !complete) {
+        // An actual H4 candle can supply only its open. Its in-progress OHLC may contain future Replay data.
+        const actual = source.h4.find(item => item.time === bar.time) ?? (chart.seconds === H4 ? chartOpen : undefined);
+        forming = {...plain(bar), open: actual?.open ?? group[0]?.open ?? bar.open};
+      }
     });
+    if (!forming && openBar) forming = {time: expectedOpen, open: openBar.open, high: openBar.open, low: openBar.open, close: openBar.open};
   }
   const latestClosed = h4.at(-1);
   let missingForming = false;
+  if (chart && last && chart.seconds <= H4) {
+    const expectedOpen = nextH4OpenAt(last.time + H4);
+    const hasDirectOpen = source.h4.some(bar => bar.time === expectedOpen) || chart.seconds === H4 && chart.bars.some(bar => bar.time === expectedOpen);
+    const firstObserved = chart.bars.find(bar => bar.time >= expectedOpen);
+    missingForming = Boolean(now > expectedOpen && !hasDirectOpen && (firstObserved
+      ? firstObserved.time !== expectedOpen
+      : !chart.live));
+  }
   if (chart && latestClosed && !forming) {
     const nextOpen = nextH4OpenAt(latestClosed.time + H4);
     if (!chart.live) {
-      missingForming = chart.seconds > H4 ? now > nextOpen : now >= nextOpen + chart.seconds;
+      missingForming ||= chart.seconds >= H4 ? now > nextOpen : now >= nextOpen + chart.seconds;
     } else if (chart.seconds > H4) {
-      missingForming = now > nextOpen;
+      missingForming ||= now > nextOpen;
     }
   }
   // A finished daily candle is exactly its H4 candles, so it never has to wait for the feed.

@@ -215,6 +215,33 @@ test('Issue 1b: when sub-bar source truly lacks forming bar data after entry ope
   }
 });
 
+test('Issue 1c: H4 opening price comes from the real H4 open or the exact scheduled first sub-bar, never a later minute', () => {
+  for (const side of ['long', 'short']) {
+    const fx = buildMay13Fixture(side);
+    const source = {h4: fx.h4.filter(b => b.time + H4 <= may13_1610_ICT), d1: fx.d1.filter(b => b.time + DAY <= may13_1610_ICT)};
+    const expectedOpen = fx.entry;
+    const actualH4Open = makeBar(formingT, expectedOpen, expectedOpen + 300, expectedOpen - 300, expectedOpen + 250);
+    const past = makeBar(formingT - 60, expectedOpen, expectedOpen + 1, expectedOpen - 1, expectedOpen);
+    const later = makeBar(formingT + 60, expectedOpen + (side === 'long' ? 8 : -8), expectedOpen + 11, expectedOpen - 11, expectedOpen + (side === 'long' ? 9 : -9));
+    const h4Source = {...source, h4: [...source.h4, actualH4Open]};
+
+    // The actual H4 high/low/close are intentionally extreme and must never leak into Replay.
+    const withH4 = magicEdgeBars(h4Source, may13_1610_ICT, {bars: [past, later], seconds: 60, live: false});
+    assert.equal(withH4.forming?.time, formingT, `${side} should retain the actual H4 timestamp`);
+    assert.equal(withH4.forming?.open, expectedOpen, `${side} should use actual H4 open, not the later M1 open`);
+    assert.equal(withH4.forming?.high, later.high, `${side} must use only closed sub-bar highs, not future H4 high`);
+    assert.equal(withH4.forming?.low, later.low, `${side} must use only closed sub-bar lows, not future H4 low`);
+    assert.equal(withH4.forming?.close, later.close, `${side} must use only closed sub-bar closes, not future H4 close`);
+
+    // Without an actual H4 candle, a sequence beginning at 16:01 is a gap, not a new H4 open.
+    const missing = magicEdgeBars(source, may13_1610_ICT, {bars: [past, later], seconds: 60, live: false});
+    assert.equal(missing.forming, undefined, `${side} must not aggregate a late first sub-bar`);
+    assert.equal(missing.missingForming, true, `${side} must expose missing forming data`);
+    const assessment = evaluateMagicEdge(missing, may13_1610_ICT);
+    assert.equal(assessment?.state, 'data', `${side} must not guess the entry price`);
+  }
+});
+
 // ============================================================================
 // ISSUE 2: History records the exact Gold Dual plan shown on the card.
 // ============================================================================
@@ -301,7 +328,14 @@ test('Issue 3: Paper Trade clears preview when entry bar hits SL or TP (Buy/Sell
     const slBar = makeBar(formingT, fx.entry, sell ? stop + 5 : fx.entry + 1, sell ? fx.entry - 1 : stop - 5, fx.entry);
     const h4Sl = fx.h4.map(b => b.time === formingT ? slBar : b);
     const midSl = advanceDualPaper(pendingState, h4Sl, fx.d1, may13_1610_ICT);
-    const cardSl = evaluateMagicEdge(magicEdgeBars({h4: h4Sl, d1: fx.d1}, may13_1610_ICT, {bars: [fx.h4[S], slBar], seconds: H4, live: false}), may13_1610_ICT);
+    const entryMinutes = bar => Array.from({length: 10}, (_, minute) => makeBar(
+      bar.time + minute * 60,
+      minute === 0 ? bar.open : bar.close,
+      minute === 0 ? bar.high : bar.close,
+      minute === 1 ? bar.low : bar.close,
+      bar.close,
+    ));
+    const cardSl = evaluateMagicEdge(magicEdgeBars({h4: h4Sl, d1: fx.d1}, may13_1610_ICT, {bars: entryMinutes(slBar), seconds: 60, live: false}), may13_1610_ICT);
 
     assert.equal(cardSl.main?.status === 'ready' && cardSl.main?.slot === 'breakout', false, `${side} card must drop stopped entry`);
     assert.equal(midSl.books.breakout.preview, undefined, `${side} paper trade must NOT keep preview after entry bar hits SL`);
@@ -418,7 +452,7 @@ test('Issue 4: Codex h4-dual rejects ANY price numbers in prose (server & client
       globalThis.fetch = async url => {
         const p = new URL(url).pathname;
         if (p.endsWith('/pair')) return new Response(JSON.stringify({ok: true, deviceId: 'dev_11223344', label: 'Test', configuredModelId: codexHelper.REQUIRED_MODEL_ID, configuredEffort: codexHelper.REQUIRED_EFFORT}), {status: 200});
-        if (p.endsWith('/status')) return new Response(JSON.stringify({service: 'xauusd-tv-codex-helper', version: '0.6.3', mode: 'codex', ready: true, goldStrategies: ['legacy', 'h4-dual'], configuredModelId: codexHelper.REQUIRED_MODEL_ID, configuredEffort: codexHelper.REQUIRED_EFFORT, accountLocked: true, accountVerified: true, authType: codexHelper.REQUIRED_AUTH_TYPE}), {status: 200});
+        if (p.endsWith('/status')) return new Response(JSON.stringify({service: 'xauusd-tv-codex-helper', version: '0.6.4', mode: 'codex', ready: true, goldStrategies: ['legacy', 'h4-dual'], configuredModelId: codexHelper.REQUIRED_MODEL_ID, configuredEffort: codexHelper.REQUIRED_EFFORT, accountLocked: true, accountVerified: true, authType: codexHelper.REQUIRED_AUTH_TYPE}), {status: 200});
         return new Response(JSON.stringify({...baseHeaders, opinion}), {status: 200});
       };
     };
@@ -445,4 +479,25 @@ test('Issue 4: Codex h4-dual rejects ANY price numbers in prose (server & client
   const legacyPlan = readPlan({state: 'wait', votes: 3, trigger: 2000, lastClosedAt: formingT, estimate: true, levels: {entry: 2000, stop: 1980, target: 2040}});
   const legacyGood = {headline: 'รอ H4 ปิดเหนือ 2000', summary: 'D1 ขึ้น 3/4 ข้อ ยังต้องรอ', reasons: ['เทรนด์ยังขึ้น'], watch: ['H4 ปิดเหนือ 2,000.00'], caution: 'ถ้าหลุด 1980 แผนจบ'};
   assert.equal(verifyOpinion(JSON.stringify(legacyGood), legacyPlan).headline, legacyGood.headline);
+});
+
+test('Issue 4b: h4-dual prose only allows named identifiers or explicitly unit-qualified rule numbers on both sides', () => {
+  const plan = readPlan({
+    strategy: 'h4-dual', state: 'go', regime: 'bull', votes: 4, trigger: 3040, lastClosedAt: formingT, estimate: false, price: 3045,
+    options: [{id: 'breakout-long', role: 'main', slot: 'breakout', side: 'long', status: 'ready', estimate: false,
+      riskR: 0.5, entry: 3040, stop: 2986.43, trailAtr: 5, condition: 'c', invalidation: 'i'}],
+  });
+  const allow = ['H4', 'เหนือ EMA20', 'ใช้ ATR14', 'เบรก 30 แท่ง', 'เลื่อน SL 5 ATR', 'เป้า 2R', 'ขาดทุน -1.5R', 'ข้อมูล 10 ปี'];
+  const reject = ['ทะลุ 50', 'ทะลุ ๕๐', 'ที่ ３０４０', 'แนว 30', '3040', '3,040.00', '3040-3050', 'ระดับ 30\u200b40', 'ราคา สามพันสี่สิบ'];
+  const reply = summary => ({stance: 'wait', choice: null, headline: 'รอ H4 ปิด', summary, reasons: ['ยึดกฎ'], watch: ['ติดตาม'], caution: 'ไม่ไล่ราคา'});
+  for (const text of allow) {
+    const value = reply(text);
+    assert.equal(verifyOpinion(JSON.stringify(value), plan).summary, text, `server should allow ${JSON.stringify(text)}`);
+    assert.equal(codexHelper.verifyDualOpinionText(value, plan), true, `web should allow ${JSON.stringify(text)}`);
+  }
+  for (const text of reject) {
+    const value = reply(text);
+    assert.throws(() => verifyOpinion(JSON.stringify(value), plan), {code: 'unverified_answer'}, `server should reject ${JSON.stringify(text)}`);
+    assert.equal(codexHelper.verifyDualOpinionText(value, plan), false, `web should reject ${JSON.stringify(text)}`);
+  }
 });

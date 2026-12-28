@@ -9,7 +9,7 @@ import {createNonceCache, exchangePairingCode, revokeDevice, verifyDeviceSignatu
 import {GOLD_STRATEGIES, HelperError, mockAnswer, planInstructions, planMessage, planSchema, readPlan, verifyOpinion} from './opinion.mjs';
 import {createSiwc, readJson, removeStale} from './siwc.mjs';
 
-export const SERVICE = 'xauusd-tv-codex-helper', VERSION = '0.6.3';
+export const SERVICE = 'xauusd-tv-codex-helper', VERSION = '0.6.4';
 /** The only websites that may ask this helper. They can pair, read status, unpair and ask, nothing else. */
 export const WEB_ORIGINS = ['https://basssg.github.io', 'http://127.0.0.1:5199', 'http://localhost:5199'];
 /** Used by the price feed that the live site depends on. */

@@ -11,7 +11,7 @@ import {
 const H4 = 14400;
 const calendar = [];
 for (let day = Date.parse('2023-01-03') / 86400000; calendar.length < 420; day++) if (paperTradingDay(day)) calendar.push(day);
-const slots = calendar.slice(300).flatMap(day => [0, 4, 8, 12, 16, 20].map(hour => brokerTimeToUtc(day * 86400 + hour * 3600)));
+const slots = calendar.slice(300).flatMap(day => [1, 5, 9, 13, 17, 21].map(hour => brokerTimeToUtc(day * 86400 + hour * 3600)));
 const daily = (step = 0.1, start = 100) => calendar.map((day, i) => {
   const close = start + i * step;
   return {time: brokerTimeToUtc(day * 86400), open: close, high: close + 1, low: close - 1, close};
@@ -274,12 +274,12 @@ test('rewinding Replay sees no future candles and every timeframe yields the ide
   }
 });
 
-test('a Live candle that is not settled yet stays forming; early holiday close counts once trading stops', () => {
+test('H4 live bars supply only the open; closed lower-timeframe bars close normally and early holiday close counts once trading stops', () => {
   const h4 = brokenUp(), bars = h4.slice(S - 3, S + 1).map(bar => ({...bar, volume: 0})), source = {h4: h4.slice(0, S), d1: daily()};
   const before = magicEdgeBars(source, closeAt(S) + 1, {bars, seconds: H4, live: true, settled: closeAt(S - 1)});
   assert.equal(before.h4.at(-1).time, slots[S - 1]);
-  assert.equal(before.forming.close, 103);
-  assert.equal(magicEdgeBars(source, closeAt(S) + 1, {bars, seconds: H4, live: true, settled: closeAt(S)}).h4.at(-1).time, slots[S]);
+  assert.equal(before.forming.close, before.forming.open, 'an H4 chart bar may supply only its open while lower-timeframe data is absent');
+  assert.equal(magicEdgeBars(source, closeAt(S) + 1, {bars, seconds: H4, live: true, settled: closeAt(S)}).h4.at(-1).time, slots[S - 1], 'an H4 candle cannot provide high/low/close, even after its feed marks it settled');
 
   const friday = slots.findIndex((time, i) => i > S && slots[i + 1] - time > 2 * 86400), d1 = daily(), now = closeAt(friday) + 86400;
   const src2 = {h4: flat().slice(0, friday), d1: d1.filter(bar => bar.time <= slots[friday - 6])};
@@ -288,8 +288,8 @@ test('a Live candle that is not settled yet stays forming; early holiday close c
   const open = magicEdgeBars(src2, now, {...chart, settled: mins.at(-1).time + 60});
   const closed = magicEdgeBars(src2, now, chart);
   assert.equal(open.h4.at(-1).time, slots[friday - 1]);
-  assert.equal(closed.h4.at(-1).time, slots[friday]);
-  assert.equal(closed.d1.length, open.d1.length + 1);
+  assert.equal(closed.h4.at(-1).time, slots[friday - 1], 'an incomplete early-close H4 bucket must not be counted as a closed signal bar');
+  assert.equal(closed.d1.length, open.d1.length, 'the incomplete H4 bucket cannot complete a daily signal bar');
 });
 
 test('tradingStopped, magicEdgeTooEarly, insufficient history and stale data checks', () => {
