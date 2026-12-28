@@ -205,10 +205,11 @@ export function MagicCard({magic, progress, pinned, narrow, time, label, entry, 
             : weak && <p className="magic-brief-score"><em>ยังไม่น่าเล่น</em></p>}
           {good && <p data-kind="good"><Check size={14} aria-label="ข้อดี"/>{good}</p>}
           {minus.length > 0 && <p data-kind="minus"><TriangleAlert size={14} aria-label="ข้อเสีย"/><span>{minus.join(' · ')}</span></p>}
-          <small>{!narrow && time + ' · '}{rating && 'คะแนนไม่ใช่โอกาสชนะ แบคเทสคะแนนสูงยังแค่เสมอตัว'}
-            {view.input?.symbol === 'XAUUSD' && ' แผนโซนของทองแบคเทสยังขาดทุน ' + (view.missing.length ? '· ' : 'กดปุ่มวิเศษเพื่อกลับแผนหลัก')}
-            {view.missing.length > 0 && 'โหลด ' + view.missing.join(' ') + ' ไม่ทัน ' + 'กดใหม่เพื่อเทียบให้ครบ'}
-            {ai ? ' · เข้า/SL/TP คำนวณจากกฎ Codex เปลี่ยนไม่ได้' : <> · แผนจากกฎ ไม่ใช่คำตอบ Codex{view.error && ' (' + view.error + ')'} <button type="button" onClick={plan.retry}>ถาม Codex</button></>}</small>
+          <small>{[!narrow && time, rating && 'คะแนนไม่ใช่โอกาสชนะ แบคเทสคะแนนสูงยังแค่เสมอตัว',
+            view.input?.symbol === 'XAUUSD' && 'แผนโซนของทองแบคเทสยังขาดทุน' + (view.missing.length ? '' : ' กดปุ่มวิเศษเพื่อกลับแผนหลัก'),
+            view.missing.length > 0 && 'โหลด ' + view.missing.join(' ') + ' ไม่ทัน กดใหม่เพื่อเทียบให้ครบ',
+            ai ? 'เข้า/SL/TP คำนวณจากกฎ Codex เปลี่ยนไม่ได้' : 'แผนจากกฎ ไม่ใช่คำตอบ Codex' + (view.error ? ' (' + view.error + ')' : '')]
+            .filter(Boolean).join(' · ')}{!ai && <> <button type="button" onClick={plan.retry}>ถาม Codex</button></>}</small>
         </div>
         <footer className="magic-actions">
           <button type="button" className="magic-pin" disabled={pinned} onClick={magic.onPin}>{pinned ? <Check size={15}/> : <Pin size={15}/>}{pinned ? 'อยู่บนกราฟแล้ว' : 'ตรึงลงกราฟ'}</button>

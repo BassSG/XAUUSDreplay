@@ -80,7 +80,7 @@ export function ChartAnalysisSummary({layer}: {layer: ChartAnalysisLayer}) {
   </button>;
 }
 
-export function ChartAnalysisBadge({layer, right}: {layer: ChartAnalysisLayer; right: number}) {
+export function ChartAnalysisBadge({layer, asOf, right}: {layer: ChartAnalysisLayer; asOf: number; right: number}) {
   const hasLines = Boolean(layer.desk ? layer.desk.lines.length
     : (layer.watchLevels?.length || layer.marks.length || layer.path.length));
   const toggleTitle = layer.desk
@@ -90,7 +90,7 @@ export function ChartAnalysisBadge({layer, right}: {layer: ChartAnalysisLayer; r
       : layer.hidden ? 'แสดงแผน AI' : 'ซ่อนแผน AI';
   return <div className="chart-analysis-badge" data-bias={layer.bias} data-status={layer.desk?.status} style={{right}}>
     <button type="button" onClick={layer.openDetails} title="ดูรายละเอียดการวิเคราะห์"
-      aria-label="ดูรายละเอียดการวิเคราะห์">AI · {biasLabels[layer.bias]} <time>{clock.format(layer.asOf * 1000)}</time></button>
+      aria-label="ดูรายละเอียดการวิเคราะห์">AI · {biasLabels[layer.bias]} <time>{clock.format(asOf * 1000)}</time></button>
     {hasLines ? <button type="button"
       onClick={layer.toggle} aria-pressed={!layer.hidden} title={toggleTitle} aria-label={toggleTitle}>
       {layer.hidden ? <EyeOff size={14}/> : <Eye size={14}/>}
