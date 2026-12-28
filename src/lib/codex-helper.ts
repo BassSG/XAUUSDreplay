@@ -5,6 +5,7 @@ import {z} from 'zod';
 import {magicReadingSchema, type MagicInput, type MagicReading} from './magic-plan.ts';
 import type {MagicBar} from './magic-plan.ts';
 import type {MagicEdge} from './magic-edge.ts';
+import {isGoldPracticeLeg} from './magic-real-use.ts';
 
 const service = 'xauusd-tv-codex-helper';
 const legacyStorageKey = 'xau-codex-vps-v1';
@@ -150,14 +151,14 @@ const DUAL_REASON_TEXT: Record<DualReasonCode, string> = {
   d1_bear_confirmed: 'D1 ปิดต่ำกว่า EMA50 และ EMA20 ต่ำกว่า EMA50 ยืนยันโหมดขาลง',
   d1_bear_unconfirmed: 'D1 ปิดไม่เหนือ EMA50 แต่ยังไม่ยืนยันขาลง',
   signal_ready_buy: 'แท่ง H4 ปิดยืนยันสัญญาณ Buy ตามกฎแล้ว',
-  signal_ready_sell: 'แท่ง H4 ปิดยืนยันสัญญาณ Sell ตามกฎแล้ว',
+  signal_ready_sell: 'แท่ง H4 ปิดยืนยันสัญญาณ Sell ตามกฎแล้ว (ไม้ซ้อม ไม่ใช้เงินจริง)',
   waiting_breakout_buy: 'แท่ง H4 ยังไม่ปิดเหนือกรอบเบรก 30 แท่งสำหรับแผน Buy',
   waiting_pullback_buy: 'แท่ง H4 ยังไม่ปิดยืนยันจังหวะย่อ EMA20 สำหรับแผน Buy',
-  waiting_breakout_sell: 'แท่ง H4 ยังไม่ปิดหลุดกรอบเบรก 30 แท่งสำหรับแผน Sell',
-  waiting_pullback_sell: 'แท่ง H4 ยังไม่ปิดยืนยันจังหวะเด้ง EMA20 สำหรับแผน Sell',
-  waiting_d1_bear_confirm: 'ฝั่ง Sell ยังต้องรอแท่ง D1 ยืนยันขาลงก่อน',
-  reversal_buy_available: 'มีแผนกลับตัว Buy ขนาดเล็กตามกฎเมื่อ H4 ปิดเหนือกรอบ 30 แท่ง',
-  sell_unproven_history: 'ฝั่ง Sell ย้อนหลัง 10 ปีราว -1.5R ยังไม่พิสูจน์ว่าทำกำไร',
+  waiting_breakout_sell: 'แท่ง H4 ยังไม่ปิดหลุดกรอบเบรก 30 แท่งสำหรับแผน Sell (ซ้อม)',
+  waiting_pullback_sell: 'แท่ง H4 ยังไม่ปิดยืนยันจังหวะเด้ง EMA20 สำหรับแผน Sell (ซ้อม)',
+  waiting_d1_bear_confirm: 'ฝั่ง Sell (ซ้อม) ยังต้องรอแท่ง D1 ยืนยันขาลงก่อน',
+  reversal_buy_available: 'มีแผนกลับตัว Buy (ซ้อม ไม่ใช้เงินจริง) ตามกฎเมื่อ H4 ปิดเหนือกรอบ 30 แท่ง',
+  sell_unproven_history: 'ฝั่ง Sell ย้อนหลัง มิ.ย. 2005–ธ.ค. 2026 ติดลบ −10.5R ใช้ซ้อมเท่านั้น',
   one_slot_system_open: 'มี 1 ช่องที่ระบบจำลองถือไม้อยู่ อีกช่องยังวางแผนเข้าใหม่ได้',
   both_slots_system_open: 'ทั้ง 2 ช่องมีไม้จำลองของระบบเปิดอยู่ กฎจึงยังไม่เปิดไม้ใหม่',
   estimate_until_close: 'ระดับราคาในแผนยังเป็นค่าประมาณจนกว่าแท่ง H4 จะปิดและเปิดแท่งถัดไป',
@@ -166,20 +167,20 @@ const DUAL_REASON_TEXT: Record<DualReasonCode, string> = {
 const DUAL_WATCH_TEXT: Record<DualWatchCode, string> = {
   follow_card_levels: 'ยึดจุดเข้า SL และทางออกจากตัวเลขในการ์ดของกฎ',
   wait_h4_close_buy: 'รอแท่ง H4 ปิดเหนือเงื่อนไขของแผน Buy โดยไม่นับไส้เทียน',
-  wait_h4_close_sell: 'รอแท่ง H4 ปิดใต้เงื่อนไขของแผน Sell โดยไม่นับไส้เทียน',
+  wait_h4_close_sell: 'รอแท่ง H4 ปิดใต้เงื่อนไขของแผน Sell (ซ้อม) โดยไม่นับไส้เทียน',
   wait_pullback_touch: 'รอราคาแตะผ่าน EMA20 แล้วค่อยรอแท่ง H4 ปิดยืนยัน',
   wait_d1_bear_confirm: 'รอแท่ง D1 ปิดยืนยันขาลง (ปิดต่ำกว่า EMA50 และ EMA20 ต่ำกว่า EMA50)',
   trail_exit_5atr: 'แผน Buy ออกด้วย Trail 5 ATR ตามแท่งปิด ไม่มีเป้า TP ตายตัว',
-  fixed_tp_2r: 'แผน Sell ใช้ SL 2 ATR และออกที่เป้าคงที่ TP 2R',
+  fixed_tp_2r: 'แผน Sell (ซ้อม) ใช้ SL 2 ATR และออกที่เป้าคงที่ TP 2R',
   check_min_risk_015atr: 'ตรวจว่าระยะเสี่ยงตอนเปิดแท่งมากกว่า 0.15 ATR ตามกฎ ไม่เช่นนั้นข้าม',
   wait_system_slot_close: 'รอไม้จำลองของระบบปิดอย่างน้อย 1 ช่องจึงจะมีแผนเข้าใหม่เพิ่ม',
-  enter_within_h4_window: 'ถ้าจะเข้าให้เข้าภายในกรอบแท่ง H4 รอบนี้ตามราคาในการ์ด',
+  enter_within_h4_window: 'ถ้าจะเข้าให้เข้าภายในเวลาตามที่การ์ดกำหนด (ไม่เกิน 2 แท่ง H4 หลังเปิดไม้)',
 };
 
 const DUAL_CAUTION_TEXT: Record<DualCautionCode, string> = {
-  no_chase_after_open: 'ห้ามไล่ราคาหากราคาวิ่งห่างจุดเปิดหรือพ้นกรอบแท่ง H4 รอบนี้',
+  no_chase_after_open: 'ห้ามไล่ราคาเมื่อเลยเวลาตามที่การ์ดกำหนด (เกิน 2 แท่ง H4 หลังเปิดไม้)',
   wick_does_not_confirm: 'ไส้เทียนแตะยังไม่นับเป็นสัญญาณ ต้องรอแท่ง H4 ปิดจริง',
-  sell_10y_unproven: 'ฝั่ง Sell 10 ปีราว -1.5R ยังไม่พิสูจน์ว่าทำกำไร และใช้ขนาดเสี่ยงเล็ก 0.25R',
+  sell_10y_unproven: 'ฝั่ง Sell ย้อนหลังติดลบ −10.5R ใช้ซ้อมเท่านั้น ไม่ใช้เงินจริง',
   system_position_not_user: 'ไม้จำลองของระบบไม่ใช่ไม้ที่คุณถืออยู่จริง ห้ามเข้าใจผิดว่าถืออยู่',
   skip_if_too_close_sl: 'หากแท่งถัดไปเปิดชิด SL เกินเกณฑ์ 0.15 ATR กฎให้ข้ามไม้นี้',
   wait_for_free_slot: 'ทั้ง 2 ช่องมีไม้จำลองของระบบเปิดอยู่ ยังไม่มีแผนเข้าใหม่ตามกฎ',
@@ -189,29 +190,41 @@ const DUAL_CAUTION_TEXT: Record<DualCautionCode, string> = {
 /** Maps closed h4-dual Codex codes into web-authored Thai copy so free model prose never reaches the UI. */
 export function formatDualCodexOpinion(
   opinion: DualCodexOpinion,
-  plan?: {regime?: string; options?: readonly {id: string; label?: string; side?: string; status?: string}[]},
+  plan?: {regime?: string; options?: readonly {id: string; label?: string; side?: string; kind?: string; status?: string}[]},
 ): RenderedCodexOpinion {
   const chosen = opinion.choice ? plan?.options?.find(opt => opt.id === opinion.choice) : undefined;
+  const practice = chosen ? isGoldPracticeLeg(chosen) : false;
   const label = chosen?.label ?? (chosen?.side === 'short' ? 'แผน Sell ตามกฎ' : chosen?.side === 'long' ? 'แผน Buy ตามกฎ' : undefined);
   const noOptions = Array.isArray(plan?.options) && plan.options.length === 0;
   let headline: string;
   let summary: string;
   if (opinion.stance === 'play' && label) {
-    headline = `พร้อมเข้า ${label}`;
-    summary = `Codex เห็นด้วยให้เล่นแผน ${label} ตามกฎ โดยยึดจุดเข้า SL และวิธีออกในการ์ด`;
+    if (practice) {
+      headline = `ซ้อมได้ · ${label}`;
+      summary = `Codex เห็นว่า ${label} เข้าเงื่อนไขตามกฎแล้ว แต่ขานี้ใช้ซ้อมเท่านั้น ไม่ใช้เงินจริง`;
+    } else {
+      headline = `พร้อมเข้า ${label}`;
+      summary = `Codex เห็นด้วยให้เล่นแผน ${label} ตามกฎ โดยยึดจุดเข้า SL และวิธีออกในการ์ด`;
+    }
   } else if (opinion.stance === 'avoid') {
-    headline = label ? `ชะลอไว้ก่อน · ${label}` : 'ชะลอไว้ก่อน ยังไม่เข้าในรอบนี้';
+    headline = label
+      ? `ชะลอไว้ก่อน · ${label}${practice ? ' (ซ้อม)' : ''}`
+      : 'ชะลอไว้ก่อน ยังไม่เข้าในรอบนี้';
     summary = label
-      ? `Codex แนะนำให้ชะลอแผน ${label} ไว้ก่อน โดยยังติดตามตัวเลขจากการ์ดของกฎได้`
+      ? (practice
+        ? `Codex แนะนำให้ชะลอแผน ${label} ไว้ก่อน (ไม้ซ้อม ไม่ใช้เงินจริง)`
+        : `Codex แนะนำให้ชะลอแผน ${label} ไว้ก่อน โดยยังติดตามตัวเลขจากการ์ดของกฎได้`)
       : 'Codex แนะนำให้ชะลอรอบนี้ไว้ก่อน แม้แผนจากกฎจะยังแสดงให้ติดตามได้';
   } else {
     headline = label
-      ? `รอเงื่อนไข · ${label}`
+      ? `${practice ? 'รอซ้อม' : 'รอเงื่อนไข'} · ${label}`
       : noOptions
         ? 'ทั้ง 2 ช่องมีไม้จำลองระบบ ยังไม่เปิดไม้ใหม่'
         : 'รอจังหวะตามกฎ ยังไม่เปิดไม้ใหม่';
     summary = label
-      ? `Codex แนะนำให้รอเงื่อนไขของแผน ${label} ให้ครบก่อน โดยยึดตัวเลขจากการ์ดของกฎ`
+      ? (practice
+        ? `Codex แนะนำให้รอเงื่อนไขของแผน ${label} ให้ครบก่อน (ไม้ซ้อม ไม่ใช้เงินจริง)`
+        : `Codex แนะนำให้รอเงื่อนไขของแผน ${label} ให้ครบก่อน โดยยึดตัวเลขจากการ์ดของกฎ`)
       : noOptions
         ? 'ทั้ง 2 ช่องมีไม้จำลองของระบบเปิดอยู่ ต้องรอปิดอย่างน้อย 1 ช่องก่อนมีแผนใหม่'
         : 'Codex แนะนำให้รอก่อน ยังไม่เปิดไม้ใหม่ในตอนนี้';
