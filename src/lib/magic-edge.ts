@@ -1,30 +1,197 @@
 import {aggregate, type Bar, type Drawing} from './engine.ts';
 import type {MagicBar} from './magic-plan.ts';
-import {atrValues, brokerTime, enters, expectedD1Day, paperMissingH4, paperTradingDay, trendVote} from './paper-trade.ts';
+import {brokerTime, expectedD1Day, paperMissingH4, paperTradingDay} from './paper-trade.ts';
 
 /**
- * The one gold plan that held up in the backtest: Buy only, while the daily trend is up, after an H4 candle
- * closes above the high of the 55 before it. SL is 2 ATR under that close, TP is a fixed 2R, one round at a time.
- * Results after costs are in magicEdgeRecord; the study is described in docs/magic-edge.md.
+ * XAU/USD H4 Dual-Plan engine (PORT_H4_DUAL from run-phase4-final.mjs):
+ * Two independent H4 channels (Breakout N=30 + Pullback EMA20), steered by closed D1 EMA50 / EMA20.
+ * - Bull (D1 close > D1 EMA50):
+ *   - Breakout slot (0.5R): H4 closes above highest high of prior 30 bars -> Buy, SL 2 ATR, Trail 5 ATR.
+ *   - Pullback slot (0.5R): lowest low of 5 bars ending at i < H4 EMA20, H4 closes > EMA20 and > prev high -> Buy, SL 2 ATR, Trail 5 ATR.
+ * - Bear confirmed (D1 close < D1 EMA50 and D1 EMA20 < D1 EMA50):
+ *   - Breakout slot (0.25R): H4 closes below lowest low of prior 30 bars -> Sell, SL 2 ATR, fixed TP 2R.
+ *   - Pullback slot (0.25R): highest high of 5 bars ending at i > H4 EMA20, H4 closes < EMA20 and < prev low -> Sell, SL 2 ATR, fixed TP 2R.
+ * - Bear (any D1 close <= D1 EMA50):
+ *   - Breakout slot reversal (0.25R): H4 closes above highest high of prior 30 bars -> Buy, SL 2 ATR, Trail 5 ATR.
+ * Closed candles only; entries fill at the next H4 open if risk > 0.15 * ATR(14).
  */
-const H4 = 14400, DAY = 86400, lookback = 55, trendBars = [20, 60, 120, 250];
-export const MAGIC_EDGE = {h4: 320, d1: 330, minH4: 130, minD1: 251, reward: 2, stopAtr: 2, votes: 3};
-export const magicEdgeRecord = {years: '2017–2026', trades: 189, win: 46, averageR: .29, losses: 6};
+const H4 = 14400, DAY = 86400;
 
-export type MagicEdgeState = 'data' | 'off' | 'wait' | 'go' | 'skip' | 'open' | 'done';
-export type MagicEdgeLevels = {signalTime: number; openedAt?: number; entry: number; stop: number; target: number};
-export type MagicEdge = {
-  state: MagicEdgeState; reason?: string;
-  /** How many of the four daily comparisons point up; three are needed. */
-  votes: number; trendUp: boolean; trendAbove?: number; trigger: number; levels?: MagicEdgeLevels;
-  /** Levels are only an estimate until the signal candle has closed. */
-  estimate?: boolean; validUntil?: number; result?: 'target' | 'stop'; lastClosedAt: number;
+export const GOLD_DUAL = {
+  breakoutLookback: 30,
+  pullbackWindow: 5,
+  h4Ema: 20,
+  d1EmaFast: 20,
+  d1EmaSlow: 50,
+  atrPeriod: 14,
+  stopAtr: 2,
+  trailAtr: 5,
+  sellReward: 2,
+  minRiskAtr: 0.15,
+  minD1Index: 55,
+  bullSlotRisk: 0.5,
+  bearSlotRisk: 0.25,
+  costFlat: 0.5,
+  costPct: 0.00015,
+  swapLong: 0.06,
+  swapShort: 0.01,
+} as const;
+
+export const MAGIC_EDGE = {
+  h4: 500,
+  d1: 330,
+  minH4: 50,
+  minD1: GOLD_DUAL.minD1Index + 1,
+  reward: GOLD_DUAL.sellReward,
+  stopAtr: GOLD_DUAL.stopAtr,
+  trailAtr: GOLD_DUAL.trailAtr,
+  lookback: GOLD_DUAL.breakoutLookback,
 };
+
+export const GOLD_SELL_NOTE = 'แผนสำรอง Sell 10 ปีราว -1.5R ยังไม่พิสูจน์ว่าทำกำไร';
+
+/** Verified self-run backtest record on merged-20261228.json (2017–7 Oct 2026 OOS; Sell -1.5R covers 2017–28 Dec 2026). */
+export const magicEdgeRecord = {
+  years: '2017–ต.ค. 2026',
+  trades: 589,
+  win: 32,
+  totalR: 91.0,
+  averageR: 0.15,
+  drawdownR: 12.3,
+  oldDrawdownR: 7.7,
+  sellTenYearR: -1.5,
+  losses: 21,
+};
+
+export type MagicEdgeState = 'data' | 'wait' | 'go' | 'open' | 'off' | 'skip' | 'done';
+export type GoldRegime = 'bull' | 'bear-confirmed' | 'bear-unconfirmed';
+export type GoldPlanSlot = 'breakout' | 'pullback';
+export type GoldPlanSide = 'long' | 'short';
+export type GoldPlanStatus = 'ready' | 'wait' | 'open';
+export type GoldPlanExit =
+  | {kind: 'trail'; trailAtr: number; trailStop?: number}
+  | {kind: 'tp'; rr: number; target: number};
+
+export type MagicEdgeLevels = {
+  signalTime: number;
+  openedAt?: number;
+  entry: number;
+  stop: number;
+  target?: number;
+  trailAtr?: number;
+};
+
+export type MagicEdgePlanOption = {
+  id: string;
+  role: 'main' | 'alt';
+  slot: GoldPlanSlot;
+  kind: 'breakout' | 'pullback' | 'reversal';
+  label: string;
+  side: GoldPlanSide;
+  status: GoldPlanStatus;
+  /** Levels are estimated until the H4 confirmation bar closes and the next H4 opens. */
+  estimate: boolean;
+  riskR: number;
+  entry: number;
+  stop: number;
+  initialStop: number;
+  exit: GoldPlanExit;
+  condition: string;
+  invalidation: string;
+  invalidationLevel?: number;
+  trigger?: number;
+  triggerDir?: 'above' | 'below';
+  needsD1BearConfirm?: boolean;
+  needsPullbackTouch?: boolean;
+  signalTime?: number;
+  openedAt?: number;
+  validUntil?: number;
+  sellNote?: string;
+};
+
+export type MagicEdgeSlotEvent = {
+  slot: GoldPlanSlot;
+  kind: 'skip' | 'stop' | 'target';
+  side: GoldPlanSide;
+  at: number;
+};
+
+export type MagicEdge = {
+  state: MagicEdgeState;
+  reason?: string;
+  regime: GoldRegime;
+  trendUp: boolean;
+  bearConfirmed: boolean;
+  d1Close: number;
+  d1Ema20: number;
+  d1Ema50: number;
+  h4Close: number;
+  h4Ema20: number;
+  h4Atr14: number;
+  high30: number;
+  low30: number;
+  /** Primary trigger kept for display/back-compat; matches the active main plan when waiting. */
+  trigger: number;
+  trendAbove?: number;
+  /** Primary and backup plans (always at least 1 plan when data is ready; main + alt in every regime). */
+  main?: MagicEdgePlanOption;
+  alt?: MagicEdgePlanOption;
+  options: MagicEdgePlanOption[];
+  levels?: MagicEdgeLevels;
+  estimate?: boolean;
+  validUntil?: number;
+  result?: 'target' | 'stop';
+  lastEvent?: MagicEdgeSlotEvent;
+  lastClosedAt: number;
+};
+
 export type MagicEdgeSource = {h4: readonly MagicBar[]; d1: readonly MagicBar[]};
 type Chart = {bars: readonly Bar[]; seconds: number; settled?: number; live: boolean};
 
 const plain = ({time, open, high, low, close}: MagicBar): MagicBar => ({time, open, high, low, close});
 const brokerDay = (time: number) => Math.floor(brokerTime(time) / DAY);
+const fmt2 = (value: number) => value.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+
+/** Exponential moving average seeded at values[0], matching engine.mjs `ema`. */
+export function emaValues(values: readonly number[] | Float64Array, period: number): Float64Array {
+  const n = values.length, out = new Float64Array(n);
+  if (!n) return out;
+  const k = 2 / (period + 1);
+  let v = values[0];
+  for (let i = 0; i < n; i++) {
+    v += k * (values[i] - v);
+    out[i] = v;
+  }
+  return out;
+}
+
+/** Wilder ATR(14) matching engine.mjs `atr` bit-for-bit. */
+export function goldAtrValues(bars: readonly MagicBar[], period = GOLD_DUAL.atrPeriod): Float64Array {
+  const n = bars.length, out = new Float64Array(n);
+  if (!n) return out;
+  let v = bars[0].high - bars[0].low;
+  for (let i = 0; i < n; i++) {
+    const prev = i ? bars[i - 1].close : bars[0].open;
+    const tr = Math.max(bars[i].high, prev) - Math.min(bars[i].low, prev);
+    v = i < period ? (v * i + tr) / (i + 1) : v + (tr - v) / period;
+    out[i] = v;
+  }
+  return out;
+}
+
+/** Rolling highest/lowest of the `period` values ending at index `i` inclusive, matching engine.mjs `roll`. */
+export function rollingExtremum(values: readonly number[] | Float64Array, period: number, max: boolean): Float64Array {
+  const n = values.length, out = new Float64Array(n).fill(Number.NaN);
+  const q: number[] = [];
+  let head = 0;
+  for (let i = 0; i < n; i++) {
+    while (q.length > head && (max ? values[q[q.length - 1]] <= values[i] : values[q[q.length - 1]] >= values[i])) q.pop();
+    q.push(i);
+    if (q[head] <= i - period) head++;
+    if (i >= period - 1) out[i] = values[q[head]];
+  }
+  return out;
+}
 
 /** Closed candles by `now`, continued from the open chart so the plan moves on without another download. */
 export function magicEdgeBars(source: MagicEdgeSource, now: number, chart?: Chart) {
@@ -48,8 +215,13 @@ export function magicEdgeBars(source: MagicEdgeSource, now: number, chart?: Char
   const lastDay = d1.length ? brokerDay(d1.at(-1)!.time) : Infinity, newest = h4.length ? brokerDay(h4.at(-1)!.time) : 0;
   let days: MagicBar[] = [], day = 0;
   const flush = () => {
-    if (days.length && (day < newest || brokerTime(days.at(-1)!.time) % DAY === DAY - H4)) d1.push({time: days[0].time - brokerTime(days[0].time) % DAY, open: days[0].open,
-      high: Math.max(...days.map(bar => bar.high)), low: Math.min(...days.map(bar => bar.low)), close: days.at(-1)!.close});
+    if (days.length && (day < newest || brokerTime(days.at(-1)!.time) % DAY === DAY - H4)) d1.push({
+      time: days[0].time - brokerTime(days[0].time) % DAY,
+      open: days[0].open,
+      high: Math.max(...days.map(bar => bar.high)),
+      low: Math.min(...days.map(bar => bar.low)),
+      close: days.at(-1)!.close,
+    });
     days = [];
   };
   if (newest > lastDay) for (const bar of h4.slice(-60)) {
@@ -75,59 +247,724 @@ export function magicEdgeOverdue(lastH4: number, now: number) {
   return now >= lastH4 + 2 * H4 && (paperMissingH4(lastH4, now) > 0 || paperTradingDay(brokerDay(lastH4 + H4)));
 }
 
-export function evaluateMagicEdge({h4, d1, forming}: ReturnType<typeof magicEdgeBars>, now: number): MagicEdge | undefined {
-  if (h4.length < MAGIC_EDGE.minH4 || d1.length < MAGIC_EDGE.minD1) return;
-  const last = h4.length - 1, atr = atrValues(h4), clock = h4.map(bar => brokerTime(bar.time)), dayClock = d1.map(bar => brokerTime(bar.time));
-  const highest = (end: number) => { let high = -Infinity; for (let i = end - lookback; i < end; i++) high = Math.max(high, h4[i].high); return high; };
-  let di = -1, signal: MagicEdgeLevels | undefined, round: MagicEdgeLevels | undefined, ended: MagicEdge['result'];
-  const hit = (bar: MagicBar, levels: MagicEdgeLevels) => bar.low <= levels.stop ? 'stop' as const : bar.high >= levels.target ? 'target' as const : undefined;
-  const open = (from: MagicEdgeLevels, bar: MagicBar, range: number): MagicEdgeLevels | undefined => enters(bar.open, from.stop, range)
-    ? {...from, openedAt: bar.time, entry: bar.open, target: bar.open + MAGIC_EDGE.reward * (bar.open - from.stop)} : undefined;
-  for (let i = lookback; i <= last; i++) {
-    const bar = h4[i];
-    while (di + 1 < d1.length && dayClock[di + 1] + DAY <= clock[i] + H4) di++;
-    if (signal) { round = open(signal, bar, atr[i - 1]); signal = undefined; }
-    // Order inside a candle is unknown, so the stop always counts first.
-    if (round && hit(bar, round)) round = undefined;
-    if (!round && di >= 250 && trendVote(d1, di) >= 2 && Number.isFinite(atr[i]) && bar.close > highest(i)) {
-      const stop = bar.close - MAGIC_EDGE.stopAtr * atr[i];
-      signal = {signalTime: bar.time, entry: bar.close, stop, target: bar.close + MAGIC_EDGE.reward * (bar.close - stop)};
-    }
+// --- Core pure signal + position engine shared by live evaluation and parity backtest ---
+
+type SlotSignal = {
+  slot: GoldPlanSlot;
+  kind: 'breakout' | 'pullback' | 'reversal';
+  side: 1 | -1;
+  signalIndex: number;
+  signalTime: number;
+  signalClose: number;
+  stop: number;
+  atr: number;
+  riskR: number;
+  exit: {kind: 'trail'; trailAtr: number} | {kind: 'tp'; rr: number};
+};
+
+type OpenPosition = {
+  slot: GoldPlanSlot;
+  kind: 'breakout' | 'pullback' | 'reversal';
+  side: 1 | -1;
+  signalIndex: number;
+  signalTime: number;
+  openedIndex: number;
+  openedAt: number;
+  entry: number;
+  initialStop: number;
+  stop: number;
+  risk: number;
+  best: number;
+  riskR: number;
+  target?: number;
+  trailAtr?: number;
+};
+
+export type GoldDualTrade = {
+  slot: GoldPlanSlot;
+  kind: 'breakout' | 'pullback' | 'reversal';
+  side: 1 | -1;
+  signalIndex: number;
+  signalTime: number;
+  entryTime: number;
+  exitTime: number;
+  entry: number;
+  initialStop: number;
+  exitStop: number;
+  exitPrice: number;
+  risk: number;
+  riskR: number;
+  grossR: number;
+  costR: number;
+  netR: number;
+  weightedR: number;
+  reason: 'stop' | 'tp' | 'end';
+};
+
+type PreparedDual = {
+  h4: readonly MagicBar[];
+  d1: readonly MagicBar[];
+  h4Clock: Float64Array;
+  d1Clock: Float64Array;
+  h4ToD1: Int32Array;
+  d1Ema20: Float64Array;
+  d1Ema50: Float64Array;
+  h4Ema20: Float64Array;
+  h4Atr: Float64Array;
+  h4H30: Float64Array;
+  h4L30: Float64Array;
+  h4L5: Float64Array;
+  h4H5: Float64Array;
+};
+
+function prepareDual(h4: readonly MagicBar[], d1: readonly MagicBar[], clockMode: 'utc' | 'broker' = 'utc'): PreparedDual {
+  const toClock = clockMode === 'broker' ? (t: number) => t : brokerTime;
+  const h4Clock = Float64Array.from(h4, bar => toClock(bar.time));
+  const d1Clock = Float64Array.from(d1, bar => toClock(bar.time));
+  const h4ToD1 = new Int32Array(h4.length);
+  let di = -1;
+  for (let i = 0; i < h4.length; i++) {
+    const closedAt = h4Clock[i] + H4;
+    while (di + 1 < d1.length && d1Clock[di + 1] + DAY <= closedAt) di++;
+    h4ToD1[i] = di;
   }
-  if (di < 250) return;
-  const votes = trendBars.filter(n => d1[di].close > d1[di - n].close).length, trendUp = trendVote(d1, di) >= 2;
-  const trigger = highest(last + 1), base = {votes, trendUp, trigger, lastClosedAt: h4[last].time + H4};
-  if (!trendUp) Object.assign(base, {trendAbove: trendBars.map(n => d1[di + 1 - n].close).sort((a, b) => a - b)[MAGIC_EDGE.votes - 1]});
-  const stop = (reason: string): MagicEdge => ({...base, state: 'data', reason});
-  if (brokerDay(d1[di].time) < expectedD1Day(h4[last].time)) return stop('ยังขาดแท่ง D1 ล่าสุด');
-  if (paperMissingH4(h4[last].time, now) > 0) return stop('รอแท่ง H4 ล่าสุด');
-  let missing = 0;
-  for (let i = last - lookback + 1; i <= last; i++) missing += paperMissingH4(h4[i - 1].time, h4[i].time);
-  if (missing > 6) return stop('แท่ง H4 ขาดหลายช่วง');
-  if (signal) {
-    const entered = forming ? open(signal, forming, atr[last]) : signal;
-    if (!entered) return {...base, state: 'skip'};
-    ended = forming && hit(forming, entered);
-    return ended ? {...base, state: 'done', levels: entered, result: ended}
-      : {...base, state: 'go', levels: entered, estimate: !forming, validUntil: forming && forming.time + H4};
-  }
-  if (round) {
-    ended = forming && hit(forming, round);
-    return {...base, state: ended ? 'done' : 'open', levels: round, result: ended};
-  }
-  if (!trendUp) return {...base, state: 'off'};
-  const range = MAGIC_EDGE.stopAtr * atr[last];
-  return {...base, state: 'wait', estimate: true, levels: {signalTime: h4[last].time, entry: trigger, stop: trigger - range, target: trigger + MAGIC_EDGE.reward * range}};
+  const d1Close = Float64Array.from(d1, bar => bar.close);
+  const h4Close = Float64Array.from(h4, bar => bar.close);
+  const h4High = Float64Array.from(h4, bar => bar.high);
+  const h4Low = Float64Array.from(h4, bar => bar.low);
+  return {
+    h4, d1, h4Clock, d1Clock, h4ToD1,
+    d1Ema20: emaValues(d1Close, GOLD_DUAL.d1EmaFast),
+    d1Ema50: emaValues(d1Close, GOLD_DUAL.d1EmaSlow),
+    h4Ema20: emaValues(h4Close, GOLD_DUAL.h4Ema),
+    h4Atr: goldAtrValues(h4, GOLD_DUAL.atrPeriod),
+    h4H30: rollingExtremum(h4High, GOLD_DUAL.breakoutLookback, true),
+    h4L30: rollingExtremum(h4Low, GOLD_DUAL.breakoutLookback, false),
+    h4L5: rollingExtremum(h4Low, GOLD_DUAL.pullbackWindow, false),
+    h4H5: rollingExtremum(h4High, GOLD_DUAL.pullbackWindow, true),
+  };
 }
 
-export const magicEdgeGroup = (levels: MagicEdgeLevels) => 'magic-edge-' + levels.signalTime;
+function regimeAt(prep: PreparedDual, di: number): {reg: 0 | 1 | -1; bearConf: boolean} {
+  if (di < GOLD_DUAL.minD1Index || di >= prep.d1.length) return {reg: 0, bearConf: false};
+  const close = prep.d1[di].close, e20 = prep.d1Ema20[di], e50 = prep.d1Ema50[di];
+  if (close > e50) return {reg: 1, bearConf: false};
+  return {reg: -1, bearConf: close < e50 && e20 < e50};
+}
 
-/** Real chart objects for a confirmed plan. Replay hides future anchors, so there it is kept as levels. */
-export function magicEdgeDrawings(levels: MagicEdgeLevels, lastBarTime: number, seconds: number, replay: boolean,
-  scope: Partial<Pick<Drawing, 'scope' | 'chartPeriod'>> = {}, newId: () => string = () => crypto.randomUUID()): Drawing[] {
-  const base = () => ({id: newId(), group: magicEdgeGroup(levels), ...scope}), end = lastBarTime + seconds * 28;
-  if (!replay) return [{...base(), kind: 'long', style: {width: 1, fillOpacity: .18}, points: [{time: lastBarTime, price: levels.entry},
-    {time: end, price: levels.target}, {time: end, price: levels.stop}]}];
-  return ([['BUY', levels.entry, '#f3d082'], ['SL', levels.stop, '#ff8a94'], ['TP', levels.target, '#6fd6c0']] as const).map(([name, price, color]) =>
-    ({...base(), kind: 'hray', color, text: name + ' ' + price.toFixed(2), points: [{time: lastBarTime, price}], style: {width: 1, line: 'dashed'}}));
+/** Exact sigM1 (breakout slot, scaled by 0.5 for PORT_H4_DUAL) and sigM2 (pullback slot, scaled by 0.5). */
+function slotSignalAt(prep: PreparedDual, slot: GoldPlanSlot, i: number): SlotSignal | null {
+  if (i < GOLD_DUAL.breakoutLookback) return null;
+  const di = prep.h4ToD1[i];
+  const {reg, bearConf} = regimeAt(prep, di);
+  if (reg === 0) return null;
+  const bar = prep.h4[i], atr = prep.h4Atr[i];
+  if (!Number.isFinite(atr) || !(atr > 0)) return null;
+
+  if (slot === 'breakout') {
+    const h30Prev = prep.h4H30[i - 1], l30Prev = prep.h4L30[i - 1];
+    if (reg === 1 && bar.close > h30Prev) {
+      return {
+        slot, kind: 'breakout', side: 1, signalIndex: i, signalTime: bar.time, signalClose: bar.close,
+        stop: bar.close - GOLD_DUAL.stopAtr * atr, atr, riskR: GOLD_DUAL.bullSlotRisk,
+        exit: {kind: 'trail', trailAtr: GOLD_DUAL.trailAtr},
+      };
+    }
+    if (reg === -1) {
+      if (bearConf && bar.close < l30Prev) {
+        return {
+          slot, kind: 'breakout', side: -1, signalIndex: i, signalTime: bar.time, signalClose: bar.close,
+          stop: bar.close + GOLD_DUAL.stopAtr * atr, atr, riskR: GOLD_DUAL.bearSlotRisk,
+          exit: {kind: 'tp', rr: GOLD_DUAL.sellReward},
+        };
+      }
+      if (bar.close > h30Prev) {
+        return {
+          slot, kind: 'reversal', side: 1, signalIndex: i, signalTime: bar.time, signalClose: bar.close,
+          stop: bar.close - GOLD_DUAL.stopAtr * atr, atr, riskR: GOLD_DUAL.bearSlotRisk,
+          exit: {kind: 'trail', trailAtr: GOLD_DUAL.trailAtr},
+        };
+      }
+    }
+    return null;
+  }
+
+  // Pullback slot (sigM2)
+  const e20 = prep.h4Ema20[i];
+  if (reg === 1 && prep.h4L5[i] < e20 && bar.close > e20 && bar.close > prep.h4[i - 1].high) {
+    return {
+      slot, kind: 'pullback', side: 1, signalIndex: i, signalTime: bar.time, signalClose: bar.close,
+      stop: bar.close - GOLD_DUAL.stopAtr * atr, atr, riskR: GOLD_DUAL.bullSlotRisk,
+      exit: {kind: 'trail', trailAtr: GOLD_DUAL.trailAtr},
+    };
+  }
+  if (reg === -1 && bearConf && prep.h4H5[i] > e20 && bar.close < e20 && bar.close < prep.h4[i - 1].low) {
+    return {
+      slot, kind: 'pullback', side: -1, signalIndex: i, signalTime: bar.time, signalClose: bar.close,
+      stop: bar.close + GOLD_DUAL.stopAtr * atr, atr, riskR: GOLD_DUAL.bearSlotRisk,
+      exit: {kind: 'tp', rr: GOLD_DUAL.sellReward},
+    };
+  }
+  return null;
+}
+
+function tryOpenPosition(sig: SlotSignal, bar: MagicBar, index: number): OpenPosition | null {
+  const entry = bar.open;
+  const risk = sig.side * (entry - sig.stop);
+  if (!(risk > GOLD_DUAL.minRiskAtr * sig.atr)) return null;
+  return {
+    slot: sig.slot,
+    kind: sig.kind,
+    side: sig.side,
+    signalIndex: sig.signalIndex,
+    signalTime: sig.signalTime,
+    openedIndex: index,
+    openedAt: bar.time,
+    entry,
+    initialStop: sig.stop,
+    stop: sig.stop,
+    risk,
+    best: entry,
+    riskR: sig.riskR,
+    target: sig.exit.kind === 'tp' ? entry + sig.side * sig.exit.rr * risk : undefined,
+    trailAtr: sig.exit.kind === 'trail' ? sig.exit.trailAtr : undefined,
+  };
+}
+
+function checkExitOnBar(pos: OpenPosition, bar: MagicBar, isEntryBar: boolean): {reason: 'stop' | 'tp'; price: number} | null {
+  if (pos.side > 0 ? bar.low <= pos.stop : bar.high >= pos.stop) {
+    const gapThrough = pos.side * (bar.open - pos.stop) < 0 && !isEntryBar;
+    return {reason: 'stop', price: gapThrough ? bar.open : pos.stop};
+  }
+  if (pos.target !== undefined) {
+    const favorable = pos.side > 0 ? bar.high : bar.low;
+    if (pos.side * (favorable - pos.target) >= 0) return {reason: 'tp', price: pos.target};
+  }
+  return null;
+}
+
+function updateTrailAfterBar(pos: OpenPosition, bar: MagicBar, atr: number) {
+  pos.best = pos.side > 0 ? Math.max(pos.best, bar.high) : Math.min(pos.best, bar.low);
+  if (pos.trailAtr !== undefined && Number.isFinite(atr)) {
+    const candidate = pos.best - pos.side * pos.trailAtr * atr;
+    pos.stop = pos.side > 0 ? Math.max(pos.stop, candidate) : Math.min(pos.stop, candidate);
+  }
+}
+
+function tradeCostR(entry: number, side: 1 | -1, risk: number, openClock: number, closeClock: number): number {
+  const nights = Math.max(0, Math.floor(closeClock / DAY) - Math.floor(openClock / DAY));
+  const spread = Math.max(GOLD_DUAL.costFlat, GOLD_DUAL.costPct * entry);
+  const swap = entry * (side > 0 ? GOLD_DUAL.swapLong : GOLD_DUAL.swapShort) * nights / 365;
+  return (spread + swap) / risk;
+}
+
+/**
+ * Pure backtest runner using the exact same signal and exit logic as `evaluateMagicEdge`.
+ * Matches `run-phase4-final.mjs` (`sigM1`, `sigM2`, `runFlex`, `PORT_H4_DUAL`) trade-for-trade.
+ */
+export function backtestGoldDual(
+  h4: readonly MagicBar[],
+  d1: readonly MagicBar[],
+  options: {from: number; to: number; clock?: 'utc' | 'broker'; minStartIndex?: number},
+): {breakout: GoldDualTrade[]; pullback: GoldDualTrade[]; all: GoldDualTrade[]} {
+  const prep = prepareDual(h4, d1, options.clock ?? 'utc');
+  const minStart = options.minStartIndex ?? 300;
+  let first = 0;
+  {
+    let hi = h4.length;
+    while (first < hi) {
+      const mid = (first + hi) >> 1;
+      if (prep.h4Clock[mid] + H4 >= options.from) hi = mid;
+      else first = mid + 1;
+    }
+  }
+  const start = Math.max(first, minStart);
+
+  const runSlot = (slot: GoldPlanSlot): GoldDualTrade[] => {
+    const trades: GoldDualTrade[] = [];
+    for (let i = start; i < h4.length - 1 && prep.h4Clock[i] + H4 < options.to; i++) {
+      const sig = slotSignalAt(prep, slot, i);
+      if (!sig) continue;
+      const j0 = i + 1;
+      if (j0 >= h4.length) break;
+      const pos = tryOpenPosition(sig, h4[j0], j0);
+      if (!pos) continue;
+      let j = j0, reason: 'stop' | 'tp' | 'end' = 'end', exitPrice = h4[h4.length - 1].close;
+      for (; j < h4.length; j++) {
+        const hit = checkExitOnBar(pos, h4[j], j === j0);
+        if (hit) { reason = hit.reason; exitPrice = hit.price; break; }
+        updateTrailAfterBar(pos, h4[j], prep.h4Atr[j]);
+      }
+      if (j >= h4.length) { j = h4.length - 1; exitPrice = h4[j].close; }
+      const grossR = pos.side * (exitPrice - pos.entry) / pos.risk;
+      const costR = tradeCostR(pos.entry, pos.side, pos.risk, prep.h4Clock[j0], prep.h4Clock[j]);
+      const netR = grossR - costR;
+      trades.push({
+        slot, kind: pos.kind, side: pos.side, signalIndex: i, signalTime: sig.signalTime,
+        entryTime: h4[j0].time, exitTime: h4[j].time, entry: pos.entry,
+        initialStop: pos.initialStop, exitStop: pos.stop, exitPrice,
+        risk: pos.risk, riskR: pos.riskR, grossR, costR, netR, weightedR: netR * pos.riskR, reason,
+      });
+      // Next signal evaluation starts at the exit bar's close, matching runFlex (`i = j - 1`).
+      i = j - 1;
+    }
+    return trades;
+  };
+
+  const breakout = runSlot('breakout');
+  const pullback = runSlot('pullback');
+  const all = [...breakout, ...pullback].sort((a, b) => a.exitTime - b.exitTime || a.entryTime - b.entryTime);
+  return {breakout, pullback, all};
+}
+
+// --- Live / Replay plan evaluation ---
+
+type SlotLiveState = {
+  pending: SlotSignal | null;
+  open: OpenPosition | null;
+  lastEvent?: MagicEdgeSlotEvent;
+};
+
+function simulateSlotLive(prep: PreparedDual, slot: GoldPlanSlot): SlotLiveState {
+  let pending: SlotSignal | null = null;
+  let open: OpenPosition | null = null;
+  let lastEvent: MagicEdgeSlotEvent | undefined;
+  const last = prep.h4.length - 1;
+
+  for (let i = GOLD_DUAL.breakoutLookback; i <= last; i++) {
+    const bar = prep.h4[i];
+    if (pending) {
+      const opened = tryOpenPosition(pending, bar, i);
+      if (opened) open = opened;
+      else lastEvent = {slot, kind: 'skip', side: pending.side > 0 ? 'long' : 'short', at: bar.time};
+      pending = null;
+    }
+    if (open) {
+      const hit = checkExitOnBar(open, bar, open.openedIndex === i);
+      if (hit) {
+        lastEvent = {slot, kind: hit.reason === 'tp' ? 'target' : 'stop', side: open.side > 0 ? 'long' : 'short', at: bar.time};
+        open = null;
+      } else {
+        updateTrailAfterBar(open, bar, prep.h4Atr[i]);
+      }
+    }
+    if (!open) {
+      const sig = slotSignalAt(prep, slot, i);
+      if (sig) pending = sig;
+    }
+  }
+  return {pending, open, lastEvent};
+}
+
+function optionLabel(kind: MagicEdgePlanOption['kind'], side: GoldPlanSide): string {
+  if (kind === 'reversal') return 'กลับตัว Buy (เบรก 30 แท่ง)';
+  if (kind === 'breakout') return side === 'long' ? 'เบรก 30 แท่ง Buy' : 'เบรกหลุด 30 แท่ง Sell';
+  return side === 'long' ? 'ย่อ EMA20 Buy' : 'เด้ง EMA20 Sell';
+}
+
+function fromActivePosition(pos: OpenPosition, role: 'main' | 'alt'): MagicEdgePlanOption {
+  const side: GoldPlanSide = pos.side > 0 ? 'long' : 'short';
+  const exit: GoldPlanExit = pos.target !== undefined
+    ? {kind: 'tp', rr: GOLD_DUAL.sellReward, target: pos.target}
+    : {kind: 'trail', trailAtr: pos.trailAtr ?? GOLD_DUAL.trailAtr, trailStop: pos.stop};
+  return {
+    id: `${pos.kind}-${side}`,
+    role,
+    slot: pos.slot,
+    kind: pos.kind,
+    label: optionLabel(pos.kind, side),
+    side,
+    status: 'open',
+    estimate: false,
+    riskR: pos.riskR,
+    entry: pos.entry,
+    stop: pos.stop,
+    initialStop: pos.initialStop,
+    exit,
+    condition: `ถือไม้ ${side === 'long' ? 'Buy' : 'Sell'} อยู่แล้ว · ห้ามไล่ราคา`,
+    invalidation: exit.kind === 'trail'
+      ? `ชน SL/Trail ที่ ${fmt2(pos.stop)} (SL เดิม ${fmt2(pos.initialStop)})`
+      : `ชน SL ที่ ${fmt2(pos.stop)} หรือถึง TP 2R ที่ ${fmt2(exit.target)}`,
+    invalidationLevel: pos.stop,
+    signalTime: pos.signalTime,
+    openedAt: pos.openedAt,
+    ...(side === 'short' ? {sellNote: GOLD_SELL_NOTE} : {}),
+  };
+}
+
+function fromReadySignal(
+  sig: SlotSignal,
+  forming: MagicBar | undefined,
+  role: 'main' | 'alt',
+): {option?: MagicEdgePlanOption; event?: MagicEdgeSlotEvent} {
+  const side: GoldPlanSide = sig.side > 0 ? 'long' : 'short';
+  if (forming) {
+    const opened = tryOpenPosition(sig, forming, -1);
+    if (!opened) return {event: {slot: sig.slot, kind: 'skip', side, at: forming.time}};
+    const hit = checkExitOnBar(opened, forming, true);
+    if (hit) return {event: {slot: sig.slot, kind: hit.reason === 'tp' ? 'target' : 'stop', side, at: forming.time}};
+    const exit: GoldPlanExit = opened.target !== undefined
+      ? {kind: 'tp', rr: GOLD_DUAL.sellReward, target: opened.target}
+      : {kind: 'trail', trailAtr: opened.trailAtr ?? GOLD_DUAL.trailAtr, trailStop: opened.stop};
+    return {
+      option: {
+        id: `${sig.kind}-${side}`,
+        role,
+        slot: sig.slot,
+        kind: sig.kind,
+        label: optionLabel(sig.kind, side),
+        side,
+        status: 'ready',
+        estimate: false,
+        riskR: sig.riskR,
+        entry: opened.entry,
+        stop: opened.stop,
+        initialStop: opened.initialStop,
+        exit,
+        condition: `H4 ปิดยืนยันแล้ว · เข้า ${side === 'long' ? 'Buy' : 'Sell'} แท่งเปิดรอบนี้`,
+        invalidation: `ชน SL ที่ ${fmt2(opened.stop)} · หมดแท่งนี้ไม่ไล่ราคา`,
+        invalidationLevel: opened.stop,
+        signalTime: sig.signalTime,
+        openedAt: forming.time,
+        validUntil: forming.time + H4,
+        ...(side === 'short' ? {sellNote: GOLD_SELL_NOTE} : {}),
+      },
+    };
+  }
+  const risk = sig.side * (sig.signalClose - sig.stop);
+  const exit: GoldPlanExit = sig.exit.kind === 'tp'
+    ? {kind: 'tp', rr: sig.exit.rr, target: sig.signalClose + sig.side * sig.exit.rr * risk}
+    : {kind: 'trail', trailAtr: sig.exit.trailAtr, trailStop: sig.stop};
+  return {
+    option: {
+      id: `${sig.kind}-${side}`,
+      role,
+      slot: sig.slot,
+      kind: sig.kind,
+      label: optionLabel(sig.kind, side),
+      side,
+      status: 'ready',
+      estimate: true,
+      riskR: sig.riskR,
+      entry: sig.signalClose,
+      stop: sig.stop,
+      initialStop: sig.stop,
+      exit,
+      condition: `H4 ปิดยืนยันแล้ว · รอเข้า ${side === 'long' ? 'Buy' : 'Sell'} ตอนแท่ง H4 ถัดไปเปิด`,
+      invalidation: `ถ้าแท่งเปิดชิด SL (${fmt2(sig.stop)}) เกิน 0.15 ATR ให้ข้ามไม้นี้`,
+      invalidationLevel: sig.stop,
+      signalTime: sig.signalTime,
+      ...(side === 'short' ? {sellNote: GOLD_SELL_NOTE} : {}),
+    },
+  };
+}
+
+export function evaluateMagicEdge(
+  {h4, d1, forming}: ReturnType<typeof magicEdgeBars>,
+  now: number,
+  options?: {clock?: 'utc' | 'broker'},
+): MagicEdge | undefined {
+  if (h4.length < MAGIC_EDGE.minH4 || d1.length < MAGIC_EDGE.minD1) return;
+  const prep = prepareDual(h4, d1, options?.clock ?? 'utc');
+  const last = h4.length - 1, di = prep.h4ToD1[last];
+  if (di < GOLD_DUAL.minD1Index) return;
+
+  const {reg, bearConf} = regimeAt(prep, di);
+  const regime: GoldRegime = reg === 1 ? 'bull' : bearConf ? 'bear-confirmed' : 'bear-unconfirmed';
+  const trendUp = reg === 1;
+  const d1Close = d1[di].close, d1Ema20 = prep.d1Ema20[di], d1Ema50 = prep.d1Ema50[di];
+  const lastBar = h4[last], h4Close = lastBar.close, h4Ema20 = prep.h4Ema20[last], h4Atr14 = prep.h4Atr[last];
+  const high30 = prep.h4H30[last], low30 = prep.h4L30[last];
+  const lastClosedAt = lastBar.time + H4;
+  const baseFields = {
+    regime, trendUp, bearConfirmed: bearConf,
+    d1Close, d1Ema20, d1Ema50, h4Close, h4Ema20, h4Atr14, high30, low30,
+    trigger: high30,
+    ...(trendUp ? {} : {trendAbove: d1Ema50}),
+    lastClosedAt,
+  };
+
+  const dataStop = (reason: string): MagicEdge => ({...baseFields, state: 'data', reason, options: []});
+  if (brokerDay(d1[di].time) < expectedD1Day(lastBar.time)) return dataStop('ยังขาดแท่ง D1 ล่าสุด');
+  if (paperMissingH4(lastBar.time, now) > 0) return dataStop('รอแท่ง H4 ล่าสุด');
+  let missing = 0;
+  for (let i = last - GOLD_DUAL.breakoutLookback + 1; i <= last; i++) missing += paperMissingH4(h4[i - 1].time, h4[i].time);
+  if (missing > 6) return dataStop('แท่ง H4 ขาดหลายช่วง');
+  if (![d1Close, d1Ema20, d1Ema50, h4Close, h4Ema20, h4Atr14, high30, low30].every(Number.isFinite) || !(h4Atr14 > 0)) {
+    return dataStop('ข้อมูลราคาหรือ ATR ไม่สมบูรณ์');
+  }
+
+  // Simulate both independent channels across closed H4 candles.
+  const slots: Record<GoldPlanSlot, SlotLiveState> = {
+    breakout: simulateSlotLive(prep, 'breakout'),
+    pullback: simulateSlotLive(prep, 'pullback'),
+  };
+
+  // Resolve forming candle for active/pending states in each slot.
+  const activeBySlot: Partial<Record<GoldPlanSlot, MagicEdgePlanOption>> = {};
+  let latestEvent: MagicEdgeSlotEvent | undefined = slots.breakout.lastEvent;
+  if (slots.pullback.lastEvent && (!latestEvent || slots.pullback.lastEvent.at > latestEvent.at)) {
+    latestEvent = slots.pullback.lastEvent;
+  }
+
+  for (const slot of ['breakout', 'pullback'] as const) {
+    const st = slots[slot];
+    if (st.pending) {
+      const resolved = fromReadySignal(st.pending, forming, 'main');
+      if (resolved.option) activeBySlot[slot] = resolved.option;
+      else if (resolved.event) latestEvent = resolved.event;
+    } else if (st.open) {
+      if (forming) {
+        const hit = checkExitOnBar(st.open, forming, false);
+        if (hit) {
+          latestEvent = {slot, kind: hit.reason === 'tp' ? 'target' : 'stop', side: st.open.side > 0 ? 'long' : 'short', at: forming.time};
+          continue;
+        }
+      }
+      activeBySlot[slot] = fromActivePosition(st.open, 'main');
+    }
+  }
+
+  // Last 4 closed H4 bars determine whether the 5-bar pullback touch condition is already satisfied on the next bar.
+  let minLow4 = Infinity, maxHigh4 = -Infinity;
+  for (let i = Math.max(0, last - 3); i <= last; i++) {
+    minLow4 = Math.min(minLow4, h4[i].low);
+    maxHigh4 = Math.max(maxHigh4, h4[i].high);
+  }
+  const refPrice = forming?.close ?? h4Close;
+  const slDist = GOLD_DUAL.stopAtr * h4Atr14;
+
+  // Helpers to build waiting plans with explicit estimated prices (never inventing fixed TP for Trail).
+  const waitBreakoutBuy = (reversal: boolean): MagicEdgePlanOption => ({
+    id: reversal ? 'reversal-long' : 'breakout-long',
+    role: 'main',
+    slot: 'breakout',
+    kind: reversal ? 'reversal' : 'breakout',
+    label: optionLabel(reversal ? 'reversal' : 'breakout', 'long'),
+    side: 'long',
+    status: 'wait',
+    estimate: true,
+    riskR: reversal ? GOLD_DUAL.bearSlotRisk : GOLD_DUAL.bullSlotRisk,
+    entry: high30,
+    stop: high30 - slDist,
+    initialStop: high30 - slDist,
+    exit: {kind: 'trail', trailAtr: GOLD_DUAL.trailAtr},
+    trigger: high30,
+    triggerDir: 'above',
+    condition: reversal
+      ? `รอ H4 ปิดเหนือ High 30 แท่ง (${fmt2(high30)}) เพื่อเข้า Buy กลับตัว (0.25R) ตอนเปิดแท่งถัดไป`
+      : `D1 ขาขึ้นอยู่แล้ว · รอ H4 ปิดเหนือ High 30 แท่ง (${fmt2(high30)}) แล้วเข้า Buy ตอนเปิดแท่งถัดไป`,
+    invalidation: reversal
+      ? `H4 ปิดหลุด Low 30 แท่ง (${fmt2(low30)}) หรือแท่งเปิดชิด SL เกิน 0.15 ATR`
+      : `D1 ปิดไม่เหนือ EMA50 (${fmt2(d1Ema50)}) หรือแท่งเปิดชิด SL เกิน 0.15 ATR`,
+    invalidationLevel: reversal ? low30 : d1Ema50,
+    signalTime: lastBar.time,
+  });
+
+  const waitPullbackBuy = (): MagicEdgePlanOption => {
+    const trig = Math.max(h4Ema20, lastBar.high);
+    const dipped = minLow4 < h4Ema20 || (forming ? forming.low < h4Ema20 : false);
+    return {
+      id: 'pullback-long',
+      role: 'main',
+      slot: 'pullback',
+      kind: 'pullback',
+      label: optionLabel('pullback', 'long'),
+      side: 'long',
+      status: 'wait',
+      estimate: true,
+      riskR: GOLD_DUAL.bullSlotRisk,
+      entry: trig,
+      stop: trig - slDist,
+      initialStop: trig - slDist,
+      exit: {kind: 'trail', trailAtr: GOLD_DUAL.trailAtr},
+      trigger: trig,
+      triggerDir: 'above',
+      needsPullbackTouch: !dipped,
+      condition: dipped
+        ? `ราคาเคยย่อใต้ EMA20 (${fmt2(h4Ema20)}) แล้ว · รอ H4 ปิดเหนือ ${fmt2(trig)} เพื่อเข้า Buy`
+        : `รอ H4 ย่อแตะใต้ EMA20 (${fmt2(h4Ema20)}) แล้วปิดคืนเหนือทั้ง EMA20 และ High แท่งก่อน (${fmt2(trig)})`,
+      invalidation: `D1 ปิดไม่เหนือ EMA50 (${fmt2(d1Ema50)}) หรือแท่งเปิดชิด SL เกิน 0.15 ATR`,
+      invalidationLevel: d1Ema50,
+      signalTime: lastBar.time,
+    };
+  };
+
+  const waitBreakoutSell = (needsD1Bear: boolean): MagicEdgePlanOption => ({
+    id: needsD1Bear ? 'breakout-short-wait-d1' : 'breakout-short',
+    role: 'main',
+    slot: 'breakout',
+    kind: 'breakout',
+    label: optionLabel('breakout', 'short'),
+    side: 'short',
+    status: 'wait',
+    estimate: true,
+    riskR: GOLD_DUAL.bearSlotRisk,
+    entry: low30,
+    stop: low30 + slDist,
+    initialStop: low30 + slDist,
+    exit: {kind: 'tp', rr: GOLD_DUAL.sellReward, target: low30 - GOLD_DUAL.sellReward * slDist},
+    trigger: low30,
+    triggerDir: 'below',
+    needsD1BearConfirm: needsD1Bear || undefined,
+    condition: needsD1Bear
+      ? `รอ D1 ยืนยันขาลง (EMA20 < EMA50 และปิดใต้ ${fmt2(d1Ema50)}) พร้อม H4 ปิดใต้ Low 30 แท่ง (${fmt2(low30)})`
+      : `D1 ขาลงยืนยันแล้ว · รอ H4 ปิดใต้ Low 30 แท่ง (${fmt2(low30)}) แล้วเข้า Sell (0.25R)`,
+    invalidation: `D1 ปิดเหนือ EMA50 (${fmt2(d1Ema50)}) หรือ D1 EMA20 กลับเหนือ EMA50`,
+    invalidationLevel: d1Ema50,
+    signalTime: lastBar.time,
+    sellNote: GOLD_SELL_NOTE,
+  });
+
+  const waitPullbackSell = (): MagicEdgePlanOption => {
+    const trig = Math.min(h4Ema20, lastBar.low);
+    const bounced = maxHigh4 > h4Ema20 || (forming ? forming.high > h4Ema20 : false);
+    return {
+      id: 'pullback-short',
+      role: 'main',
+      slot: 'pullback',
+      kind: 'pullback',
+      label: optionLabel('pullback', 'short'),
+      side: 'short',
+      status: 'wait',
+      estimate: true,
+      riskR: GOLD_DUAL.bearSlotRisk,
+      entry: trig,
+      stop: trig + slDist,
+      initialStop: trig + slDist,
+      exit: {kind: 'tp', rr: GOLD_DUAL.sellReward, target: trig - GOLD_DUAL.sellReward * slDist},
+      trigger: trig,
+      triggerDir: 'below',
+      needsPullbackTouch: !bounced,
+      condition: bounced
+        ? `ราคาเคยเด้งเหนือ EMA20 (${fmt2(h4Ema20)}) แล้ว · รอ H4 ปิดใต้ ${fmt2(trig)} เพื่อเข้า Sell (0.25R)`
+        : `รอ H4 เด้งเหนือ EMA20 (${fmt2(h4Ema20)}) แล้วปิดใต้ทั้ง EMA20 และ Low แท่งก่อน (${fmt2(trig)})`,
+      invalidation: `D1 ปิดเหนือ EMA50 (${fmt2(d1Ema50)}) หรือ D1 EMA20 กลับเหนือ EMA50`,
+      invalidationLevel: d1Ema50,
+      signalTime: lastBar.time,
+      sellNote: GOLD_SELL_NOTE,
+    };
+  };
+
+  // Assemble candidate options for the current regime.
+  const raw: MagicEdgePlanOption[] = [];
+  if (regime === 'bull') {
+    raw.push(activeBySlot.breakout ?? waitBreakoutBuy(false));
+    raw.push(activeBySlot.pullback ?? waitPullbackBuy());
+  } else if (regime === 'bear-confirmed') {
+    if (activeBySlot.breakout) raw.push(activeBySlot.breakout);
+    else {
+      raw.push(waitBreakoutSell(false));
+      raw.push(waitBreakoutBuy(true));
+    }
+    raw.push(activeBySlot.pullback ?? waitPullbackSell());
+  } else {
+    // bear-unconfirmed: D1 close <= EMA50 but EMA20 >= EMA50 (or exact tie).
+    raw.push(activeBySlot.breakout ?? waitBreakoutBuy(true));
+    raw.push(activeBySlot.pullback ?? waitBreakoutSell(true));
+  }
+
+  // Prioritize: ready > open > wait; then directly actionable over D1-gated; then nearer trigger.
+  const statusRank = (s: GoldPlanStatus) => s === 'ready' ? 3 : s === 'open' ? 2 : 1;
+  const waitScore = (o: MagicEdgePlanOption) => {
+    const dist = Math.abs((o.trigger ?? o.entry) - refPrice);
+    const penalty = (o.needsD1BearConfirm ? 1e6 : 0) + (o.needsPullbackTouch ? 500 : 0);
+    return dist + penalty;
+  };
+
+  const sorted = [...raw].sort((a, b) => {
+    const diff = statusRank(b.status) - statusRank(a.status);
+    if (diff !== 0) return diff;
+    if (a.status === 'wait' && b.status === 'wait') {
+      // In bear-confirmed waiting mode, prefer Sell as primary trend plan and Reversal Buy as backup.
+      if (regime === 'bear-confirmed' && a.side !== b.side) return a.side === 'short' ? -1 : 1;
+      return waitScore(a) - waitScore(b);
+    }
+    return a.slot === 'breakout' ? -1 : 1;
+  });
+
+  // Ensure main + alt show distinct sides when available in bear-confirmed mode (e.g. main Sell + alt Reversal Buy).
+  let ordered = sorted;
+  if (regime === 'bear-confirmed' && sorted.length >= 3 && sorted[0].status === 'wait') {
+    const mainSell = sorted.find(o => o.side === 'short')!;
+    const revBuy = sorted.find(o => o.side === 'long')!;
+    const secondSell = sorted.find(o => o !== mainSell && o !== revBuy)!;
+    ordered = [mainSell, revBuy, secondSell];
+  } else if (sorted.length >= 3 && sorted[0].side === 'short' && sorted[1].side === 'short' && sorted[1].status === 'wait') {
+    const opposite = sorted.find(o => o.side === 'long');
+    if (opposite) ordered = [sorted[0], opposite, ...sorted.filter(o => o !== sorted[0] && o !== opposite)];
+  }
+
+  const assigned: MagicEdgePlanOption[] = ordered.map((opt, idx) => ({...opt, role: idx === 0 ? 'main' : 'alt'}));
+  const main = assigned[0];
+  const alt = assigned[1];
+
+  const hasReady = assigned.some(o => o.status === 'ready');
+  const hasOpen = assigned.some(o => o.status === 'open');
+  const state: MagicEdgeState = hasReady ? 'go' : hasOpen ? 'open' : 'wait';
+
+  const toLevels = (opt: MagicEdgePlanOption): MagicEdgeLevels => ({
+    signalTime: opt.signalTime ?? lastBar.time,
+    openedAt: opt.openedAt,
+    entry: opt.entry,
+    stop: opt.stop,
+    ...(opt.exit.kind === 'tp' ? {target: opt.exit.target} : {trailAtr: opt.exit.trailAtr}),
+  });
+
+  return {
+    ...baseFields,
+    state,
+    trigger: main.trigger ?? main.entry,
+    main,
+    alt,
+    options: assigned,
+    levels: toLevels(main),
+    estimate: main.estimate,
+    validUntil: main.validUntil,
+    lastEvent: latestEvent,
+  };
+}
+
+export const magicEdgeGroup = (target: MagicEdgeLevels | MagicEdgePlanOption) =>
+  'id' in target ? `magic-edge-${target.id}-${target.signalTime ?? 'wait'}` : 'magic-edge-' + target.signalTime;
+
+/** Real chart objects for a confirmed plan. Never invents a fixed TP on Trail plans. */
+export function magicEdgeDrawings(
+  target: MagicEdgeLevels | MagicEdgePlanOption,
+  lastBarTime: number,
+  seconds: number,
+  replay: boolean,
+  scope: Partial<Pick<Drawing, 'scope' | 'chartPeriod'>> = {},
+  newId: () => string = () => crypto.randomUUID(),
+): Drawing[] {
+  const base = () => ({id: newId(), group: magicEdgeGroup(target), ...scope}), end = lastBarTime + seconds * 28;
+  const isOption = 'id' in target;
+  const side: GoldPlanSide = isOption ? target.side : 'long';
+  const entry = target.entry, stop = target.stop;
+  const tp = isOption ? (target.exit.kind === 'tp' ? target.exit.target : undefined) : target.target;
+  const trailAtr = isOption ? (target.exit.kind === 'trail' ? target.exit.trailAtr : undefined) : target.trailAtr;
+  const sideLabel = side === 'long' ? 'BUY' : 'SELL';
+
+  // Fixed-TP plan in Live uses the native long/short position box; Trail plans have no fixed TP so draw Entry + SL rays.
+  if (!replay && tp !== undefined) {
+    return [{
+      ...base(),
+      kind: side === 'long' ? 'long' : 'short',
+      style: {width: 1, fillOpacity: .18},
+      points: [{time: lastBarTime, price: entry}, {time: end, price: tp}, {time: end, price: stop}],
+    }];
+  }
+  const lines: [string, number, string][] = [
+    [sideLabel, entry, '#f3d082'],
+    [trailAtr ? `SL (Trail ${trailAtr} ATR)` : 'SL', stop, '#ff8a94'],
+    ...(tp !== undefined ? [['TP', tp, '#6fd6c0'] as [string, number, string]] : []),
+  ];
+  return lines.map(([name, price, color]) => ({
+    ...base(),
+    kind: 'hray',
+    color,
+    text: `${name} ${price.toFixed(2)}`,
+    points: [{time: lastBarTime, price}],
+    style: {width: 1, line: 'dashed'},
+  }));
 }

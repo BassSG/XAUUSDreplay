@@ -6,7 +6,7 @@ import {MAGIC_LIMITS, buildMagicBasis, magicTimeframe, repeatMagicReading, syste
 import {magicFramePeriods, magicInput} from './magic-source.ts';
 import {useMagicEdge} from './use-magic-edge.ts';
 import {CodexError, askZone, getPairedVps, isVpsPaired} from './codex-helper.ts';
-import {advancePaper, paperClosedH4, paperH4Aligned, paperNeedsD1, startPaper, type PaperState} from './paper-trade.ts';
+import {advanceAnyPaper, isDualPaperState, paperClosedH4, paperH4Aligned, paperNeedsD1, startDualPaper, type AnyPaperState} from './paper-trade.ts';
 
 const keptScopes = 8;
 const queueMs = 15000;
@@ -22,7 +22,7 @@ export type PaperFeed = {key: string; symbol: string; timeframeSeconds: number; 
   settling?: boolean};
 const paperBars = (bars: readonly Bar[], calendar?: ChartAnalysis['calendar']) =>
   calendar === 'utc' ? bars : bars.filter(bar => paperH4Aligned(bar.time));
-const paperSignature = (state: PaperState) => JSON.stringify([state.books, state.cursor, state.lastBarTime, state.h4.length, state.d1.length]);
+const paperSignature = (state: AnyPaperState) => JSON.stringify([state.version, state.books, state.cursor, state.lastBarTime, state.h4.length, state.d1.length]);
 
 export type MagicContextLoader = (period: AnalysisPeriod, chart: ChartAnalysis, signal: AbortSignal, need?: number) =>
   Promise<ChartAnalysisContextSource['bars']>;
@@ -52,20 +52,22 @@ export function useMagicPlan(scope: string, now: number, bars: readonly Bar[], c
   const paperKey = 'xau-paper-v2:' + (feed?.key ?? scope);
   const paperSymbol = feed?.symbol === 'XAUUSD';
   const paperLive = paperSymbol && feed.timeframeSeconds === 14400 && feed.active !== false;
-  const readPaper=(key:string):PaperState|undefined=>{try{const value=JSON.parse(localStorage.getItem(key)??'null');
-    return value?.version===2&&(value.mode==='live'||value.mode==='replay')&&value.symbol==='XAUUSD'&&Number.isFinite(value.startedAt)&&
-      Array.isArray(value.h4)&&Array.isArray(value.d1)&&Array.isArray(value.books?.single?.rounds)&&Array.isArray(value.books?.add2R?.rounds)?value as PaperState:undefined;}catch{return undefined;}};
-  const [paperEntry,setPaperEntry]=useState<{key:string;value?:PaperState}>(()=>({key:paperKey,value:readPaper(paperKey)}));
+  const readPaper=(key:string):AnyPaperState|undefined=>{try{const value=JSON.parse(localStorage.getItem(key)??'null');
+    if(!value||(value.mode!=='live'&&value.mode!=='replay')||value.symbol!=='XAUUSD'||!Number.isFinite(value.startedAt)||!Array.isArray(value.h4)||!Array.isArray(value.d1))return undefined;
+    if(value.version===2&&Array.isArray(value.books?.single?.rounds)&&Array.isArray(value.books?.add2R?.rounds))return value as AnyPaperState;
+    if(value.version===3&&value.strategy==='h4-dual'&&Array.isArray(value.books?.breakout?.rounds)&&Array.isArray(value.books?.pullback?.rounds))return value as AnyPaperState;
+    return undefined;}catch{return undefined;}};
+  const [paperEntry,setPaperEntry]=useState<{key:string;value?:AnyPaperState}>(()=>({key:paperKey,value:readPaper(paperKey)}));
   const paperKeyRef=useRef(paperKey);paperKeyRef.current=paperKey;
   const paperInputRef=useRef({now,bars,live:paperLive,settled:feed?.settledThrough,calendar:feed?.calendar});
   paperInputRef.current={now,bars,live:paperLive,settled:feed?.settledThrough,calendar:feed?.calendar};
   const paperStored=paperEntry.key===paperKey?paperEntry.value:undefined;
-  const setPaper=(value:PaperState|undefined)=>{if(paperKeyRef.current===paperKey)setPaperEntry({key:paperKey,value});};
+  const setPaper=(value:AnyPaperState|undefined)=>{if(paperKeyRef.current===paperKey)setPaperEntry({key:paperKey,value});};
   const [paperError, setPaperError] = useState('');
   const paperSource=useRef<{key:string;chart:ChartAnalysis;loadContext?:MagicContextLoader}|undefined>(undefined);
   const paperRefresh=useRef({id:'',at:0});
   const paperRequest=useRef(0);
-  const savePaper=(state:PaperState)=>{setPaper(state);try{localStorage.setItem(paperKey,JSON.stringify(state));}catch{setPaperError('บันทึกสถานะ Paper Trade ในเครื่องไม่ได้');}};
+  const savePaper=(state:AnyPaperState)=>{setPaper(state);try{localStorage.setItem(paperKey,JSON.stringify(state));}catch{setPaperError('บันทึกสถานะ Paper Trade ในเครื่องไม่ได้');}};
   const [views, setViews] = useState<Record<string, MagicView>>({});
   const stored = views[scope];
   // Rewinding Replay before the press must not show a plan from the future.
@@ -124,17 +126,19 @@ export function useMagicPlan(scope: string, now: number, bars: readonly Bar[], c
     const source=paperBars(h4Bars,chart.calendar);
     const completeH4=paperClosedH4(source,chart.asOf,live,settled);
     const completeD1=d1.filter(b=>b.time+86400<=chart.asOf);
-    if(completeH4.length<70||completeD1.length<251) {
-      setPaperError(`ข้อมูลยังไม่พอ · H4 ปิด ${completeH4.length}/70 · D1 ปิด ${completeD1.length}/251 · รอโหลดสักครู่แล้วกดอีกครั้ง`);return;
+    const saved=paperStored??readPaper(paperKey);
+    const needH4=saved&&!isDualPaperState(saved)?70:50, needD1=saved&&!isDualPaperState(saved)?251:56;
+    if(completeH4.length<needH4||completeD1.length<needD1) {
+      setPaperError(`ข้อมูลยังไม่พอ · H4 ปิด ${completeH4.length}/${needH4} · D1 ปิด ${completeD1.length}/${needD1} · รอโหลดสักครู่แล้วกดอีกครั้ง`);return;
     }
     paperSource.current={key:paperKey,chart,loadContext};paperRefresh.current={id:'',at:0};
-    const saved=paperStored??readPaper(paperKey);
     if(saved&&saved.mode===chart.mode&&chart.asOf>=saved.startedAt){
-      savePaper(advancePaper(saved,source,completeD1,chart.asOf,settled));return;
+      savePaper(advanceAnyPaper(saved,source,completeD1,chart.asOf,settled));return;
     }
     const startedAt=live?completeH4.at(-1)!.time+14400:chart.asOf;
-    const fresh=advancePaper(startPaper(chart.mode,'XAUUSD',startedAt,completeH4,completeD1),source,completeD1,chart.asOf,settled);
-    if(live&&fresh.books.single.stale){
+    const fresh=advanceAnyPaper(startDualPaper(chart.mode,'XAUUSD',startedAt,completeH4,completeD1),source,completeD1,chart.asOf,settled);
+    const stale=isDualPaperState(fresh)?fresh.books.breakout.stale:fresh.books.single.stale;
+    if(live&&stale){
       const latest=new Intl.DateTimeFormat('th-TH',{timeZone:'Asia/Bangkok',dateStyle:'short',timeStyle:'short'}).format(new Date(startedAt*1000));
       setPaperError(`ข้อมูล H4 Live เก่า · แท่งปิดล่าสุด ${latest} น. · งดเริ่มจนมีแท่งใหม่`);return;
     }
@@ -146,13 +150,13 @@ export function useMagicPlan(scope: string, now: number, bars: readonly Bar[], c
   const paperEarly=paperStored?.mode==='replay'&&now<paperStored.startedAt;
   // Also covers paused states and the render before the effect below: never show past the Replay position.
   const paperShown=useMemo(()=>paperStored?.mode!=='replay'||now>=paperStored.cursor?paperStored
-    :now>0?advancePaper(paperStored,[],[],now):undefined,[paperStored,now]);
+    :now>0?advanceAnyPaper(paperStored,[],[],now):undefined,[paperStored,now]);
   useEffect(()=>{
     const paper=paperStored;
     if(!paper||!paperLive||paperEarly)return;
     // A rewind drops the later D1 rows, so the same day must be loadable again on the way forward.
     if(paper.mode==='replay'&&now<paper.cursor)paperRefresh.current={id:'',at:0};
-    const next=advancePaper(paper,paperBars(bars,feed?.calendar),paper.d1,now,feed?.settledThrough);
+    const next=advanceAnyPaper(paper,paperBars(bars,feed?.calendar),paper.d1,now,feed?.settledThrough);
     if(paperSignature(next)!==paperSignature(paper))savePaper(next);
     const source=paperSource.current, due=paperNeedsD1(next);
     if(due===undefined||source?.key!==paperKey||!source.loadContext)return;
@@ -160,12 +164,13 @@ export function useMagicPlan(scope: string, now: number, bars: readonly Bar[], c
     if(paperRefresh.current.id===id&&Date.now()-paperRefresh.current.at<paperRetryMs)return;
     paperRefresh.current={id,at:Date.now()};
     const request=paperRequest.current;
-    void source.loadContext('1d',{...source.chart,asOf:now},AbortSignal.timeout(10000),300).then(loaded=>{
-      if(paperKeyRef.current!==paperKey||paperRequest.current!==request||loaded.length<251)return;
+    const minD1=isDualPaperState(paper)?56:251;
+    void source.loadContext('1d',{...source.chart,asOf:now},AbortSignal.timeout(10000),330).then(loaded=>{
+      if(paperKeyRef.current!==paperKey||paperRequest.current!==request||loaded.length<minD1)return;
       const latest=paperInputRef.current;if(!latest.live)return;
       setPaperEntry(current=>{
         if(current.key!==paperKey||!current.value)return current;
-        const refreshed=advancePaper(current.value,paperBars(latest.bars,latest.calendar),loaded,latest.now,latest.settled);
+        const refreshed=advanceAnyPaper(current.value,paperBars(latest.bars,latest.calendar),loaded,latest.now,latest.settled);
         try{localStorage.setItem(paperKey,JSON.stringify(refreshed));}catch{/* The next advance saves again. */}
         return {key:paperKey,value:refreshed};
       });

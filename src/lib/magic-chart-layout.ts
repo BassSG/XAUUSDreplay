@@ -46,11 +46,97 @@ const rule = (to: number | undefined, price: number, format: Format) =>
   to === undefined || !latest(price) ? {} : {ruler: to, distance: 'อีก ' + format(Math.abs(to - price))};
 
 /** `soonest` says in a few words when one can get in at the earliest. It is left out when there is no answer. */
-export function goldScene(plan: MagicEdge, price: number, statusText: string, pinned: boolean, format: Format, soonest?: string): Scene {
+export function goldScene(
+  plan: MagicEdge,
+  price: number,
+  statusText: string,
+  pinned: boolean,
+  format: Format,
+  soonest?: string,
+  choice?: 'main' | 'alt',
+): Scene {
   const {levels, state} = plan, far = (level: number) => format(Math.abs(level - price)), known = latest(price);
   const when = (words: string) => soonest ? [words + ' · ' + soonest] : [];
   if (state === 'data') return empty({tone: 'muted', title: ['พัก · ยังไม่ตัดสิน'], detail: [plan.reason ?? 'ข้อมูลยังไม่พอ']});
   if (state === 'skip') return empty({tone: 'muted', title: ['No trade · ข้ามไม้นี้'], detail: ['แท่งใหม่เปิดชิด SL']});
+
+  const option = choice === 'alt' ? plan.alt ?? plan.main : plan.main;
+  if (option) {
+    const exit = option.exit;
+    const isTrail = exit.kind === 'trail';
+    const target = exit.kind === 'tp' ? exit.target : undefined;
+    if (![option.entry, option.stop, ...(target !== undefined ? [target] : [])].every(real)) return noPrices();
+    const long = option.side === 'long', sign = long ? 1 : -1, sideWord = long ? 'Buy' : 'Sell';
+    const waiting = option.status === 'wait', ready = option.status === 'ready', open = option.status === 'open';
+    const about = option.estimate ? '≈ ' : '';
+    const ahead = (lvl: number) => sign * (lvl - price) > 0;
+    const trig = real(option.trigger) ? option.trigger : option.entry;
+    const roleTag = option.role === 'alt' ? 'สำรอง ' : '';
+    const status: SceneStatus = waiting
+      ? {
+        tone: 'wait',
+        title: [
+          `รอ ${roleTag}${sideWord} · H4 ปิด${long ? 'เหนือ' : 'ใต้'} ${format(trig)}`,
+          `รอ ${sideWord} ${format(trig)}`,
+        ],
+        detail: !known ? NO_PRICE
+          : ahead(trig) ? [...when('อีก ' + far(trig)), 'อีก ' + far(trig) + ' · ยังไม่เข้า']
+          : [...when(long ? 'ราคาเหนือแล้ว' : 'ราคาต่ำกว่าแล้ว'), 'รอแท่ง H4 ปิดยืนยัน'],
+        dots: {done: 0, total: 3},
+      }
+      : ready
+      ? {
+        tone: 'go',
+        title: [
+          exit.kind === 'trail' ? `${sideWord} ได้ · Trail ${exit.trailAtr} ATR` : `${sideWord} ได้ · เป้า ${about}${format(exit.target)}`,
+          `${sideWord} ได้`,
+        ],
+        detail: [statusText],
+        dots: {done: 1, total: 3},
+      }
+      : {
+        tone: 'go',
+        title: [
+          exit.kind === 'trail' ? `ถือ ${sideWord} · Trail ${exit.trailAtr} ATR` : `ถือ ${sideWord} · ไปเป้า ${format(exit.target)}`,
+          `ถือ ${sideWord}`,
+        ],
+        detail: !known ? NO_PRICE
+          : isTrail ? ['Trail SL ' + format(option.stop) + ' · ไม่ไล่ราคา']
+          : [ahead(target!) ? 'อีก ' + far(target!) + ' · ไม่ไล่ราคา' : 'ถึงราคาเป้าแล้ว · รอแท่งยืนยัน'],
+        dots: {done: 2, total: 3},
+      };
+    if (pinned && !waiting) return {...empty(status), strength: 'strong'};
+
+    const level = (key: string, value: number, tone: Tone, words: string[], extra?: Partial<SceneLevel>): SceneLevel =>
+      ({key, price: value, tone, labels: words.map(word => word + ' ' + about + format(value)), ...extra});
+    const entryLabels = waiting ? [`รอ ${sideWord}`, sideWord] : [`เข้า ${sideWord}`, sideWord];
+    const stopLabels = isTrail && open ? ['Trail SL', 'SL'] : ['หยุด (SL)', 'หยุด', 'SL'];
+    const sceneLevels: SceneLevel[] = [
+      ...(target !== undefined ? [level('target', target, 'target', ['เป้า (TP)', 'เป้า', 'TP'], {watch: open})] : []),
+      level('entry', option.entry, 'entry', entryLabels, {gate: true, passed: !waiting, watch: waiting || ready}),
+      level('stop', option.stop, 'stop', stopLabels),
+    ];
+    const sceneBoxes: SceneBox[] = [
+      ...(target !== undefined ? [{key: 'target', tone: 'target' as const, from: option.entry, to: target}] : []),
+      {key: 'stop', tone: 'stop', from: option.entry, to: option.stop},
+    ];
+    // Trail plans never fabricate a target, so their route stops at entry (when waiting) and has no target ring.
+    const route = target !== undefined
+      ? (waiting ? (ahead(option.entry) ? [option.entry, target] : []) : open ? [target] : [option.entry, target])
+      : (waiting && ahead(option.entry) ? [option.entry] : []);
+    const next = waiting ? (ahead(option.entry) ? option.entry : undefined)
+      : target !== undefined && ahead(target) ? target : undefined;
+    return {
+      strength: waiting ? 'faint' : 'strong',
+      levels: sceneLevels,
+      boxes: sceneBoxes,
+      route,
+      routeSolid: !waiting,
+      ring: target !== undefined && route.length > 0,
+      ...rule(next, price, format),
+      status,
+    };
+  }
 
   if (state === 'off') {
     // Nothing to buy yet, so only the two closes that are still ahead: no entry, stop or target.
@@ -79,14 +165,15 @@ export function goldScene(plan: MagicEdge, price: number, statusText: string, pi
 
   if (!levels) return empty({tone: 'muted', title: ['ยังไม่มีแผน'], detail: [statusText]});
   if (![levels.entry, levels.stop, levels.target, ...(state === 'wait' ? [plan.trigger] : [])].every(real)) return noPrices();
+  const target = levels.target!;
   const about = state === 'wait' || plan.estimate ? '≈ ' : '';
   const won = plan.result === 'target';
   const status: SceneStatus = state === 'wait' ? {tone: 'wait', title: ['รอ · H4 ปิดเหนือ ' + format(plan.trigger)],
     detail: !known ? NO_PRICE : price < plan.trigger ? [...when('อีก ' + far(plan.trigger)), 'อีก ' + far(plan.trigger) + ' · ยังไม่เข้า']
       : [...when('ราคาเหนือแล้ว'), 'ราคาเหนือแล้ว · รอแท่ง H4 ปิด'], dots: {done: 0, total: 3}}
-    : state === 'go' ? {tone: 'go', title: ['Buy ได้ · เป้า ' + about + format(levels.target), 'Buy ได้'], detail: [statusText], dots: {done: 1, total: 3}}
-    : state === 'open' ? {tone: 'go', title: ['ถืออยู่ · ไปเป้า ' + format(levels.target)],
-      detail: !known ? NO_PRICE : [price < levels.target ? 'อีก ' + far(levels.target) + ' · ไม่ไล่ราคา' : 'ถึงราคาเป้าแล้ว · รอแท่งยืนยัน'], dots: {done: 2, total: 3}}
+    : state === 'go' ? {tone: 'go', title: ['Buy ได้ · เป้า ' + about + format(target), 'Buy ได้'], detail: [statusText], dots: {done: 1, total: 3}}
+    : state === 'open' ? {tone: 'go', title: ['ถืออยู่ · ไปเป้า ' + format(target)],
+      detail: !known ? NO_PRICE : [price < target ? 'อีก ' + far(target) + ' · ไม่ไล่ราคา' : 'ถึงราคาเป้าแล้ว · รอแท่งยืนยัน'], dots: {done: 2, total: 3}}
     : {tone: won ? 'go' : 'stop', title: [won ? 'จบไม้ · ถึงเป้าแล้ว' : 'จบไม้ · ชน SL แล้ว'], detail: ['รอสัญญาณใหม่'], dots: {done: won ? 3 : 2, total: 3}};
   // The pinned position tool already carries the levels.
   if (pinned && state !== 'wait') return {...empty(status), strength: state === 'done' ? 'faded' : 'strong'};
@@ -95,17 +182,17 @@ export function goldScene(plan: MagicEdge, price: number, statusText: string, pi
   const level = (key: string, value: number, tone: Tone, words: string[], extra?: Partial<SceneLevel>): SceneLevel =>
     ({key, price: value, tone, labels: words.map(word => word + ' ' + about + format(value)), ...extra});
   // Once the price is past the waiting line or the target, no distance is left to measure.
-  const next = done || waiting && price >= levels.entry ? undefined : waiting ? levels.entry : price < levels.target ? levels.target : undefined;
+  const next = done || waiting && price >= levels.entry ? undefined : waiting ? levels.entry : price < target ? target : undefined;
   return {
     strength: done ? 'faded' : waiting ? 'faint' : 'strong',
     levels: [
-      level('target', levels.target, 'target', ['เป้า (TP)', 'เป้า', 'TP'], {watch: state === 'open', passed: done && won}),
+      level('target', target, 'target', ['เป้า (TP)', 'เป้า', 'TP'], {watch: state === 'open', passed: done && won}),
       level('entry', levels.entry, 'entry', ['เข้า Buy', 'Buy'], {gate: true, passed: !waiting, watch: waiting || state === 'go'}),
       level('stop', levels.stop, 'stop', ['หยุด (SL)', 'หยุด', 'SL']),
     ],
-    boxes: [{key: 'target', tone: 'target', from: levels.entry, to: levels.target}, {key: 'stop', tone: 'stop', from: levels.entry, to: levels.stop}],
+    boxes: [{key: 'target', tone: 'target', from: levels.entry, to: target}, {key: 'stop', tone: 'stop', from: levels.entry, to: levels.stop}],
     // Once the price is past the waiting line, only the close is missing: no path is drawn back down to it.
-    route: done || waiting && price >= levels.entry ? [] : state === 'open' ? [levels.target] : [levels.entry, levels.target],
+    route: done || waiting && price >= levels.entry ? [] : state === 'open' ? [target] : [levels.entry, target],
     routeSolid: !waiting, ring: !done,
     ...rule(next, price, format),
     status,

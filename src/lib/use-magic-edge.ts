@@ -10,7 +10,7 @@ import {MAGIC_EDGE, evaluateMagicEdge, magicEdgeBars, magicEdgeDrawings, magicEd
 const keptScopes = 8, loadMs = 10000, settleMs = 10000, minute = 60000;
 const compact = '(max-width: 720px), (orientation: landscape) and (max-height: 500px) and (pointer: coarse)';
 export type MagicEdgeView = {id: number; asOf: number; mode: ChartAnalysis['mode']; phase: 'loading' | 'ready';
-  hidden: boolean; collapsed: boolean; source?: MagicEdgeSource};
+  choice: 'main' | 'alt'; hidden: boolean; collapsed: boolean; source?: MagicEdgeSource};
 type Load = {id: number; chart: ChartAnalysis; loadContext: NonNullable<MagicStart['loadContext']>};
 
 async function loadSource({chart, loadContext}: Omit<Load, 'id'>, asOf: number): Promise<MagicEdgeSource> {
@@ -62,7 +62,7 @@ export function useMagicEdge(scope: string, now: number, bars: readonly Bar[], f
     if (!loadContext || chart.symbol?.toUpperCase() !== 'XAUUSD' || chart.calendar === 'utc') { remove(target); return false; }
     const id = --run.current, load = {id, chart, loadContext};
     setViews(current => ({...Object.fromEntries(Object.entries(current).filter(([key]) => key !== target).slice(1 - keptScopes)),
-      [target]: {id, asOf: chart.asOf, mode: chart.mode, phase: 'loading', hidden: false, collapsed: matchMedia(compact).matches}}));
+      [target]: {id, asOf: chart.asOf, mode: chart.mode, phase: 'loading', choice: 'main', hidden: false, collapsed: matchMedia(compact).matches}}));
     loads.current[target] = load;
     const source = await loadSource(load, chart.asOf);
     if (loads.current[target]?.id !== id) return true;
@@ -108,15 +108,18 @@ export function useMagicEdge(scope: string, now: number, bars: readonly Bar[], f
   const shown = view && view.id !== covered;
   const codex = useCodexOpinion(scope, shown ? view.id : undefined, shown ? question : undefined);
 
-  const levels = plan && ['go', 'open'].includes(plan.state) ? plan.levels : undefined;
+  const main = plan?.main, alt = plan?.alt;
+  const active = view?.choice === 'alt' ? alt ?? main : main;
+  const pinnable = active && (active.status === 'ready' || active.status === 'open') ? active : undefined;
   return {
-    view, plan, start, codex, settling, busy: view?.phase === 'loading' || codex.busy,
+    view, plan, main, alt, active, start, codex, settling, busy: view?.phase === 'loading' || codex.busy,
     /** The group of the pinned objects, so undo on the chart also undoes the pinned state. */
-    group: levels && magicEdgeGroup(levels),
-    drawings: (scoped?: Partial<Pick<Drawing, 'scope' | 'chartPeriod'>>) => view && levels && bars.length
-      ? magicEdgeDrawings(levels, bars.at(-1)!.time, seconds, view.mode === 'replay', scoped) : undefined,
+    group: pinnable && magicEdgeGroup(pinnable),
+    drawings: (scoped?: Partial<Pick<Drawing, 'scope' | 'chartPeriod'>>) => view && pinnable && bars.length
+      ? magicEdgeDrawings(pinnable, bars.at(-1)!.time, seconds, view.mode === 'replay', scoped) : undefined,
     /** The next press draws the older zone plan. */
     preferZones: () => { skip.current = true; },
+    choose: (choice: MagicEdgeView['choice']) => { if (view) change(scope, view.id, {choice, hidden: false}); },
     toggleHidden: () => { if (view) change(scope, view.id, {hidden: !view.hidden}); },
     toggleCollapsed: () => { if (view) change(scope, view.id, {collapsed: !view.collapsed}); },
     close: () => { delete loads.current[scope]; remove(scope); },

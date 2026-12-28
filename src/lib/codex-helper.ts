@@ -66,7 +66,16 @@ export class CodexError extends Error {
 }
 
 const line = z.string().min(1).max(500);
-const opinionSchema = z.object({headline: line, summary: line, reasons: z.array(line).max(3), watch: z.array(line).max(3), caution: line});
+const opinionSchema = z.object({
+  headline: line,
+  summary: line,
+  reasons: z.array(line).max(3),
+  watch: z.array(line).max(3),
+  caution: line,
+  /** Optional plan choice and play/wait/avoid stance returned when VPS supports H4 Dual options. Prices remain locked to rules. */
+  stance: z.enum(['play', 'wait', 'avoid']).optional(),
+  choice: z.string().min(1).max(64).nullable().optional(),
+});
 export type CodexOpinion = z.infer<typeof opinionSchema>;
 export type CodexAnswer<T> = {value: T; model: string; modelId: string; effort: string; seconds: number; requestId: string};
 export type PairedVps = {url: string; deviceId: string; label?: string; persistence: 'indexeddb' | 'memory'};
@@ -572,6 +581,11 @@ export async function askGold(plan: GoldPlan): Promise<CodexAnswer<CodexOpinion>
   const {data, seconds, requestId} = await send({kind: 'gold', plan});
   const opinion = opinionSchema.safeParse(data.opinion);
   if (!opinion.success) throw new CodexError('unverified_answer', undefined, requestId);
+  // Codex may only pick among the rule-computed option ids; an unknown choice is rejected.
+  const choice = opinion.data.choice;
+  if (choice && plan.options?.length && !plan.options.some(opt => opt.id === choice)) {
+    throw new CodexError('unverified_answer', undefined, requestId);
+  }
   return {
     value: opinion.data,
     model: String(data.model ?? ''),
@@ -596,8 +610,38 @@ export async function askZone(input: MagicInput): Promise<CodexAnswer<MagicReadi
   };
 }
 
-export type GoldPlan = {state: MagicEdge['state']; votes: number; trigger: number; lastClosedAt: number; estimate: boolean;
-  trendAbove?: number; price?: number; levels?: {entry: number; stop: number; target: number}};
+export type GoldPlanOptionPayload = {
+  id: string;
+  role: 'main' | 'alt';
+  slot: 'breakout' | 'pullback';
+  side: 'long' | 'short';
+  status: 'ready' | 'wait' | 'open';
+  estimate: boolean;
+  riskR: number;
+  entry: number;
+  stop: number;
+  target?: number;
+  trailAtr?: number;
+  condition: string;
+  invalidation: string;
+  sellNote?: string;
+};
+
+export type GoldPlan = {
+  strategy?: 'h4-dual';
+  state: MagicEdge['state'];
+  regime?: MagicEdge['regime'];
+  votes: number;
+  trigger: number;
+  lastClosedAt: number;
+  estimate: boolean;
+  trendAbove?: number;
+  price?: number;
+  d1?: {close: number; ema20: number; ema50: number};
+  h4?: {close: number; ema20: number; atr14: number; high30: number; low30: number};
+  levels?: {entry: number; stop: number; target?: number; trailAtr?: number};
+  options?: GoldPlanOptionPayload[];
+};
 
 /**
  * What Codex is told about the gold plan, and the key that says when an answer is out of date.
@@ -606,10 +650,64 @@ export type GoldPlan = {state: MagicEdge['state']; votes: number; trigger: numbe
  */
 export function goldQuestion(plan: MagicEdge, known: {h4: readonly MagicBar[]; forming?: MagicBar}, replayAt?: number) {
   const {levels} = plan, price = known.forming?.close ?? known.h4.at(-1)?.close;
-  const payload: GoldPlan = {state: plan.state, votes: plan.votes, trigger: plan.trigger, lastClosedAt: plan.lastClosedAt,
-    estimate: plan.estimate === true, trendAbove: plan.trendAbove, price,
-    levels: levels && {entry: levels.entry, stop: levels.stop, target: levels.target}};
-  return {payload, key: [plan.state, plan.trigger.toFixed(2), levels?.signalTime ?? '', plan.result ?? '',
-    // The answer quotes these too: the D1 numbers move with each new day, and an estimated entry becomes a real one.
-    plan.votes, plan.trendAbove?.toFixed(2) ?? '', plan.estimate === true, replayAt ?? ''].join('|')};
+  const legacyVotes = typeof (plan as unknown as {votes?: number}).votes === 'number'
+    ? (plan as unknown as {votes: number}).votes
+    : plan.trendUp ? 4 : plan.bearConfirmed ? 0 : 2;
+  const options: GoldPlanOptionPayload[] | undefined = plan.options?.length
+    ? plan.options.map(opt => ({
+      id: opt.id,
+      role: opt.role,
+      slot: opt.slot,
+      side: opt.side,
+      status: opt.status,
+      estimate: opt.estimate,
+      riskR: opt.riskR,
+      entry: opt.entry,
+      stop: opt.stop,
+      ...(opt.exit.kind === 'tp' ? {target: opt.exit.target} : {trailAtr: opt.exit.trailAtr}),
+      condition: opt.condition,
+      invalidation: opt.invalidation,
+      ...(opt.sellNote ? {sellNote: opt.sellNote} : {}),
+    }))
+    : undefined;
+  const payload: GoldPlan = {
+    ...(options ? {strategy: 'h4-dual' as const, regime: plan.regime} : {}),
+    state: plan.state,
+    votes: legacyVotes,
+    trigger: plan.trigger,
+    lastClosedAt: plan.lastClosedAt,
+    estimate: plan.estimate === true,
+    trendAbove: plan.trendAbove,
+    price,
+    ...(Number.isFinite(plan.d1Close) && Number.isFinite(plan.d1Ema20) && Number.isFinite(plan.d1Ema50)
+      ? {d1: {close: plan.d1Close, ema20: plan.d1Ema20, ema50: plan.d1Ema50}} : {}),
+    ...(Number.isFinite(plan.h4Close) && Number.isFinite(plan.h4Ema20) && Number.isFinite(plan.h4Atr14)
+      ? {h4: {close: plan.h4Close, ema20: plan.h4Ema20, atr14: plan.h4Atr14, high30: plan.high30, low30: plan.low30}} : {}),
+    levels: levels && {
+      entry: levels.entry,
+      stop: levels.stop,
+      ...(levels.target !== undefined ? {target: levels.target} : {}),
+      ...(levels.trailAtr !== undefined ? {trailAtr: levels.trailAtr} : {}),
+    },
+    ...(options ? {options} : {}),
+  };
+  const optionKey = options
+    ? options.map(opt => `${opt.id}:${opt.status}:${opt.side}:${opt.estimate}:${opt.status === 'wait' ? opt.entry.toFixed(2) : ''}`).join(',')
+    : '';
+  const mainTrigger = plan.main?.status === 'wait' ? plan.trigger.toFixed(2) : (plan.main?.signalTime ?? plan.trigger.toFixed(2));
+  return {
+    payload,
+    key: [
+      plan.state,
+      plan.regime ?? '',
+      mainTrigger,
+      levels?.signalTime ?? '',
+      plan.result ?? '',
+      legacyVotes,
+      plan.trendAbove?.toFixed(2) ?? '',
+      plan.estimate === true,
+      optionKey,
+      replayAt ?? '',
+    ].join('|'),
+  };
 }

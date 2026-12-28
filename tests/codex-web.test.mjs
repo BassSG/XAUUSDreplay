@@ -246,6 +246,42 @@ test('gold question: nothing later than the chart, and the key changes with the 
   assert.notEqual(goldQuestion(edge, known, 500).key, goldQuestion(edge, known, 560).key);
 });
 
+test('gold question (H4 Dual): includes rule-locked options and askGold validates Codex choice against them', async () => {
+  const dualEdge = {
+    state: 'wait', regime: 'bear-confirmed', trendUp: false, bearConfirmed: true,
+    d1Close: 3639, d1Ema20: 3687, d1Ema50: 3815, h4Close: 3617, h4Ema20: 3626, h4Atr14: 26,
+    high30: 3710, low30: 3568, trigger: 3568, lastClosedAt: 100, estimate: true,
+    main: {
+      id: 'breakout-short', role: 'main', slot: 'breakout', kind: 'breakout', label: 'Sell',
+      side: 'short', status: 'wait', estimate: true, riskR: 0.25,
+      entry: 3568, stop: 3620, initialStop: 3620, exit: {kind: 'tp', rr: 2, target: 3464},
+      condition: 'รอ Sell', invalidation: 'D1 > EMA50', sellNote: 'แผนสำรอง Sell',
+    },
+    alt: {
+      id: 'reversal-long', role: 'alt', slot: 'breakout', kind: 'reversal', label: 'Buy',
+      side: 'long', status: 'wait', estimate: true, riskR: 0.25,
+      entry: 3710, stop: 3658, initialStop: 3658, exit: {kind: 'trail', trailAtr: 5},
+      condition: 'รอ Buy', invalidation: 'H4 < L30',
+    },
+    options: [],
+  };
+  dualEdge.options = [dualEdge.main, dualEdge.alt];
+  const {payload} = goldQuestion(dualEdge, {h4: [{close: 3617}]});
+  assert.equal(payload.strategy, 'h4-dual');
+  assert.equal(payload.options.length, 2);
+  assert.equal(payload.options[1].target, undefined);
+  assert.equal(payload.options[1].trailAtr, 5);
+
+  fakeVps();
+  await pairVps(VPS, 'ABCDE-12345');
+  fakeVps({answer: () => reply({...goodAsk, opinion: {...opinion, stance: 'wait', choice: 'breakout-short'}})});
+  const ok = await askGold(payload);
+  assert.deepEqual([ok.value.stance, ok.value.choice], ['wait', 'breakout-short']);
+
+  fakeVps({answer: () => reply({...goodAsk, opinion: {...opinion, stance: 'play', choice: 'invented-plan'}})});
+  await assert.rejects(askGold(payload), {code: 'unverified_answer'});
+});
+
 test('no code behind the button calls localhost, home PC, Worker or OpenRouter', () => {
   for (const file of ['lib/codex-helper.ts', 'lib/use-codex-opinion.ts', 'lib/use-magic-plan.ts', 'lib/use-magic-edge.ts', 'components/magic-layer.tsx', 'components/magic-edge-layer.tsx', 'components/magic-codex.tsx']) {
     const text = readFileSync(new URL('../src/' + file, import.meta.url), 'utf8');

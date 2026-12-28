@@ -501,6 +501,38 @@ const randomChart = random => {
   return {scene, frame, about};
 };
 
+test('H4 Dual goldScene: Trail Buy has no fixed target; Sell 2R mirrors stop/target; choice switches main and alt', () => {
+  const dualPlan = {
+    state: 'wait', regime: 'bear-confirmed', trendUp: false, bearConfirmed: true,
+    d1Close: 3639, d1Ema20: 3687, d1Ema50: 3815, h4Close: 3617, h4Ema20: 3626, h4Atr14: 26,
+    high30: 3710, low30: 3568, trigger: 3568, lastClosedAt: 1,
+    main: {
+      id: 'breakout-short', role: 'main', slot: 'breakout', kind: 'breakout', label: 'เบรกหลุด 30 แท่ง Sell',
+      side: 'short', status: 'wait', estimate: true, riskR: 0.25,
+      entry: 3568, stop: 3620, initialStop: 3620, exit: {kind: 'tp', rr: 2, target: 3464},
+      trigger: 3568, triggerDir: 'below', condition: 'รอ Sell', invalidation: 'D1 เหนือ EMA50',
+    },
+    alt: {
+      id: 'reversal-long', role: 'alt', slot: 'breakout', kind: 'reversal', label: 'กลับตัว Buy',
+      side: 'long', status: 'wait', estimate: true, riskR: 0.25,
+      entry: 3710, stop: 3658, initialStop: 3658, exit: {kind: 'trail', trailAtr: 5},
+      trigger: 3710, triggerDir: 'above', condition: 'รอ Buy', invalidation: 'หลุด Low 30',
+    },
+    options: [],
+  };
+  dualPlan.options = [dualPlan.main, dualPlan.alt];
+  const sellScene = goldScene(dualPlan, 3605, '', false, format, undefined, 'main');
+  assert.deepEqual(keys(sellScene), ['target', 'entry', 'stop']);
+  assert.deepEqual(sellScene.route, [3568, 3464]);
+  assert.equal(sellScene.ring, true);
+
+  const buyTrailScene = goldScene(dualPlan, 3605, '', false, format, undefined, 'alt');
+  assert.deepEqual(keys(buyTrailScene), ['entry', 'stop']);
+  assert.equal(buyTrailScene.boxes.some(box => box.tone === 'target'), false, 'Trail Buy must not draw a fake target box');
+  assert.equal(buyTrailScene.ring, false);
+  assert.deepEqual(buyTrailScene.route, [3710]);
+});
+
 test('5,000 random charts: nothing overlaps, nothing leaves the plot, numbers stay on their lines', () => {
   const started = performance.now(), random = seeded(20261227);
   const counts = {labelOnLabel: 0, labelOnStatus: 0, labelOnChip: 0, labelOnCandle: 0, labelOutside: 0, rulerOutside: 0,
