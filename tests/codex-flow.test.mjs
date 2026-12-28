@@ -15,13 +15,23 @@ const runtime = {accountLocked: true, accountVerified: true, authType: 'chatgpt_
 
 const vps = {asks: [], devices: 0, unpair: undefined, unpairFails: false, revoked: false, oldVersion: false};
 const json = (body, status = 200) => new Response(JSON.stringify(body), {status});
+const dualTags = {
+  'คำตอบแรก': {stance: 'wait', choice: null, reasons: ['d1_bull'], watch: ['follow_card_levels'], caution: 'no_chase_after_open'},
+  'คำตอบใหม่': {stance: 'avoid', choice: null, reasons: ['d1_bull'], watch: ['follow_card_levels'], caution: 'high_drawdown_risk'},
+  'คำตอบช้า': {stance: 'avoid', choice: null, reasons: ['d1_bull'], watch: ['check_min_risk_015atr'], caution: 'skip_if_too_close_sl'},
+  'คำตอบ': {stance: 'wait', choice: null, reasons: ['d1_bull'], watch: ['check_min_risk_015atr'], caution: 'no_chase_after_open'},
+  'คำตอบทอง': {stance: 'wait', choice: null, reasons: ['d1_bull'], watch: ['follow_card_levels'], caution: 'high_drawdown_risk'},
+};
+const dualTagOf = opinion => Object.entries(dualTags).find(([, v]) =>
+  v.stance === opinion.stance && v.caution === opinion.caution
+  && (JSON.stringify(v.watch) === JSON.stringify(opinion.watch) || opinion.watch?.[0] === 'wait_system_slot_close'))?.[0];
 async function fakeFetch(url, options = {}) {
   const path = new URL(url).pathname;
   if (path === '/api/codex/pair') return json({ok: true, deviceId: 'dev_' + String(++vps.devices).padStart(8, '0'), label: 'Browser', ...model});
   if (path === '/api/codex/status') return vps.revoked ? json({error: 'device_revoked', message: 'อุปกรณ์นี้ถูกเพิกถอนแล้ว'}, 401)
     : json({
-      service: 'xauusd-tv-codex-helper', version: vps.oldVersion ? '0.6.1' : '0.6.4', mode: 'codex', ready: true,
-      ...(vps.oldVersion ? {} : {goldStrategies: ['legacy', 'h4-dual']}),
+      service: 'xauusd-tv-codex-helper', version: vps.oldVersion === '0.6.4' ? '0.6.4' : vps.oldVersion ? '0.6.1' : '0.6.5', mode: 'codex', ready: true,
+      ...(vps.oldVersion === '0.6.4' ? {goldStrategies: ['legacy', 'h4-dual']} : vps.oldVersion ? {} : {goldStrategies: ['legacy', 'h4-dual', 'h4-dual-codes']}),
       ...model, ...runtime,
     });
   if (path === '/api/codex/unpair') { await vps.unpair?.released; return vps.unpairFails ? json({error: 'busy'}, 503) : json({ok: true, revoked: true}); }
@@ -31,9 +41,14 @@ async function fakeFetch(url, options = {}) {
       body: JSON.parse(options.body), open: true,
       answer(headline, ids = []) {
         ask.open = false;
+        const base = dualTags[headline];
+        const noOpts = Array.isArray(ask.body?.plan?.options) && ask.body.plan.options.length === 0;
+        const opinion = base
+          ? (noOpts ? {...base, watch: ['wait_system_slot_close']} : base)
+          : {stance: 'wait', choice: null, headline, summary: 'สรุป', reasons: [headline], watch: ['follow_card_levels'], caution: 'no_chase_after_open'};
         resolve(json({ok: true, mock: false, modelVerified: true, verificationSource: 'codex_app_server', modelId: model.configuredModelId,
           effort: 'high', ...runtime, requestId: 'XAU-AABB1122',
-          opinion: {stance: 'wait', choice: null, headline, summary: 'สรุป', reasons: ['อ้างอิงจากกฎ H4 สองแผนคู่'], watch: [], caution: 'ระวัง'},
+          opinion,
           reading: {source: 'ai', main: ids[0], stance: 'wait', headline, story: 'เรื่อง', why: [], caution: ''}}));
       },
       fail() { ask.open = false; resolve(json({error: 'busy', message: 'ตัวช่วยกำลังยุ่ง'}, 429)); },
@@ -151,7 +166,11 @@ const kinds = {
     view: () => plan.edge.view, state: () => plan.edge.codex.state?.phase,
     ask: () => plan.edge.codex.ask(), openPair: () => plan.edge.codex.openPair(), unpairButton: () => plan.edge.codex.openPair,
     collapse: () => plan.edge.toggleCollapsed(), stale: () => plan.edge.codex.stale,
-    headline: () => plan.edge.codex.state?.answer?.value.headline,
+    headline: () => {
+      const value = plan.edge.codex.state?.answer?.value;
+      if (!value) return undefined;
+      return 'headline' in value ? value.headline : dualTagOf(value);
+    },
     tree: narrow => EdgeCard({magic: {plan, onPin() {}, onRun() {}}, pinned: false, narrow, time: String, style: {}}),
     card: narrow => render(kinds.gold.tree(narrow)),
     reply: (ask, headline) => ask.answer(headline),
@@ -518,7 +537,7 @@ for (const [name, kind] of Object.entries(kinds)) {
       assert.match(html, notice, layout);
       assert.match(html, unconfirmed, layout);
       // A collapsed wide zone card never shows the answer box, only where price is.
-      assert.match(html, name === 'zone' && layout === 'wide, collapsed' ? /magic-where|data-state=/ : /คำตอบใหม่|magic-picks/, layout);
+      assert.match(html, name === 'zone' && layout === 'wide, collapsed' ? /magic-where|data-state=/ : /คำตอบใหม่|ชะลอไว้ก่อน|magic-picks/, layout);
       assert.doesNotMatch(html, pairForm, layout);
     });
     assert.equal(vps.asks.length, 2);
@@ -893,7 +912,7 @@ test('gold: the plan stays open on the other timeframes of its chart without ano
     await chart.show(scope);
     assert.equal(plan.edge.view?.id, id, scope);
     assert.equal(plan.edge.plan.state, state, scope);
-    assert.match(kinds.gold.card(false), /คำตอบ/, scope);
+    assert.match(kinds.gold.card(false), /รอจังหวะตามกฎ/, scope);
     assert.equal(plan.view, undefined, scope);
   }
   await tick();
@@ -989,19 +1008,25 @@ test('pairing on the zone card frees the form of the gold plan underneath', asyn
   await shows(kinds.gold, 'คำตอบทอง');
 });
 
-test('gold: old VPS (0.6.1 without h4-dual) falls back straight to rule plan with a clear short message and never asks /ask', async () => {
-  await pair();
-  vps.oldVersion = true;
-  const chart = await open(kinds.gold);
-  await chart.press();
-  await until(() => kinds.gold.state() === 'failed', 'vps_outdated failure');
-  assert.equal(vps.asks.length, 0, 'old VPS must not be asked for h4-dual');
-  const html = kinds.gold.card(false);
-  assert.match(html, /VPS ยังเป็นรุ่นเก่า/);
-  assert.match(html, /magic-edge-levels/, 'rule plan levels must stay immediately visible');
-  assert.match(html, /magic-edge-checks/, 'rule checks must stay immediately visible');
-  assert.doesNotMatch(html, /ดูแผนจากกฎ/, 'no extra click needed to view rules');
-  assert.doesNotMatch(html, /High 55 แท่ง/, 'old rule prose must never overlay new plan');
+test('gold: old VPS (0.6.1 or 0.6.4 without h4-dual-codes) falls back straight to rule plan with update notice and never asks /ask', async () => {
+  for (const oldVer of [true, '0.6.4']) {
+    await pair();
+    vps.oldVersion = oldVer;
+    const chart = await open(kinds.gold);
+    await chart.press();
+    await until(() => kinds.gold.state() === 'failed', 'vps_outdated failure');
+    assert.equal(vps.asks.length, 0, `old VPS (${oldVer}) must not be asked for h4-dual`);
+    const html = kinds.gold.card(false);
+    assert.match(html, /VPS ยังเป็นรุ่นเก่า/);
+    assert.match(html, /อัปเดตตัวช่วย/);
+    assert.match(html, /magic-edge-levels/, 'rule plan levels must stay immediately visible');
+    assert.match(html, /magic-edge-checks/, 'rule checks must stay immediately visible');
+    assert.doesNotMatch(html, /ดูแผนจากกฎ/, 'no extra click needed to view rules');
+    assert.doesNotMatch(html, /High 55 แท่ง/, 'old rule prose must never overlay new plan');
+    await React.act(async () => root?.unmount());
+    root = undefined;
+    await helper.clearPairedVps();
+  }
 });
 
 test('gold: client-side check rejects AI answer with price numbers, never renders it on card, and keeps rule plan visible', async () => {

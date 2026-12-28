@@ -35,6 +35,12 @@ afterEach(async () => {
 const VPS = 'https://vps-box.tailnet.ts.net:8444';
 const opinion = {headline: 'เธฃเธญเธเนเธญเธ', summary: 'เธขเธฑเธเนเธกเนเธเธฃเธ', reasons: [], watch: ['H4 เธเธดเธ”เน€เธซเธเธทเธญ 2000'], caution: 'เธญเธขเนเธฒเนเธฅเนเธฃเธฒเธเธฒ'};
 const ready = {
+  service: 'xauusd-tv-codex-helper', version: '0.6.5', mode: 'codex', ready: true,
+  goldStrategies: ['legacy', 'h4-dual', 'h4-dual-codes'],
+  model: 'Sol 6.2 High', configuredModelId: REQUIRED_MODEL_ID, configuredEffort: REQUIRED_EFFORT,
+  verificationScope: 'config_default', accountLocked: true, accountVerified: true, authType: REQUIRED_AUTH_TYPE, deviceId: 'dev_11223344',
+};
+const oldDualReady = {
   service: 'xauusd-tv-codex-helper', version: '0.6.4', mode: 'codex', ready: true,
   goldStrategies: ['legacy', 'h4-dual'],
   model: 'Sol 6.2 High', configuredModelId: REQUIRED_MODEL_ID, configuredEffort: REQUIRED_EFFORT,
@@ -285,23 +291,33 @@ test('gold question (H4 Dual): includes rule-locked options, systemPositions, va
 
   fakeVps();
   await pairVps(VPS, 'ABCDE-12345');
-  const dualOpinion = {headline: 'รอ H4 ปิดหลุดกรอบ 30 แท่ง', summary: 'D1 ขาลงยืนยันใต้ EMA50 ยังรอแท่งปิด H4', reasons: ['อ้างอิงกฎ H4 สองแผนคู่'], watch: ['รอ H4 ปิดหลุดกรอบ 30 แท่ง'], caution: 'ฝั่ง Sell 10 ปีราว -1.5R ยังไม่พิสูจน์ว่าทำกำไร'};
-  fakeVps({answer: () => reply({...goodAsk, strategy: 'h4-dual', opinion: {...dualOpinion, stance: 'wait', choice: 'breakout-short'}})});
+  const dualOpinion = {
+    stance: 'wait',
+    choice: 'breakout-short',
+    reasons: ['d1_bear_confirmed', 'waiting_breakout_sell'],
+    watch: ['wait_h4_close_sell', 'follow_card_levels'],
+    caution: 'sell_10y_unproven',
+  };
+  fakeVps({answer: () => reply({...goodAsk, strategy: 'h4-dual', opinion: dualOpinion})});
   const ok = await askGold(payload);
   assert.deepEqual([ok.value.stance, ok.value.choice], ['wait', 'breakout-short']);
 
-  // Rejects unknown choice, play on non-ready wait option, or ANY price numbers in h4-dual prose.
-  fakeVps({answer: () => reply({...goodAsk, opinion: {...dualOpinion, stance: 'wait', choice: 'invented-plan'}})});
+  // Rejects unknown choice, play on non-ready wait option, extra fields, free prose, or contradicting codes.
+  fakeVps({answer: () => reply({...goodAsk, opinion: {...dualOpinion, choice: 'invented-plan'}})});
   await assert.rejects(askGold(payload), {code: 'unverified_answer'});
-  fakeVps({answer: () => reply({...goodAsk, opinion: {...dualOpinion, stance: 'play', choice: 'breakout-short'}})});
+  fakeVps({answer: () => reply({...goodAsk, opinion: {...dualOpinion, stance: 'play'}})});
   await assert.rejects(askGold(payload), {code: 'unverified_answer'});
-  fakeVps({answer: () => reply({...goodAsk, opinion: {...dualOpinion, stance: 'wait', choice: 'breakout-short', summary: 'เข้าที่ 3568.02 SL 3620.02'}})});
+  fakeVps({answer: () => reply({...goodAsk, opinion: {...dualOpinion, headline: 'free prose', summary: 'เข้าที่ 3568.02 SL 3620.02'}})});
+  await assert.rejects(askGold(payload), {code: 'unverified_answer'});
+  fakeVps({answer: () => reply({...goodAsk, opinion: {...dualOpinion, reasons: ['d1_bull']}})});
   await assert.rejects(askGold(payload), {code: 'unverified_answer'});
 
-  // Old VPS 0.6.1 (no goldStrategies) fails fast with vps_outdated before calling /ask.
-  const oldCalls = fakeVps({status: legacyReady});
-  await assert.rejects(askGold(payload), error => error.code === 'vps_outdated' && error.message.includes('รุ่นเก่า'));
-  assert.equal(oldCalls.some(c => c.url.endsWith('/ask')), false, 'old VPS must not be asked for h4-dual');
+  // Old VPS 0.6.1 and 0.6.4 (lacking h4-dual-codes) fail fast with vps_outdated before calling /ask.
+  for (const oldStatus of [legacyReady, oldDualReady]) {
+    const oldCalls = fakeVps({status: oldStatus});
+    await assert.rejects(askGold(payload), error => error.code === 'vps_outdated' && /อัปเดตตัวช่วย|รุ่นเก่า/.test(error.message));
+    assert.equal(oldCalls.some(c => c.url.endsWith('/ask')), false, 'old VPS must not be asked for h4-dual');
+  }
 
   // Even if /ask is reached, old-format opinion (no stance/choice) or invalid_plan maps to vps_outdated.
   fakeVps({answer: () => reply(goodAsk)});

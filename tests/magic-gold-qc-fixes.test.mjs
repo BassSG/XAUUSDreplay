@@ -397,10 +397,10 @@ test('Issue 3: Paper Trade clears preview when entry bar hits SL or TP (Buy/Sell
 });
 
 // ============================================================================
-// ISSUE 4: Codex h4-dual prose forbids ANY price numbers (server + client),
-// allows H4/EMA20 & rule constants like 30 แท่ง, keeps legacy format intact.
+// ISSUE 4: Codex h4-dual forbids ALL free prose (closed enums only, server + client),
+// while preserving legacy format intact.
 // ============================================================================
-test('Issue 4: Codex h4-dual rejects ANY price numbers in prose (server & client), allows rule constants/names, and preserves legacy format', async () => {
+test('Issue 4: Codex h4-dual rejects ANY free prose/price text (server & client), accepts closed enums, and preserves legacy format', async () => {
   const dualPlan = readPlan({
     strategy: 'h4-dual', state: 'go', regime: 'bull', trigger: 3040, lastClosedAt: formingT, estimate: false, price: 3045,
     options: [
@@ -408,16 +408,14 @@ test('Issue 4: Codex h4-dual rejects ANY price numbers in prose (server & client
       {id: 'pullback-long', role: 'alt', slot: 'pullback', side: 'long', status: 'wait', estimate: true, riskR: 0.5, entry: 3020, stop: 2966.43, trailAtr: 5, trigger: 3020},
     ],
   });
-  assert.match(planInstructions(dualPlan), /ห้าม.*ตัวเลขราคา/, 'dual instructions must forbid price numbers');
+  assert.match(planInstructions(dualPlan), /ห้ามพิมพ์ข้อความอิสระ/, 'dual instructions must forbid free prose');
 
   const cleanDualReply = {
     stance: 'play',
     choice: 'breakout-long',
-    headline: 'พร้อมเล่น Buy ตามแผนเบรก 30 แท่ง',
-    summary: 'D1 ขาขึ้นเหนือ EMA50 และ H4 ปิดยืนยันเบรก 30 แท่งแล้ว ใช้เสี่ยง 0.5R ตัดขาดทุน 2 ATR และเลื่อน SL ตาม 5 ATR',
-    reasons: ['แท่ง H4 ปิดผ่านแนวเบรก 30 แท่งในโหมดขาขึ้น', 'โครงสร้างเหนือ EMA20 และ ATR14 สอดคล้องกับแผน'],
-    watch: ['ยึดจุดเข้า SL และทางออกจากกฎในการ์ด', 'คุมระยะเสี่ยงไม่ต่ำกว่า 0.15 ATR'],
-    caution: 'ห้ามไล่ราคาหากพ้นรอบแท่ง H4 นี้',
+    reasons: ['d1_bull', 'signal_ready_buy'],
+    watch: ['follow_card_levels', 'trail_exit_5atr'],
+    caution: 'no_chase_after_open',
   };
   assert.equal(verifyOpinion(JSON.stringify(cleanDualReply), dualPlan).stance, 'play');
   assert.ok(verifyOpinion(mockAnswer(dualPlan), dualPlan));
@@ -425,21 +423,18 @@ test('Issue 4: Codex h4-dual rejects ANY price numbers in prose (server & client
   const badPriceReplies = [
     {...cleanDualReply, headline: 'เข้า Buy ที่ 2986.43'},
     {...cleanDualReply, summary: 'วาง SL 3040.00 และ TP ที่ 3045.00'},
-    {...cleanDualReply, summary: 'เข้า 3,040 และ SL 2,986'},
-    {...cleanDualReply, summary: 'เข้าที่ ๓,๐๔๐.๐๐ ได้เลย'},
-    {...cleanDualReply, summary: 'เข้า ๓๐๔๐ ตามแผน'},
-    {...cleanDualReply, summary: 'โซนราคา 2986-3040 น่าสนใจ'},
-    {...cleanDualReply, summary: 'ช่วง 3,030–3,040 รอจังหวะ'},
-    {...cleanDualReply, summary: 'ราคาอยู่ระหว่าง 20 ถึง 30'},
-    {...cleanDualReply, summary: 'รอผ่าน 3040 ก่อนค่อยเข้า'},
-    {...cleanDualReply, summary: 'ตั้งจุดเข้าที่ 30.00'},
+    {...cleanDualReply, reasons: ['เข้า 3,040 และ SL 2,986']},
+    {...cleanDualReply, reasons: ['เข้าที่ ๓,๐๔๐.๐๐ ได้เลย']},
+    {...cleanDualReply, reasons: ['เข้า Buy ที่ พันเอ็ดดอลลาร์']},
+    {...cleanDualReply, reasons: ['เข้า Buy ที่ three thousand forty ดอลลาร์']},
     {...cleanDualReply, watch: ['เข้าที่ 50 SL 20']},
+    {...cleanDualReply, caution: 'ช่วง 3,030–3,040 รอจังหวะ'},
   ];
   for (const bad of badPriceReplies) {
     assert.throws(() => verifyOpinion(JSON.stringify(bad), dualPlan), {code: 'unverified_answer'}, `server must reject: ${JSON.stringify(bad)}`);
   }
 
-  // Client-side verification in askGold must ALSO reject price numbers even if a tampered/old server lets them through.
+  // Client-side verification in askGold must ALSO reject free prose/extra fields even if a tampered server lets them through.
   const realFetch = globalThis.fetch;
   try {
     const VPS = 'https://vps-box.tailnet.ts.net:8444';
@@ -452,7 +447,7 @@ test('Issue 4: Codex h4-dual rejects ANY price numbers in prose (server & client
       globalThis.fetch = async url => {
         const p = new URL(url).pathname;
         if (p.endsWith('/pair')) return new Response(JSON.stringify({ok: true, deviceId: 'dev_11223344', label: 'Test', configuredModelId: codexHelper.REQUIRED_MODEL_ID, configuredEffort: codexHelper.REQUIRED_EFFORT}), {status: 200});
-        if (p.endsWith('/status')) return new Response(JSON.stringify({service: 'xauusd-tv-codex-helper', version: '0.6.4', mode: 'codex', ready: true, goldStrategies: ['legacy', 'h4-dual'], configuredModelId: codexHelper.REQUIRED_MODEL_ID, configuredEffort: codexHelper.REQUIRED_EFFORT, accountLocked: true, accountVerified: true, authType: codexHelper.REQUIRED_AUTH_TYPE}), {status: 200});
+        if (p.endsWith('/status')) return new Response(JSON.stringify({service: 'xauusd-tv-codex-helper', version: '0.6.5', mode: 'codex', ready: true, goldStrategies: ['legacy', 'h4-dual', 'h4-dual-codes'], configuredModelId: codexHelper.REQUIRED_MODEL_ID, configuredEffort: codexHelper.REQUIRED_EFFORT, accountLocked: true, accountVerified: true, authType: codexHelper.REQUIRED_AUTH_TYPE}), {status: 200});
         return new Response(JSON.stringify({...baseHeaders, opinion}), {status: 200});
       };
     };
@@ -481,23 +476,328 @@ test('Issue 4: Codex h4-dual rejects ANY price numbers in prose (server & client
   assert.equal(verifyOpinion(JSON.stringify(legacyGood), legacyPlan).headline, legacyGood.headline);
 });
 
-test('Issue 4b: h4-dual prose only allows named identifiers or explicitly unit-qualified rule numbers on both sides', () => {
-  const plan = readPlan({
-    strategy: 'h4-dual', state: 'go', regime: 'bull', votes: 4, trigger: 3040, lastClosedAt: formingT, estimate: false, price: 3045,
-    options: [{id: 'breakout-long', role: 'main', slot: 'breakout', side: 'long', status: 'ready', estimate: false,
-      riskR: 0.5, entry: 3040, stop: 2986.43, trailAtr: 5, condition: 'c', invalidation: 'i'}],
-  });
-  const allow = ['H4', 'เหนือ EMA20', 'ใช้ ATR14', 'เบรก 30 แท่ง', 'เลื่อน SL 5 ATR', 'เป้า 2R', 'ขาดทุน -1.5R', 'ข้อมูล 10 ปี'];
-  const reject = ['ทะลุ 50', 'ทะลุ ๕๐', 'ที่ ３０４０', 'แนว 30', '3040', '3,040.00', '3040-3050', 'ระดับ 30\u200b40', 'ราคา สามพันสี่สิบ'];
-  const reply = summary => ({stance: 'wait', choice: null, headline: 'รอ H4 ปิด', summary, reasons: ['ยึดกฎ'], watch: ['ติดตาม'], caution: 'ไม่ไล่ราคา'});
-  for (const text of allow) {
-    const value = reply(text);
-    assert.equal(verifyOpinion(JSON.stringify(value), plan).summary, text, `server should allow ${JSON.stringify(text)}`);
-    assert.equal(codexHelper.verifyDualOpinionText(value, plan), true, `web should allow ${JSON.stringify(text)}`);
+test('Issue 4b: legacy numeric prose filter is removed for h4-dual and no free text passes either side', () => {
+  assert.equal('verifyDualOpinionText' in codexHelper, false, 'unused h4-dual numeric prose filter must be removed from web helper');
+});
+
+// ============================================================================
+// ROUND 4 ISSUE 1: Exhaustive H4 boundary sweep (Live/Replay, 1m..D1, Buy/Sell,
+// H4 on-time/lag-1/lag-2, missing first/mid/last minute, before/at/after H4 close,
+// daily break, weekend reopen, and Spring/Fall DST transitions).
+// ============================================================================
+test('Round 4 Issue 1: H4 open sweep matches full-data answer or reports data/wait across Live/Replay, 1m..D1, Buy/Sell, H4 lag, gaps, breaks, weekends, and DST', () => {
+  const buildCalendarDays = (startIso, count) => {
+    const days = [];
+    for (let d = Date.parse(startIso) / 86400000; days.length < count; d++) {
+      if (paperTradingDay(d)) days.push(d);
+    }
+    return days;
+  };
+  const slotOpen = (slotTime) => {
+    const b = brokerTimeToUtc(Math.floor(slotTime)); // unused helper guard
+    return b;
+  };
+  void slotOpen;
+
+  const makeScenario = ({startIso, count, targetPredicate, side}) => {
+    const sell = side === 'short';
+    const days = buildCalendarDays(startIso, count);
+    const s = days.slice(300).flatMap(d => [0, 4, 8, 12, 16, 20].map(h => ({
+      day: d,
+      hour: h,
+      time: brokerTimeToUtc(d * DAY + h * 3600),
+      openAt: brokerTimeToUtc(d * DAY + (h === 0 ? 3600 : h * 3600)),
+      closeAt: brokerTimeToUtc(d * DAY + (h + 4) * 3600),
+    })));
+    const idx = s.findIndex((item, i) => i > 80 && i + 3 < s.length && targetPredicate(item, s[i - 1], s[i + 1]));
+    assert.ok(idx > 80, `scenario target not found for ${startIso}`);
+    const d1 = days.map((d, i) => {
+      const c = 3000 + (sell ? -i : i) * 0.3;
+      return makeBar(brokerTimeToUtc(d * DAY), c, c + 10, c - 10, c);
+    });
+    const h4 = s.map(item => makeBar(item.time, 3000, 3010, 2990, 3000));
+    const entry = sell ? 2960 : 3040;
+    h4[idx] = sell
+      ? makeBar(s[idx].time, 3000, 3010, 2960, 2970)
+      : makeBar(s[idx].time, 3000, 3035, 2990, 3030);
+    h4[idx + 1] = makeBar(s[idx + 1].time, entry, entry + 2, entry - 2, entry + (sell ? -0.5 : 0.5));
+    h4[idx + 2] = makeBar(s[idx + 2].time, entry + (sell ? -4 : 4), entry + 6, entry - 6, entry + (sell ? -3 : 3));
+
+    const minutesForSlot = (i) => {
+      const slot = s[i];
+      const bar = h4[i];
+      const mins = [];
+      for (let t = slot.openAt; t < slot.closeAt; t += 60) {
+        const isFirst = t === slot.openAt;
+        const isLast = t === slot.closeAt - 60;
+        const px = isFirst ? bar.open : bar.close;
+        mins.push(makeBar(t, px, isFirst ? bar.high : Math.max(px, bar.close), isFirst ? bar.low : Math.min(px, bar.close), isLast ? bar.close : px));
+      }
+      return mins;
+    };
+    const allMins = [...minutesForSlot(idx - 2), ...minutesForSlot(idx - 1), ...minutesForSlot(idx), ...minutesForSlot(idx + 1), ...minutesForSlot(idx + 2)];
+    return {s, idx, h4, d1, entry, allMins, minutesForSlot};
+  };
+
+  const snapPlan = (plan) => plan && {
+    state: plan.state,
+    main: plan.main && {
+      id: plan.main.id,
+      status: plan.main.status,
+      estimate: plan.main.estimate,
+      entry: plan.main.entry,
+      stop: plan.main.stop,
+      exit: plan.main.exit,
+      validUntil: plan.main.validUntil,
+    },
+  };
+
+  const assertMatchOrSafeWait = (got, ref, label) => {
+    assert.ok(got, `${label}: plan must not be undefined`);
+    if (got.state === 'data') return;
+    if (got.main?.status === 'wait' || (got.main?.status === 'ready' && got.main?.estimate === true)) return;
+    assert.deepEqual(got, ref, `${label}: actionable entry/SL/TP/validUntil must exactly match full-data reference`);
+  };
+
+  const scenarios = [
+    // Normal intraday slot (12:00 signal -> 16:00 forming)
+    {name: 'normal-intraday', startIso: '2025-01-02', count: 420, targetPredicate: (cur) => cur.hour === 12},
+    // Daily break reopen: signal on 20:00 -> forming on 00:00 (opens 01:00..04:00)
+    {name: 'daily-break-forming', startIso: '2025-01-02', count: 420, targetPredicate: (cur, _p, next) => cur.hour === 20 && next.hour === 0 && next.day === cur.day + 1},
+    // After first H4 post-break closes: signal on 00:00 (180 mins 01:00..04:00) -> forming on 04:00
+    {name: 'after-daily-break-close', startIso: '2025-01-02', count: 420, targetPredicate: (cur, prev) => cur.hour === 0 && prev.hour === 20 && cur.day === prev.day + 1},
+    // Weekend reopen: Friday 20:00 signal -> Monday 00:00 forming (opens 01:00)
+    {name: 'weekend-reopen', startIso: '2025-01-02', count: 420, targetPredicate: (cur, _p, next) => cur.hour === 20 && next.day - cur.day >= 3},
+    // Spring DST transition (March 2026: Friday Mar 6 winter -> Monday Mar 9 summer)
+    {name: 'dst-spring', startIso: '2024-11-01', count: 420, targetPredicate: (cur, _p, next) => {
+      const d1 = new Date(cur.day * DAY * 1000), d2 = new Date(next.day * DAY * 1000);
+      return cur.hour === 20 && d1.getUTCMonth() === 2 && d2.getUTCMonth() === 2 && d2.getUTCDate() - d1.getUTCDate() >= 3 && d2.getUTCDate() >= 8 && d2.getUTCDate() <= 14;
+    }},
+    // Fall DST transition (November 2026: Friday Oct 30 summer -> Monday Nov 2 winter)
+    {name: 'dst-fall', startIso: '2025-07-01', count: 420, targetPredicate: (cur, _p, next) => {
+      const d1 = new Date(cur.day * DAY * 1000), d2 = new Date(next.day * DAY * 1000);
+      return cur.hour === 20 && d1.getUTCMonth() === 9 && d2.getUTCMonth() === 10 && d2.getUTCDate() <= 7;
+    }},
+  ];
+
+  for (const sc of scenarios) {
+    for (const side of ['long', 'short']) {
+      const fx = makeScenario({...sc, side});
+      const sigSlot = fx.s[fx.idx];
+      const formSlot = fx.s[fx.idx + 1];
+      const afterOpenNow = formSlot.openAt + 120; // 2 minutes after market open of forming H4
+
+      // Full-data ground truth (on-time H4 + full M1).
+      const fullSource = {h4: fx.h4.slice(0, fx.idx + 1), d1: fx.d1};
+      const fullMinsUntilNow = fx.allMins.filter(b => b.time + 60 <= afterOpenNow);
+      const refPlan = snapPlan(evaluateMagicEdge(
+        magicEdgeBars(fullSource, afterOpenNow, {bars: fullMinsUntilNow, seconds: 60, live: false, settled: afterOpenNow}),
+        afterOpenNow,
+      ));
+      assert.equal(refPlan?.state, 'go', `${sc.name}/${side}: full data must be go, never data`);
+      assert.equal(refPlan?.main?.entry, fx.entry, `${sc.name}/${side}: full data entry must be ${fx.entry}`);
+      assert.equal(refPlan?.main?.estimate, false);
+      assert.equal(refPlan?.main?.validUntil, formSlot.closeAt);
+
+      // Sweep Live & Replay, H4 lag 0/1/2, complete sub-bars across 1m..D1.
+      for (const live of [true, false]) {
+        for (const lag of [0, 1, 2]) {
+          const laggedSource = {h4: fx.h4.slice(0, fx.idx + 1 - lag), d1: fx.d1};
+          for (const sec of [60, 300, 900, 3600, H4, DAY]) {
+            const now = sec < H4 ? Math.max(afterOpenNow, formSlot.openAt + sec) : afterOpenNow;
+            const visibleMins = fx.allMins.filter(b => b.time + 60 <= now);
+            const tfBars = sec === 60 ? visibleMins : sec === DAY ? fx.d1.filter(b => b.time + DAY <= now) : aggregate(visibleMins, sec, 'eightcap');
+            const chart = {bars: tfBars, seconds: sec, live, settled: now};
+            const got = snapPlan(evaluateMagicEdge(magicEdgeBars(laggedSource, now, chart), now));
+            const label = `${sc.name}/${side}/live=${live}/lag=${lag}/sec=${sec}`;
+            if (sec < H4) {
+              // Complete sub-bars of any TF < H4 MUST reconstruct lagged H4 and match full-data exactly (never become data!).
+              assert.deepEqual(got, refPlan, `${label}: complete sub-bars must match full-data exactly`);
+            } else if (lag === 0 && sec === H4) {
+              // Direct H4 bar with no lag: check match or safe data/wait.
+              assertMatchOrSafeWait(got, refPlan, label);
+            } else {
+              assertMatchOrSafeWait(got, refPlan, label);
+            }
+          }
+        }
+
+        // Gap tests on 1m: missing first / middle / last minute of the lagged closed H4 or forming H4.
+        const lagged1 = {h4: fx.h4.slice(0, fx.idx), d1: fx.d1};
+        const sigMins = fx.minutesForSlot(fx.idx);
+        const formMins = fx.minutesForSlot(fx.idx + 1).filter(b => b.time + 60 <= afterOpenNow);
+        const gapCases = [
+          ['lag1-missing-first-closed', [...sigMins.slice(1), ...formMins]],
+          ['lag1-missing-mid-closed', [...sigMins.filter((_, i) => i !== Math.floor(sigMins.length / 2)), ...formMins]],
+          ['lag1-missing-last-closed', [...sigMins.slice(0, -1), ...formMins]],
+          ['lag1-missing-first-forming', [...sigMins, ...formMins.slice(1)]],
+          ['ontime-missing-first-forming', [...sigMins, ...formMins.slice(1)]],
+        ];
+        for (const [gapName, bars] of gapCases) {
+          const src = gapName.startsWith('ontime-') ? fullSource : lagged1;
+          const got = snapPlan(evaluateMagicEdge(magicEdgeBars(src, afterOpenNow, {bars, seconds: 60, live, settled: afterOpenNow}), afterOpenNow));
+          assert.equal(got?.state, 'data', `${sc.name}/${side}/live=${live}/${gapName}: gap must report data, never wrong price`);
+        }
+
+        // Before / at / after H4 close boundary around sigSlot.closeAt.
+        const beforeClose = sigSlot.closeAt - 60;
+        const atClose = sigSlot.closeAt;
+        const beforePlan = snapPlan(evaluateMagicEdge(magicEdgeBars(lagged1, beforeClose, {bars: fx.allMins.filter(b => b.time + 60 <= beforeClose), seconds: 60, live, settled: beforeClose}), beforeClose));
+        assert.notEqual(beforePlan?.main?.entry, fx.entry, `${sc.name}/${side}/live=${live}: before H4 close must not leak next entry`);
+        const atClosePlan = snapPlan(evaluateMagicEdge(magicEdgeBars(lagged1, atClose, {bars: fx.allMins.filter(b => b.time + 60 <= atClose), seconds: 60, live, settled: atClose}), atClose));
+        assertMatchOrSafeWait(atClosePlan, refPlan, `${sc.name}/${side}/live=${live}/at-close`);
+        assert.notEqual(atClosePlan?.state, 'data', `${sc.name}/${side}/live=${live}/at-close: complete bars at close must not become data`);
+      }
+
+      // Live settled guard: if settled < sigSlot.closeAt and no bar after sigSlot.closeAt, lagged signal bar must stay unsettled.
+      const unsettled = magicEdgeBars({h4: fx.h4.slice(0, fx.idx), d1: fx.d1}, sigSlot.closeAt + 30, {
+        bars: fx.allMins.filter(b => b.time < sigSlot.closeAt),
+        seconds: 60,
+        live: true,
+        settled: sigSlot.closeAt - 60,
+      });
+      assert.equal(unsettled.h4.at(-1)?.time, fx.s[fx.idx - 1].time, `${sc.name}/${side}: unsettled Live H4 must not close prematurely`);
+
+      // Future HLC injection on direct forming H4 must never leak into Replay.
+      const poisonedH4 = [...fullSource.h4, makeBar(formSlot.time, fx.entry, fx.entry + 500, fx.entry - 500, fx.entry + 400)];
+      const cleanForming = magicEdgeBars({...fullSource, h4: [...fullSource.h4, makeBar(formSlot.time, fx.entry, fx.entry + 5, fx.entry - 5, fx.entry)]}, afterOpenNow, {bars: fx.allMins.filter(b => b.time + 60 <= afterOpenNow).filter(b => b.time !== formSlot.openAt), seconds: 60, live: false});
+      const poisonedForming = magicEdgeBars({...fullSource, h4: poisonedH4}, afterOpenNow, {bars: fx.allMins.filter(b => b.time + 60 <= afterOpenNow).filter(b => b.time !== formSlot.openAt), seconds: 60, live: false});
+      assert.deepEqual(poisonedForming.forming, cleanForming.forming, `${sc.name}/${side}: direct forming H4 must supply only time/open`);
+    }
   }
-  for (const text of reject) {
-    const value = reply(text);
-    assert.throws(() => verifyOpinion(JSON.stringify(value), plan), {code: 'unverified_answer'}, `server should reject ${JSON.stringify(text)}`);
-    assert.equal(codexHelper.verifyDualOpinionText(value, plan), false, `web should reject ${JSON.stringify(text)}`);
+});
+
+// ============================================================================
+// ROUND 4 ISSUE 2: Codex h4-dual uses closed enums only (no free prose,
+// no extra fields, plan-consistency enforcement on both sides, web Thai rendering,
+// old-format notice while keeping rule plan visible, legacy & zone untouched).
+// ============================================================================
+test('Round 4 Issue 2: Codex h4-dual accepts only closed enum codes matching the plan, rejects ALL free prose/extra fields on server & web, renders Thai on web, and flags old helper', async () => {
+  const bullReadyPlan = readPlan({
+    strategy: 'h4-dual', state: 'go', regime: 'bull', trigger: 3040, lastClosedAt: formingT, estimate: false, price: 3045,
+    options: [
+      {id: 'breakout-long', role: 'main', slot: 'breakout', side: 'long', status: 'ready', estimate: false, riskR: 0.5, entry: 3040, stop: 2986.43, trailAtr: 5},
+      {id: 'pullback-long', role: 'alt', slot: 'pullback', side: 'long', status: 'wait', estimate: true, riskR: 0.5, entry: 3020, stop: 2966.43, trailAtr: 5, trigger: 3020},
+    ],
+  });
+  const bearWaitPlan = readPlan({
+    strategy: 'h4-dual', state: 'wait', regime: 'bear-confirmed', trigger: 2960, lastClosedAt: formingT, estimate: true, price: 2980,
+    options: [
+      {id: 'breakout-short', role: 'main', slot: 'breakout', side: 'short', status: 'wait', estimate: true, riskR: 0.25, entry: 2960, stop: 3014.29, target: 2851.43, trigger: 2960},
+      {id: 'reversal-long', role: 'alt', slot: 'breakout', side: 'long', status: 'wait', estimate: true, riskR: 0.25, entry: 3040, stop: 2985.71, trailAtr: 5, trigger: 3040},
+    ],
+  });
+
+  // Valid closed-enum response (NO headline, NO summary, NO free text).
+  const validBullPlay = {
+    stance: 'play',
+    choice: 'breakout-long',
+    reasons: ['d1_bull', 'signal_ready_buy'],
+    watch: ['follow_card_levels', 'trail_exit_5atr'],
+    caution: 'no_chase_after_open',
+  };
+  const verifiedServer = verifyOpinion(JSON.stringify(validBullPlay), bullReadyPlan);
+  assert.deepEqual(verifiedServer, validBullPlay);
+  assert.equal('headline' in verifiedServer, false, 'h4-dual server reply must not contain free-text headline');
+  assert.equal('summary' in verifiedServer, false, 'h4-dual server reply must not contain free-text summary');
+
+  // Mock answer must also return closed enums only.
+  const mocked = verifyOpinion(mockAnswer(bullReadyPlan), bullReadyPlan);
+  assert.equal('headline' in mocked, false);
+  assert.equal('summary' in mocked, false);
+
+  // Reject ALL free prose, extra fields, unknown codes, duplicate codes, and plan-contradicting codes!
+  const invalidReplies = [
+    // Old prose format / extra fields
+    {...validBullPlay, headline: 'เข้า Buy ได้'},
+    {...validBullPlay, summary: 'เข้า Buy ที่ พันเอ็ดดอลลาร์'},
+    {...validBullPlay, extra: 'anything'},
+    // Free prose inside code slots
+    {...validBullPlay, reasons: ['เข้า Buy ที่ พันเอ็ดดอลลาร์']},
+    {...validBullPlay, reasons: ['เข้า Buy ที่ three thousand forty ดอลลาร์']},
+    {...validBullPlay, watch: ['รอแท่ง H4 ปิดทะลุกรอบ 30 แท่ง']},
+    {...validBullPlay, caution: 'ห้ามไล่ราคา'},
+    // Duplicate codes
+    {...validBullPlay, reasons: ['d1_bull', 'd1_bull']},
+    // Plan contradictions: bear/sell/both-open codes on bull plan
+    {...validBullPlay, reasons: ['d1_bear_confirmed']},
+    {...validBullPlay, reasons: ['sell_unproven_history']},
+    {...validBullPlay, watch: ['fixed_tp_2r']},
+    {...validBullPlay, caution: 'sell_10y_unproven'},
+    {...validBullPlay, reasons: ['both_slots_system_open']},
+    // Play on wait option
+    {...validBullPlay, stance: 'play', choice: 'pullback-long'},
+  ];
+  for (const bad of invalidReplies) {
+    assert.throws(() => verifyOpinion(JSON.stringify(bad), bullReadyPlan), {code: 'unverified_answer'}, `server must reject ${JSON.stringify(bad)}`);
+  }
+
+  // Client-side: askGold enforces identical closed-enum + plan-consistency checks, and formats Thai copy on web.
+  assert.equal(typeof codexHelper.formatDualCodexOpinion, 'function', 'formatDualCodexOpinion must exist to map codes to web-authored Thai text');
+  const realFetch = globalThis.fetch;
+  try {
+    const VPS = 'https://vps-box.tailnet.ts.net:8444';
+    const baseHeaders = {
+      model: 'Sol 6.2 High', modelId: codexHelper.REQUIRED_MODEL_ID, effort: codexHelper.REQUIRED_EFFORT,
+      modelVerified: true, verificationSource: 'codex_app_server',
+      authType: codexHelper.REQUIRED_AUTH_TYPE, accountLocked: true, accountVerified: true, requestId: 'XAU-AABB1122', mock: false,
+    };
+    const setMock = (opinion, statusOverride = {}) => {
+      globalThis.fetch = async url => {
+        const p = new URL(url).pathname;
+        if (p.endsWith('/pair')) return new Response(JSON.stringify({ok: true, deviceId: 'dev_11223344', label: 'Test', configuredModelId: codexHelper.REQUIRED_MODEL_ID, configuredEffort: codexHelper.REQUIRED_EFFORT}), {status: 200});
+        if (p.endsWith('/status')) return new Response(JSON.stringify({
+          service: 'xauusd-tv-codex-helper', version: '0.6.5', mode: 'codex', ready: true,
+          goldStrategies: ['legacy', 'h4-dual', 'h4-dual-codes'],
+          configuredModelId: codexHelper.REQUIRED_MODEL_ID, configuredEffort: codexHelper.REQUIRED_EFFORT,
+          accountLocked: true, accountVerified: true, authType: codexHelper.REQUIRED_AUTH_TYPE,
+          ...statusOverride,
+        }), {status: 200});
+        return new Response(JSON.stringify({...baseHeaders, opinion}), {status: 200});
+      };
+    };
+    setMock(validBullPlay);
+    await codexHelper.pairVps(VPS, 'ABCDE-12345');
+
+    const clientPlan = {
+      strategy: 'h4-dual', state: 'go', regime: 'bull', votes: 4, trigger: 3040, lastClosedAt: formingT, estimate: false, price: 3045,
+      options: [
+        {id: 'breakout-long', role: 'main', slot: 'breakout', side: 'long', status: 'ready', estimate: false, riskR: 0.5, entry: 3040, stop: 2986.43, trailAtr: 5, condition: 'c', invalidation: 'i'},
+        {id: 'pullback-long', role: 'alt', slot: 'pullback', side: 'long', status: 'wait', estimate: true, riskR: 0.5, entry: 3020, stop: 2966.43, trailAtr: 5, trigger: 3020, condition: 'c', invalidation: 'i'},
+      ],
+    };
+    const ok = await codexHelper.askGold(clientPlan);
+    assert.deepEqual(ok.value, validBullPlay);
+
+    // Web maps codes into web-authored Thai sentences.
+    const rendered = codexHelper.formatDualCodexOpinion(ok.value, {
+      options: [{id: 'breakout-long', label: 'เบรก 30 แท่ง Buy', side: 'long', status: 'ready'}],
+      regime: 'bull',
+    });
+    assert.match(rendered.headline, /เบรก 30 แท่ง Buy/);
+    assert.ok(rendered.reasons.length === 2 && rendered.reasons.every(r => /[\u0E00-\u0E7F]/.test(r)));
+    assert.ok(rendered.watch.length === 2 && rendered.watch.every(w => /[\u0E00-\u0E7F]/.test(w)));
+    assert.ok(/[\u0E00-\u0E7F]/.test(rendered.caution));
+
+    for (const bad of invalidReplies) {
+      setMock(bad);
+      await assert.rejects(codexHelper.askGold(clientPlan), {code: 'unverified_answer'}, `web must reject ${JSON.stringify(bad)}`);
+    }
+
+    // Old helper (0.6.4 without h4-dual-codes) must report vps_outdated (must update helper).
+    setMock(validBullPlay, {version: '0.6.4', goldStrategies: ['legacy', 'h4-dual']});
+    await assert.rejects(codexHelper.askGold(clientPlan), err => err.code === 'vps_outdated' && /อัปเดตตัวช่วย|รุ่นเก่า/.test(err.message));
+
+    // Bear wait plan with valid Sell codes passes.
+    const validBearWait = {
+      stance: 'wait',
+      choice: 'breakout-short',
+      reasons: ['d1_bear_confirmed', 'waiting_breakout_sell', 'sell_unproven_history'],
+      watch: ['wait_h4_close_sell', 'fixed_tp_2r'],
+      caution: 'sell_10y_unproven',
+    };
+    assert.deepEqual(verifyOpinion(JSON.stringify(validBearWait), bearWaitPlan), validBearWait);
+  } finally {
+    globalThis.fetch = realFetch;
   }
 });

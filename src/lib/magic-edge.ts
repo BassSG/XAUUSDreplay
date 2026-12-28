@@ -1,4 +1,4 @@
-import {aggregate, brokerTimeToUtc, type Bar, type Drawing} from './engine.ts';
+import {brokerTimeToUtc, type Bar, type Drawing} from './engine.ts';
 import type {MagicBar} from './magic-plan.ts';
 import {brokerTime, evaluateDualEntryBar, expectedD1Day, paperMissingH4, paperTradingDay} from './paper-trade.ts';
 
@@ -173,13 +173,32 @@ type Chart = {bars: readonly Bar[]; seconds: number; settled?: number; live: boo
 const plain = ({time, open, high, low, close}: MagicBar): MagicBar => ({time, open, high, low, close});
 const brokerDay = (time: number) => Math.floor(brokerTime(time) / DAY);
 const fmt2 = (value: number) => value.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
-/** Next tradable H4 open after `closedAt` (matches magicEdgeEntryAt: skips daily 1h break, weekends, holidays). */
-function nextH4OpenAt(closedAt: number) {
-  const slot = Math.round(brokerTime(closedAt) / H4) * H4;
-  if (slot % DAY) return closedAt;
-  let day = slot / DAY;
-  while (!paperTradingDay(day)) day++;
-  return brokerTimeToUtc(day * DAY + 3600);
+type H4Slot = {
+  /** H4 candle timestamp on the chart/source (broker slot start in UTC). */
+  time: number;
+  /** First tradable timestamp of this H4 candle (01:00 broker for the 00:00..04:00 slot; equals `time` otherwise). */
+  open: number;
+  /** Close timestamp of this H4 candle (`time + H4` on trading days). */
+  close: number;
+};
+
+/** Next scheduled H4 slot after a closed H4 bar starting at `prevBarTime`.
+ *  Preserves broker wall clock across daily 1h breaks, weekends, holidays, and DST transitions. */
+function nextH4Slot(prevBarTime: number): H4Slot {
+  const prevBroker = brokerTime(prevBarTime);
+  const subOffset = ((prevBroker % H4) + H4) % H4;
+  let slotBroker = prevBroker + H4;
+  let day = Math.floor(slotBroker / DAY);
+  if (!paperTradingDay(day)) {
+    while (!paperTradingDay(day)) day++;
+    slotBroker = day * DAY + subOffset;
+  }
+  const time = brokerTimeToUtc(slotBroker);
+  const open = subOffset === 0 && slotBroker % DAY === 0
+    ? brokerTimeToUtc(slotBroker + 3600)
+    : time;
+  const close = brokerTimeToUtc(slotBroker + H4);
+  return {time, open, close};
 }
 
 /** Exponential moving average seeded at values[0], matching engine.mjs `ema`. */
@@ -225,60 +244,108 @@ export function rollingExtremum(values: readonly number[] | Float64Array, period
 
 /** Closed candles by `now`, continued from timeframe-independent sub-bars so every timeframe yields the same plan. */
 export function magicEdgeBars(source: MagicEdgeSource, now: number, chart?: Chart) {
-  const h4 = source.h4.filter(bar => bar.time + H4 <= now).map(plain);
+  const closedSourceH4 = new Map<number, MagicBar>();
+  for (const bar of source.h4) {
+    if (bar.time + H4 <= now) closedSourceH4.set(bar.time, plain(bar));
+  }
+  const h4 = [...closedSourceH4.values()].sort((a, b) => a.time - b.time);
   const d1 = source.d1.filter(bar => bar.time + DAY <= now).map(plain);
-  let forming: MagicBar | undefined;
-  const last = h4.at(-1);
-  if (last && chart && chart.seconds <= H4 && chart.bars.length) {
-    const from = last.time + H4;
-    const expectedOpen = nextH4OpenAt(from);
-    const directOpen = source.h4.find(bar => bar.time === expectedOpen && bar.time <= now);
-    const chartOpen = chart.seconds === H4
-      ? chart.bars.find(bar => bar.time === expectedOpen && bar.time <= now)
-      : undefined;
-    const firstAtOrAfterOpen = chart.seconds < H4
-      ? chart.bars.find(bar => bar.time >= expectedOpen)
-      : undefined;
-    const firstSubBar = firstAtOrAfterOpen?.time === expectedOpen ? firstAtOrAfterOpen : undefined;
-    const openBar = directOpen ?? chartOpen ?? firstSubBar;
-    let start = chart.bars.findIndex(bar => bar.time >= expectedOpen);
-    if (start < 0) start = chart.bars.length;
-    // Sub-bars in Replay are strictly cut at closed sub-bar completion so no future OHLC can leak.
-    const afterExpectedOpen = chart.bars.slice(start).filter(bar => bar.time < expectedOpen + H4);
-    const eligible = chart.seconds < H4 && (openBar || afterExpectedOpen[0]?.time === expectedOpen)
-      ? afterExpectedOpen.filter(bar => bar.time + chart.seconds <= now)
-      : [];
-    const next = eligible.length ? aggregate(eligible, H4, 'eightcap') : [];
-    next.forEach((bar, i) => {
-      const newer = i < next.length - 1;
-      const group = eligible.filter(item => item.time >= bar.time && item.time < bar.time + H4);
-      const complete = group.length === H4 / chart.seconds
-        && group.every((item, index) => item.time === bar.time + index * chart.seconds);
-      if (complete && bar.time + H4 <= now && (!chart.live || newer || bar.time + H4 <= (chart.settled ?? now))) h4.push(plain(bar));
-      else if (bar.time + H4 > now || !complete) {
-        // An actual H4 candle can supply only its open. Its in-progress OHLC may contain future Replay data.
-        const actual = source.h4.find(item => item.time === bar.time) ?? (chart.seconds === H4 ? chartOpen : undefined);
-        forming = {...plain(bar), open: actual?.open ?? group[0]?.open ?? bar.open};
+
+  // Collect strictly closed sub-bars once so Replay never leaks future OHLC and Live respects closed sub-bar bounds.
+  const closedSubs: Bar[] = [];
+  if (chart && chart.seconds < H4 && chart.bars.length) {
+    const byTime = new Map<number, Bar>();
+    for (const bar of chart.bars) {
+      if (bar.time + chart.seconds <= now) byTime.set(bar.time, bar);
+    }
+    closedSubs.push(...[...byTime.values()].sort((a, b) => a.time - b.time));
+  }
+  const newestClosedSub = closedSubs.at(-1)?.time ?? -Infinity;
+
+  // (a) Fill closed H4 bars slot-by-slot from the latest closed H4 bar:
+  // prefer a direct closed H4 bar first, else aggregate complete sub-bars for that slot's actual open market hours.
+  let missingClosed = false;
+  if (h4.length && chart && chart.seconds < H4 && closedSubs.length) {
+    for (let guard = 0; guard < 200; guard++) {
+      const slot = nextH4Slot(h4.at(-1)!.time);
+      if (slot.close > now) break;
+      const directClosed = closedSourceH4.get(slot.time);
+      if (directClosed) {
+        h4.push(directClosed);
+        continue;
       }
-    });
-    if (!forming && openBar) forming = {time: expectedOpen, open: openBar.open, high: openBar.open, low: openBar.open, close: openBar.open};
+      if (brokerTime(slot.time) % H4 !== 0) break;
+      const duration = slot.close - slot.open;
+      if (duration <= 0 || duration % chart.seconds !== 0) break;
+      const expectedCount = duration / chart.seconds;
+      const settled = !chart.live || newestClosedSub >= slot.close || slot.close <= (chart.settled ?? now);
+      if (!settled) break;
+      const group = closedSubs.filter(bar => bar.time >= slot.open && bar.time < slot.close);
+      const complete = group.length === expectedCount
+        && group.every((bar, index) => bar.time === slot.open + index * chart.seconds);
+      if (!complete) {
+        if (!chart.live || newestClosedSub >= slot.close || now >= nextH4Slot(slot.time).open) {
+          missingClosed = true;
+        }
+        break;
+      }
+      let high = group[0].high, low = group[0].low;
+      for (let i = 1; i < group.length; i++) {
+        if (group[i].high > high) high = group[i].high;
+        if (group[i].low < low) low = group[i].low;
+      }
+      h4.push({time: slot.time, open: group[0].open, high, low, close: group.at(-1)!.close});
+    }
   }
+
+  // (b) Derive the current H4 slot's open time from the latest closed H4 bar AFTER filling closed slots.
+  // (c) Open price must come strictly from a bar starting at that exact open time (direct H4 time/open only, or first sub-bar).
   const latestClosed = h4.at(-1);
+  let forming: MagicBar | undefined;
   let missingForming = false;
-  if (chart && last && chart.seconds <= H4) {
-    const expectedOpen = nextH4OpenAt(last.time + H4);
-    const hasDirectOpen = source.h4.some(bar => bar.time === expectedOpen) || chart.seconds === H4 && chart.bars.some(bar => bar.time === expectedOpen);
-    const firstObserved = chart.bars.find(bar => bar.time >= expectedOpen);
-    missingForming = Boolean(now > expectedOpen && !hasDirectOpen && (firstObserved
-      ? firstObserved.time !== expectedOpen
-      : !chart.live));
-  }
-  if (chart && latestClosed && !forming) {
-    const nextOpen = nextH4OpenAt(latestClosed.time + H4);
-    if (!chart.live) {
-      missingForming ||= chart.seconds >= H4 ? now > nextOpen : now >= nextOpen + chart.seconds;
-    } else if (chart.seconds > H4) {
-      missingForming ||= now > nextOpen;
+  if (latestClosed && chart) {
+    const currentSlot = nextH4Slot(latestClosed.time);
+    const waitingLiveSettle = chart.live && now >= currentSlot.close
+      && chart.settled !== undefined && chart.settled < currentSlot.close
+      && newestClosedSub < currentSlot.close;
+    const inCurrentWindow = now >= currentSlot.open && (now < currentSlot.close || waitingLiveSettle);
+    if (inCurrentWindow) {
+      const matchDirect = (bar: {time: number}) => bar.time === currentSlot.time || bar.time === currentSlot.open;
+      const directOpen = source.h4.find(matchDirect);
+      const chartOpen = chart.seconds === H4 ? chart.bars.find(matchDirect) : undefined;
+      const currentClosedSubs = chart.seconds < H4
+        ? closedSubs.filter(bar => bar.time >= currentSlot.open && bar.time < currentSlot.close)
+        : [];
+      const firstClosedSub = currentClosedSubs[0]?.time === currentSlot.open ? currentClosedSubs[0] : undefined;
+      const firstLiveSub = !firstClosedSub && chart.live && chart.seconds < H4
+        ? chart.bars.find(bar => bar.time === currentSlot.open && bar.time <= now)
+        : undefined;
+      const openSource = directOpen ?? chartOpen ?? firstClosedSub ?? firstLiveSub;
+      if (openSource) {
+        const open = openSource.open;
+        if (currentClosedSubs.length) {
+          let high = open, low = open;
+          for (const bar of currentClosedSubs) {
+            if (bar.high > high) high = bar.high;
+            if (bar.low < low) low = bar.low;
+          }
+          forming = {time: currentSlot.time, open, high, low, close: currentClosedSubs.at(-1)!.close};
+        } else {
+          // Direct H4 or in-progress Live first sub-bar supplies ONLY time and open (never future HLC).
+          forming = {time: currentSlot.time, open, high: open, low: open, close: open};
+        }
+      } else if (now > currentSlot.open) {
+        const hasLaterBarInSlot = chart.seconds < H4
+          && chart.bars.some(bar => bar.time > currentSlot.open && bar.time < currentSlot.close && bar.time <= now);
+        if (!chart.live) {
+          missingForming = chart.seconds >= H4 || hasLaterBarInSlot || now >= currentSlot.open + chart.seconds;
+        } else {
+          missingForming = chart.seconds > H4 || hasLaterBarInSlot
+            || (chart.settled !== undefined && chart.settled >= currentSlot.open + chart.seconds);
+        }
+      }
+    } else if (now >= currentSlot.close && !waitingLiveSettle) {
+      missingForming = true;
     }
   }
   // A finished daily candle is exactly its H4 candles, so it never has to wait for the feed.
@@ -301,7 +368,7 @@ export function magicEdgeBars(source: MagicEdgeSource, now: number, chart?: Char
     days.push(bar);
   }
   flush();
-  return {h4, d1, forming, ...(missingForming ? {missingForming: true} : {})};
+  return {h4, d1, forming, ...(missingForming ? {missingForming: true} : {}), ...(missingClosed ? {missingClosed: true} : {})};
 }
 
 /** The market is closed and every candle up to the last quote is here. A dropped request must not undo that. */
@@ -731,7 +798,7 @@ function fromReadySignal(
 }
 
 export function evaluateMagicEdge(
-  {h4, d1, forming, missingForming}: ReturnType<typeof magicEdgeBars>,
+  {h4, d1, forming, missingForming, missingClosed}: ReturnType<typeof magicEdgeBars>,
   now: number,
   options?: {clock?: 'utc' | 'broker'},
 ): MagicEdge | undefined {
@@ -757,7 +824,7 @@ export function evaluateMagicEdge(
 
   const dataStop = (reason: string): MagicEdge => ({...baseFields, state: 'data', reason, options: []});
   if (brokerDay(d1[di].time) < expectedD1Day(lastBar.time)) return dataStop('ยังขาดแท่ง D1 ล่าสุด');
-  if (paperMissingH4(lastBar.time, now) > 0) return dataStop('รอแท่ง H4 ล่าสุด');
+  if (missingClosed || paperMissingH4(lastBar.time, now) > 0) return dataStop('รอแท่ง H4 ล่าสุด');
   let missing = 0;
   for (let i = last - GOLD_DUAL.breakoutLookback + 1; i <= last; i++) missing += paperMissingH4(h4[i - 1].time, h4[i].time);
   if (missing > 6) return dataStop('แท่ง H4 ขาดหลายช่วง');

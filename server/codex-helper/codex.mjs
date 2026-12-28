@@ -17,7 +17,7 @@ export const CODEX_MODEL = 'gpt-6.2-sol', CODEX_EFFORT = 'high';
 /** Display label used only AFTER positive verification of modelId + effort. */
 export const CODEX_NAME = 'Sol 6.2 High';
 export const CODEX_TIMEOUT_MS = 90_000;
-const HELPER_VERSION = '0.6.4';
+const HELPER_VERSION = '0.6.5';
 
 /** Turned off when this version of Codex knows them: the answer needs no tools, and they cost tokens. */
 const unused = ['shell_tool', 'unified_exec', 'shell_snapshot', 'apps', 'plugins', 'remote_plugin', 'browser_use', 'computer_use', 'in_app_browser',

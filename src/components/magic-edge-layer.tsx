@@ -1,6 +1,7 @@
 import {useId, type CSSProperties} from 'react';
 import {ArrowDown, ArrowUp, Check, ChevronDown, ChevronUp, Circle, Clock, Eye, EyeOff, Layers, Loader2, Pin, Sparkles, TriangleAlert, X} from 'lucide-react';
 import {GOLD_DUAL, magicEdgeRecord, type MagicEdge, type MagicEdgePlanOption} from '../lib/magic-edge';
+import {formatDualCodexOpinion, isDualCodexOpinion} from '../lib/codex-helper';
 import {type MagicChartProps} from './magic-layer';
 import {MagicScene, useOverlay} from './magic-scene';
 import {goldScene, layoutScene, type Frame} from '../lib/magic-chart-layout';
@@ -140,6 +141,12 @@ export function MagicEdgeCard({magic, pinned, narrow, time, price, style}: {
   const pairing = asked?.phase === 'pair' && Boolean(asked.opened);
   const collapsed = view.collapsed && !pairing;
   const answer = visibleCodexAnswer(asked);
+  const isDualPlan = Array.isArray(plan?.options);
+  const outdatedAnswer = Boolean(answer && isDualPlan && !isDualCodexOpinion(answer.value));
+  const renderedAnswer = answer && !outdatedAnswer
+    ? (isDualCodexOpinion(answer.value) ? formatDualCodexOpinion(answer.value, plan) : answer.value)
+    : undefined;
+  const outdatedNotice = 'ตัวช่วย Codex บน VPS ยังเป็นรุ่นเก่า ต้องอัปเดตตัวช่วยก่อนใช้คำอธิบายแบบใหม่ · แผนจากกฎยังแสดงและใช้งานได้ตามปกติ';
   const unrevoked = <CodexUnrevoked message={magic.plan.revokeNote} onClose={() => magic.plan.noteRevoke()}/>;
   const choose = (next: 'main' | 'alt') => edge.choose?.(next);
 
@@ -176,10 +183,10 @@ export function MagicEdgeCard({magic, pinned, narrow, time, price, style}: {
     {showLevels && <MagicEdgeLevels levels={showLevels}/>}
     {when?.short && <p className="magic-dock-when">{when.short}</p>}
     {active?.sellNote && <p className="magic-dock-warn" role="note"><TriangleAlert size={14} aria-label="ข้อควรระวัง"/><span>{active.sellNote}</span></p>}
-    {asked && asked.phase !== 'pair' && <p className="magic-dock-codex" role="status" data-failed={asked.phase === 'failed' || undefined}>
+    {asked && asked.phase !== 'pair' && <p className="magic-dock-codex" role="status" data-failed={asked.phase === 'failed' || outdatedAnswer || undefined}>
       {asked.phase === 'asking' ? <><span>{codexWaitingText}</span><Loader2 size={15} aria-hidden="true"/></>
-        : answer ? <><span>{codex.stale ? 'คำตอบเก่า · ' : 'Codex · '}{answer.value.headline}</span>{codex.stale && <button type="button" onClick={codex.ask}>ถามใหม่</button>}</>
-          : <><span>{asked.error}</span><button type="button" onClick={codex.ask}>ลองใหม่</button><CodexPairAgain onPairMode={codex.openPair}/></>}
+        : renderedAnswer ? <><span>{codex.stale ? 'คำตอบเก่า · ' : 'Codex · '}{renderedAnswer.headline}</span>{codex.stale && <button type="button" onClick={codex.ask}>ถามใหม่</button>}</>
+          : <><span>{outdatedAnswer ? outdatedNotice : asked.error}</span><button type="button" onClick={codex.ask}>ลองใหม่</button><CodexPairAgain onPairMode={codex.openPair}/></>}
     </p>}
     {!asked && edge.settling && <p className="magic-dock-codex" role="status"><span>{codexSettlingText}</span><Loader2 size={15} aria-hidden="true"/></p>}
     {asked && <CodexUnsaved/>}
@@ -205,8 +212,8 @@ export function MagicEdgeCard({magic, pinned, narrow, time, price, style}: {
   const zones = <button type="button" title="แผนโซนแบบเดิม · แบคเทสทองยังขาดทุน" disabled={codex.busy} onClick={() => { edge.preferZones(); magic.onRun(); }}><Layers size={15}/>ดูโซนเดิม</button>;
   const extraOption = plan?.options && plan.options.length > 2 ? plan.options[2] : undefined;
   const systemPositions = plan?.systemPositions ?? [];
-  const choiceOption = answer?.value.choice ? plan?.options?.find(opt => opt.id === answer.value.choice) : undefined;
-  const choiceLabel = answer?.value.choice === null ? 'ยังไม่เลือกแผนเข้าใหม่' : choiceOption ? `${choiceOption.label} (${riskText(choiceOption.riskR)})` : undefined;
+  const choiceOption = renderedAnswer?.choice ? plan?.options?.find(opt => opt.id === renderedAnswer.choice) : undefined;
+  const choiceLabel = renderedAnswer?.choice === null ? 'ยังไม่เลือกแผนเข้าใหม่' : choiceOption ? `${choiceOption.label} (${riskText(choiceOption.riskR)})` : undefined;
 
   return <section ref={magic.plan.reveal} className="magic-card" aria-label="แผนวิเศษทอง" data-narrow={narrow || undefined} data-collapsed={collapsed || undefined} data-side={active?.side} style={style}>
     <header className="magic-card-head">
@@ -235,21 +242,21 @@ export function MagicEdgeCard({magic, pinned, narrow, time, price, style}: {
     {when?.short && collapsed && <p className="magic-card-status">{when.short}</p>}
     {asked && asked.phase !== 'pair' && <CodexUnsaved/>}
     {unrevoked}
-    {asked && asked.phase !== 'pair' && collapsed && (asked.phase === 'failed'
+    {asked && asked.phase !== 'pair' && collapsed && (asked.phase === 'failed' || outdatedAnswer
       // A dropped connection must not leave the collapsed card without a way on.
-      ? <div className="magic-card-retry"><p className="magic-card-status" role="status">{asked.error}</p>
+      ? <div className="magic-card-retry"><p className="magic-card-status" role="status">{outdatedAnswer ? outdatedNotice : asked.error}</p>
         <button type="button" onClick={codex.ask}>ลองใหม่</button><CodexPairAgain onPairMode={codex.openPair}/></div>
-      : answer && codex.stale
-        ? <div className="magic-card-retry"><p className="magic-card-status" role="status">{'คำตอบเก่า · ' + answer.value.headline}</p>
+      : renderedAnswer && codex.stale
+        ? <div className="magic-card-retry"><p className="magic-card-status" role="status">{'คำตอบเก่า · ' + renderedAnswer.headline}</p>
           <button type="button" onClick={codex.ask}>ถามใหม่</button></div>
         : <p className="magic-card-status" role="status">{asked.phase === 'asking' ? codexWaitingText
-          : answer ? 'Codex · ' + answer.value.headline : asked.error}</p>)}
+          : renderedAnswer ? 'Codex · ' + renderedAnswer.headline : asked.error}</p>)}
     {!asked && edge.settling && <p className="magic-card-status" role="status">{codexSettlingText}</p>}
     {plan && !collapsed && <>
       {asked?.phase === 'asking' && <CodexWaiting/>}
-      {answer && <CodexAnswerView headline={answer.value.headline} summary={answer.value.summary} reasons={answer.value.reasons} stance={answer.value.stance} choiceLabel={choiceLabel} watchTitle="จุดที่ต้องดู" watch={answer.value.watch}
-        caution={answer.value.caution} model={answer.model} seconds={answer.seconds} requestId={answer.requestId} stale={codex.stale} onAsk={codex.ask} onUnpaired={codex.openPair} onUnrevoked={magic.plan.noteRevoke}/>}
-      {asked?.phase === 'failed' && <CodexProblem pair={false} message={asked.error} requestId={asked.requestId} onAsk={codex.ask} onPairMode={codex.openPair}/>}
+      {answer && renderedAnswer && <CodexAnswerView headline={renderedAnswer.headline} summary={renderedAnswer.summary} reasons={renderedAnswer.reasons} stance={renderedAnswer.stance} choiceLabel={choiceLabel} watchTitle="จุดที่ต้องดู" watch={renderedAnswer.watch}
+        caution={renderedAnswer.caution} model={answer.model} seconds={answer.seconds} requestId={answer.requestId} stale={codex.stale} onAsk={codex.ask} onUnpaired={codex.openPair} onUnrevoked={magic.plan.noteRevoke}/>}
+      {(asked?.phase === 'failed' || outdatedAnswer) && <CodexProblem pair={false} message={outdatedAnswer ? outdatedNotice : asked?.error} requestId={asked?.requestId} onAsk={codex.ask} onPairMode={codex.openPair}/>}
       {systemPositions.length > 0 && <details className="magic-system-positions">
         <summary>ไม้จำลองของระบบ ({systemPositions.length}) <small>ไม่ใช่ไม้ที่คุณถือ</small></summary>
         <ul>{systemPositions.map(pos => <li key={pos.id} data-side={pos.side}>
