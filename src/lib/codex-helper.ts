@@ -226,7 +226,7 @@ export function formatDualCodexOpinion(
     caution: DUAL_CAUTION_TEXT[opinion.caution],
   };
 }
-export type CodexAnswer<T> = {value: T; model: string; modelId: string; effort: string; seconds: number; requestId: string};
+export type CodexAnswer<T> = {value: T; model: string; modelId: string; effort: string; seconds: number; requestId: string; answeredAt: number};
 export type PairedVps = {url: string; deviceId: string; label?: string; persistence: 'indexeddb' | 'memory'};
 export type UnpairResult = {localCleared: boolean; vpsRevoked: boolean; message: string};
 type StoredPair = {url: string; deviceId: string; label?: string; privateKey: CryptoKey; persistence: 'indexeddb' | 'memory'};
@@ -675,7 +675,7 @@ async function verifyVpsReady(pair: StoredPair): Promise<Status> {
 }
 
 type Question = {kind: 'gold'; plan: GoldPlan} | {kind: 'zone'; input: MagicInput};
-const asking = new Map<string, Promise<{data: Record<string, unknown>; seconds: number; requestId: string}>>();
+const asking = new Map<string, Promise<{data: Record<string, unknown>; seconds: number; requestId: string; answeredAt: number}>>();
 
 /** The same question already on its way is not sent twice. */
 function send(question: Question) {
@@ -725,7 +725,9 @@ function send(question: Question) {
           || data.authType !== REQUIRED_AUTH_TYPE || !requestId) {
           throw new CodexError('unverified_model', undefined, requestId);
         }
-        return {data, seconds: Math.max(1, Math.round((Date.now() - started) / 1000)), requestId};
+        const answeredAt = typeof data.answeredAt === 'number' && Number.isFinite(data.answeredAt) && data.answeredAt > 0
+          ? data.answeredAt : Date.now();
+        return {data, seconds: Math.max(1, Math.round((Date.now() - started) / 1000)), requestId, answeredAt};
       })().finally(() => asking.delete(key));
       asking.set(key, pending);
     }
@@ -806,7 +808,7 @@ export function validateDualOpinionCodes(opinion: DualCodexOpinion, plan: GoldPl
 }
 
 export async function askGold(plan: GoldPlan): Promise<CodexAnswer<CodexOpinion>> {
-  const {data, seconds, requestId} = await send({kind: 'gold', plan});
+  const {data, seconds, requestId, answeredAt} = await send({kind: 'gold', plan});
   const isDual = plan.strategy === 'h4-dual';
   if (isDual) {
     const raw = data.opinion;
@@ -828,6 +830,7 @@ export async function askGold(plan: GoldPlan): Promise<CodexAnswer<CodexOpinion>
       effort: String(data.effort),
       seconds,
       requestId,
+      answeredAt,
     };
   }
   const opinion = legacyOpinionSchema.safeParse(data.opinion);
@@ -843,11 +846,12 @@ export async function askGold(plan: GoldPlan): Promise<CodexAnswer<CodexOpinion>
     effort: String(data.effort),
     seconds,
     requestId,
+    answeredAt,
   };
 }
 
 export async function askZone(input: MagicInput): Promise<CodexAnswer<MagicReading>> {
-  const {data, seconds, requestId} = await send({kind: 'zone', input});
+  const {data, seconds, requestId, answeredAt} = await send({kind: 'zone', input});
   const reading = magicReadingSchema.safeParse(data.reading);
   if (!reading.success || reading.data.source !== 'ai') throw new CodexError('unverified_answer', undefined, requestId);
   return {
@@ -857,6 +861,7 @@ export async function askZone(input: MagicInput): Promise<CodexAnswer<MagicReadi
     effort: String(data.effort),
     seconds,
     requestId,
+    answeredAt,
   };
 }
 
@@ -914,8 +919,10 @@ export type GoldPlan = {
  * `known` is already cut at the chart's clock, so Replay never sends later candles.
  * `replayAt` is set in Replay only: there every step makes the old answer old.
  */
-export function goldQuestion(plan: MagicEdge, known: {h4: readonly MagicBar[]; forming?: MagicBar}, replayAt?: number) {
-  const {levels} = plan, price = known.forming?.close ?? known.h4.at(-1)?.close;
+export function goldQuestion(plan: MagicEdge, known: {h4: readonly MagicBar[]; forming?: MagicBar}, replayAt?: number, livePrice?: number) {
+  const {levels} = plan;
+  const price = (replayAt === undefined && typeof livePrice === 'number' && Number.isFinite(livePrice) && livePrice > 0
+    ? livePrice : undefined) ?? known.forming?.close ?? known.h4.at(-1)?.close;
   const legacyVotes = typeof (plan as unknown as {votes?: number}).votes === 'number'
     ? (plan as unknown as {votes: number}).votes
     : plan.trendUp ? 4 : plan.bearConfirmed ? 0 : 2;

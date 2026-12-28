@@ -461,22 +461,6 @@ export function magicGoodText(setup: MagicSetup, basis: MagicBasis) {
   ].slice(0, 2).join(' · ');
 }
 
-/** Pressing again on the same candles must not swap sides: keep the AI's choice while both of its plans still stand. */
-export function repeatMagicReading(before: {input?: MagicInput; basis?: MagicBasis; reading?: MagicReading} | undefined,
-  input: MagicInput, basis: MagicBasis): MagicReading | null {
-  const {reading} = before ?? {};
-  if (!before?.input || !before.basis || reading?.source !== 'ai' || !reading.main) return null;
-  const data = ({symbol, timeframeSeconds, bars, frames, marks}: MagicInput) => JSON.stringify([symbol, timeframeSeconds, bars, frames, marks]);
-  if (data(before.input) !== data(input)) return null;
-  const key = (setup: MagicSetup) => [setup.side, setup.kind, setup.entry, setup.stop, setup.tp1].join();
-  const find = (id?: string) => {
-    const old = before.basis!.setups.find(setup => setup.id === id);
-    return old && basis.setups.find(setup => key(setup) === key(old))?.id;
-  };
-  const main = find(reading.main), alt = find(reading.alt);
-  return main && (alt || !reading.alt) ? {...reading, main, alt} : null;
-}
-
 /** Candles that can prove something after the press. The candle that was forming then
  * may hold a high or low from before the plan, so only its later close counts. */
 export function magicBarsAfter(bars: readonly MagicBar[], basis: Pick<MagicBasis, 'asOf' | 'price' | 'timeframeSeconds'>, now: number) {

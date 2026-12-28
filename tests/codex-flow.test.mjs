@@ -37,9 +37,10 @@ async function fakeFetch(url, options = {}) {
   if (path === '/api/codex/unpair') { await vps.unpair?.released; return vps.unpairFails ? json({error: 'busy'}, 503) : json({ok: true, revoked: true}); }
   assert.equal(path, '/api/codex/ask');
   return new Promise(resolve => {
+    const reqNum = vps.asks.length + 1;
     const ask = {
       body: JSON.parse(options.body), open: true,
-      answer(headline, ids = []) {
+      answer(headline, ids = [], answeredAt) {
         ask.open = false;
         const base = dualTags[headline];
         const noOpts = Array.isArray(ask.body?.plan?.options) && ask.body.plan.options.length === 0;
@@ -47,7 +48,8 @@ async function fakeFetch(url, options = {}) {
           ? (noOpts ? {...base, watch: ['wait_system_slot_close']} : base)
           : {stance: 'wait', choice: null, headline, summary: 'สรุป', reasons: [headline], watch: ['follow_card_levels'], caution: 'no_chase_after_open'};
         resolve(json({ok: true, mock: false, modelVerified: true, verificationSource: 'codex_app_server', modelId: model.configuredModelId,
-          effort: 'high', ...runtime, requestId: 'XAU-AABB1122',
+          effort: 'high', ...runtime, requestId: 'XAU-AABB' + String(1120 + reqNum).padStart(4, '0'),
+          ...(answeredAt !== undefined ? {answeredAt} : {}),
           opinion,
           reading: {source: 'ai', main: ids[0], stance: 'wait', headline, story: 'เรื่อง', why: [], caution: ''}}));
       },
@@ -160,9 +162,9 @@ const kinds = {
   gold: {
     // A Replay step inside the same H4 candle, and one where the next candle has closed.
     now: goldAt, later: goldAt + 600, changed: slots[301] + H4 + 60,
-    press: (now, mode = 'replay', close = 103) => ({chart: {symbol: 'XAUUSD', label: 'XAU/USD', mode, timeframeSeconds: H4, pricePrecision: 2, asOf: now, bars: [], indicators: []},
+    press: (now, mode = 'replay', close = 103, livePrice) => ({chart: {symbol: 'XAUUSD', label: 'XAU/USD', mode, timeframeSeconds: H4, pricePrecision: 2, asOf: now, bars: [], indicators: []},
       // As the chart does, only candles closed by the press.
-      bars: [], drawings: [], loadContext: async period => period === '4h' ? h4.filter(bar => bar.time + H4 <= now).map((bar, i) => i === 300 ? {...bar, close} : bar) : d1.filter(bar => bar.time + 86400 <= now)}),
+      bars: [], drawings: [], ...(livePrice !== undefined ? {livePrice} : {}), loadContext: async period => period === '4h' ? h4.filter(bar => bar.time + H4 <= now).map((bar, i) => i === 300 ? {...bar, close} : bar) : d1.filter(bar => bar.time + 86400 <= now)}),
     view: () => plan.edge.view, state: () => plan.edge.codex.state?.phase,
     ask: () => plan.edge.codex.ask(), openPair: () => plan.edge.codex.openPair(), unpairButton: () => plan.edge.codex.openPair,
     collapse: () => plan.edge.toggleCollapsed(), stale: () => plan.edge.codex.stale,
@@ -173,13 +175,13 @@ const kinds = {
     },
     tree: narrow => EdgeCard({magic: {plan, onPin() {}, onRun() {}}, pinned: false, narrow, time: String, style: {}}),
     card: narrow => render(kinds.gold.tree(narrow)),
-    reply: (ask, headline) => ask.answer(headline),
+    reply: (ask, headline, answeredAt) => ask.answer(headline, [], answeredAt),
   },
   zone: {
     now: wave(200).at(-1).time + step + 60, later: wave(203).at(-1).time + step + 60, changed: wave(203).at(-1).time + step + 60,
-    press: (now, mode = 'replay') => {
+    press: (now, mode = 'replay', _close, livePrice) => {
       const bars = wave(Math.floor((now - first - 60) / step));
-      return {chart: {symbol: 'EURUSD', label: 'EUR/USD', mode, timeframeSeconds: step, pricePrecision: 2, asOf: now, bars, indicators: []}, bars, drawings: []};
+      return {chart: {symbol: 'EURUSD', label: 'EUR/USD', mode, timeframeSeconds: step, pricePrecision: 2, asOf: now, bars, indicators: []}, bars, drawings: [], ...(livePrice !== undefined ? {livePrice} : {})};
     },
     view: () => plan.view, state: () => plan.view?.codex ?? (plan.view?.phase === 'ready' ? 'done' : plan.view?.phase),
     ask: () => plan.retry(), openPair: () => plan.openPair(), unpairButton: () => plan.openPair,
@@ -192,7 +194,7 @@ const kinds = {
       return ZoneCard({magic: {plan, onPin() {}, onRun() {}}, progress, pinned: false, narrow, time: '', label: '15m', style: {}});
     },
     card: narrow => render(kinds.zone.tree(narrow)),
-    reply: (ask, headline) => ask.answer(headline, plan.view.basis.setups.map(setup => setup.id)),
+    reply: (ask, headline, answeredAt) => ask.answer(headline, plan.view.basis.setups.map(setup => setup.id), answeredAt),
   },
 };
 
@@ -212,9 +214,9 @@ async function open(kind) {
   root = createRoot(container());
   await act(() => root.render(React.createElement(Probe)));
   const chart = {now: kind.now};
-  chart.press = async (mode, close) => {
+  chart.press = async (mode, close, livePrice) => {
     // start() stays pending until the answer arrives, so it is not awaited.
-    await act(() => { void plan.start(kind.press(chart.now, mode, close)); });
+    await act(() => { void plan.start(kind.press(chart.now, mode, close, livePrice)); });
   };
   chart.move = async now => { chart.now = now; await act(() => setNow(now)); };
   chart.show = async scope => { await act(() => setScope(scope)); };
@@ -394,9 +396,13 @@ for (const [name, kind] of Object.entries(kinds)) {
     assert.equal(helper.getPairedVps()?.deviceId, fresh.deviceId);
     assert.equal(kind.headline(), 'คำตอบใหม่');
     for (const narrow of [false, true]) assert.doesNotMatch(kind.card(narrow), pairForm);
-    await chart.press(); // The magic button again keeps this answer.
-    await tick(40);
-    assert.equal(vps.asks.length, 2);
+    // Pressing the magic button again asks fresh under the new pairing instead of reusing or reopening the form.
+    await chart.press();
+    await asked(3);
+    assert.equal(vps.asks.length, 3);
+    for (const narrow of [false, true]) assert.doesNotMatch(kind.card(narrow), pairForm);
+    await act(() => kind.reply(vps.asks[2], 'คำตอบ'));
+    await shows(kind, 'คำตอบ');
   });
 
   for (const [when, storage, message] of [
@@ -644,44 +650,44 @@ test('zone: the collapsed card says the answer is old and offers to ask again', 
   }
 });
 
-test('zone: asking again on unchanged candles says it is the same answer, keeps its details and sends nothing', async () => {
+test('zone: pressing again on unchanged candles asks Codex fresh, shows thinking without old answer, and never shows same-answer notice', async () => {
   const chart = await answered(kinds.zone);
-  const same = /แท่งปิดเดิม · ใช้คำตอบเดิม \(ไม่ส่งซ้ำ\)/;
-  const details = /ตอบใน \d+ วิ · รหัส XAU-AABB1122/;
-  assert.match(kinds.zone.card(false), details);
-  assert.doesNotMatch(kinds.zone.card(false), same);
+  const sameNotice = /แท่งปิดเดิม · ใช้คำตอบเดิม/;
+  assert.doesNotMatch(kinds.zone.card(false), sameNotice);
   await chart.move(kinds.zone.now + 60);
   assert.match(kinds.zone.card(false), /คำตอบเก่า/);
   await chart.press();
-  await until(() => same.test(kinds.zone.card(false)), 'same answer notice');
-  assert.match(kinds.zone.card(false), details);
-  await everyLayout(kinds.zone, (html, layout) => assert.match(html, same, layout));
-  assert.doesNotMatch(kinds.zone.card(false), /คำตอบเก่า/);
-  assert.equal(vps.asks.length, 1);
-  // Old again after the next step: the old mark takes over from the notice.
-  await chart.move(kinds.zone.now + 120);
+  await asked(2);
   await everyLayout(kinds.zone, (html, layout) => {
-    assert.match(html, /คำตอบเก่า/, layout);
-    assert.doesNotMatch(html, same, layout);
+    assert.match(html, /Codex บน VPS กำลังอ่าน/, layout);
+    assert.doesNotMatch(html, /คำตอบแรก/, layout);
+    assert.doesNotMatch(html, sameNotice, layout);
+  });
+  const at2157 = Date.UTC(2026, 11, 28, 14, 57);
+  await act(() => kinds.zone.reply(vps.asks[1], 'คำตอบใหม่', at2157));
+  await shows(kinds.zone, 'คำตอบใหม่');
+  assert.equal(vps.asks.length, 2);
+  await everyLayout(kinds.zone, (html, layout) => {
+    assert.match(html, /วิเคราะห์เมื่อ 21:57 \(เวลาจริง\)/, layout);
+    assert.doesNotMatch(html, sameNotice, layout);
+    assert.doesNotMatch(html, /คำตอบเก่า/, layout);
   });
 });
 
-test('zone: the same-answer notice stays when the plan has already ended, so asking again never looks ignored', async () => {
+test('zone: pressing again after a plan ended asks Codex fresh and clears the old ended answer', async () => {
   const chart = await answered(kinds.zone);
-  const same = /แท่งปิดเดิม · ใช้คำตอบเดิม \(ไม่ส่งซ้ำ\)/;
-  await chart.move(kinds.zone.now + 60);
-  await chart.press();
-  await until(() => same.test(kinds.zone.card(false)), 'same answer notice');
   const ended = narrow => render(ZoneCard({magic: {plan, onPin() {}, onRun() {}}, progress: {...trackMagicSetup(plan.active, []), state: 'stopped'},
     pinned: false, narrow, time: '', label: '15m', style: {}}));
-  for (const collapsed of [false, true]) {
-    if (collapsed) await act(() => kinds.zone.collapse());
-    for (const narrow of [false, true]) {
-      assert.match(ended(narrow), /คำตอบเก่า/, narrow ? 'phone' : 'wide');
-      assert.match(ended(narrow), same, (narrow ? 'phone' : 'wide') + (collapsed ? ', collapsed' : ', open'));
-    }
-  }
-  assert.equal(vps.asks.length, 1);
+  for (const narrow of [false, true]) assert.match(ended(narrow), /คำตอบเก่า/, narrow ? 'phone' : 'wide');
+  await chart.press();
+  await asked(2);
+  await everyLayout(kinds.zone, (html, layout) => {
+    assert.doesNotMatch(html, /คำตอบแรก/, layout);
+    assert.doesNotMatch(html, /แท่งปิดเดิม · ใช้คำตอบเดิม/, layout);
+  });
+  await act(() => kinds.zone.reply(vps.asks[1], 'คำตอบใหม่'));
+  await shows(kinds.zone, 'คำตอบใหม่');
+  assert.equal(vps.asks.length, 2);
 });
 
 /** XAUUSD with enough candles for both plans, so one chart can go from the gold card to the zones and back. */
@@ -862,27 +868,36 @@ test('gold: a Replay press with no H4 opening data reports data and does not inv
   assert.equal(vps.asks.length, 0, 'Codex cannot be asked to explain a plan without a supported entry price');
 });
 
-test('gold: an answer already given is shown on the other timeframes, and an unpair clears it on all of them', async () => {
+test('gold: pressing again on the same plan asks Codex fresh each time, while switching timeframes without pressing keeps the latest answer and unpair clears it', async () => {
   await pair();
   const chart = await open(kinds.gold);
-  await chart.press('live');
+  await chart.show('chart|h4');
+  await chart.press('live', 103, 103.1);
   await asked(1);
-  await act(() => kinds.gold.reply(vps.asks[0], 'คำตอบ'));
-  await shows(kinds.gold, 'คำตอบ');
-  for (const scope of ['second', 'third', 'chart']) {
+  assert.equal(vps.asks[0].body.plan.price, 103.1);
+  await act(() => kinds.gold.reply(vps.asks[0], 'คำตอบแรก', Date.UTC(2026, 11, 28, 14, 56)));
+  await shows(kinds.gold, 'คำตอบแรก');
+  // Switching timeframes without pressing keeps the same answer and sends nothing.
+  for (const scope of ['chart|m15', 'chart|1d', 'chart|h4']) {
     await chart.show(scope);
-    await chart.press('live', 103.2);
-    await shows(kinds.gold, 'คำตอบ');
-    assert.doesNotMatch(kinds.gold.card(false), /คำตอบเก่า/);
+    assert.equal(kinds.gold.headline(), 'คำตอบแรก', scope);
+    assert.doesNotMatch(kinds.gold.card(false), /คำตอบเก่า/, scope);
   }
   assert.equal(vps.asks.length, 1);
+  // Pressing again after the previous answer finished asks fresh with the latest price even when the plan is identical.
+  await chart.press('live', 103, 103.55);
+  await asked(2);
+  assert.equal(vps.asks[1].body.plan.price, 103.55);
+  await act(() => kinds.gold.reply(vps.asks[1], 'คำตอบใหม่', Date.UTC(2026, 11, 28, 14, 57)));
+  await shows(kinds.gold, 'คำตอบใหม่');
+  assert.equal(vps.asks.length, 2);
   const opened = kinds.gold.unpairButton();
   await React.act(async () => { opened((await helper.unpairVps()).message); });
-  for (const scope of ['second', 'third', 'chart']) {
+  for (const scope of ['chart|m15', 'chart|1d', 'chart|h4']) {
     await chart.show(scope);
     assert.match(kinds.gold.card(false), pairForm, scope);
   }
-  assert.equal(vps.asks.length, 1);
+  assert.equal(vps.asks.length, 2);
 });
 
 test('gold: a failed question on one timeframe is asked again by the next press on another', async () => {
@@ -1043,3 +1058,112 @@ test('gold: client-side check rejects AI answer with price numbers, never render
     assert.match(html, /magic-edge-levels/, 'rule plan levels must stay visible');
   }
 });
+
+// ============================================================================
+// Fresh analysis on every magic press (Requirements 1-6: Gold & Zone, Live & Replay)
+// ============================================================================
+for (const [name, kind] of Object.entries(kinds)) {
+  for (const mode of ['live', 'replay']) {
+    test(`${name} (${mode}): pressing again after done always asks fresh, shows thinking without old answer, and stamps Thai time on all layouts`, async () => {
+      await pair();
+      const chart = await open(kind);
+      const t1 = Date.UTC(2026, 11, 28, 14, 56); // 21:56 Asia/Bangkok
+      const t2 = Date.UTC(2026, 11, 28, 14, 57); // 21:57 Asia/Bangkok
+      const timeRe = hhmm => mode === 'replay' ? new RegExp(`วิเคราะห์เมื่อ ${hhmm} \\(เวลาจริง\\)`) : new RegExp(`วิเคราะห์เมื่อ ${hhmm}(?! \\(เวลาจริง\\))`);
+
+      const price1 = name === 'gold' ? 103.15 : 2001.15;
+      const price2 = name === 'gold' ? 103.85 : 2001.85;
+      await chart.press(mode, 103, mode === 'live' ? price1 : undefined);
+      await asked(1);
+      await act(() => kind.reply(vps.asks[0], 'คำตอบแรก', t1));
+      await shows(kind, 'คำตอบแรก');
+      await everyLayout(kind, (html, layout) => {
+        assert.match(html, timeRe('21:56'), `${name}/${mode} ${layout} must show Thai analysis time`);
+        if (name === 'gold') assert.doesNotMatch(html, /วิเคราะห์ใหม่/, `gold card must not add refresh button (${layout})`);
+      });
+
+      // Press again with identical plan/candles (and updated live price in live mode).
+      await chart.press(mode, 103, mode === 'live' ? price2 : undefined);
+      await asked(2);
+      assert.equal(vps.asks.length, 2, `${name}/${mode} second press must send a fresh ask`);
+      if (mode === 'live') {
+        const sentPrice = name === 'gold' ? vps.asks[1].body.plan.price : vps.asks[1].body.input.price;
+        assert.equal(sentPrice, price2, `${name} live fresh press must carry latest price`);
+      }
+
+      // While waiting: every layout shows thinking status and never shows the previous answer; gold rule levels stay visible.
+      await everyLayout(kind, (html, layout) => {
+        assert.match(html, /Codex บน VPS กำลังอ่าน/, `${name}/${mode} waiting must show thinking (${layout})`);
+        assert.doesNotMatch(html, /วิเคราะห์เมื่อ 21:56/, `${name}/${mode} waiting must not show old answer timestamp (${layout})`);
+        assert.doesNotMatch(html, /คำตอบแรก/, `${name}/${mode} waiting must not show old answer (${layout})`);
+        if (name === 'gold' && layout !== 'wide, collapsed') {
+          assert.match(html, /magic-edge-levels/, `gold rule levels stay visible while waiting (${layout})`);
+        }
+      });
+
+      await act(() => kind.reply(vps.asks[1], 'คำตอบใหม่', t2));
+      await shows(kinds[name], 'คำตอบใหม่');
+      await everyLayout(kind, (html, layout) => {
+        assert.match(html, timeRe('21:57'), `${name}/${mode} ${layout} must show updated Thai analysis time`);
+        assert.doesNotMatch(html, /วิเคราะห์เมื่อ 21:56/, `${name}/${mode} ${layout} must not keep old time`);
+      });
+    });
+  }
+
+  test(`${name}: non-press events (price ticks, re-renders, TF switch, collapse/expand, viewport resize) never trigger AI asks`, async () => {
+    await pair();
+    const chart = await open(kind);
+    await chart.show('chart|h4');
+    await chart.press('live', 103, name === 'gold' ? 103.1 : 2001.1);
+    await asked(1);
+    await act(() => kind.reply(vps.asks[0], 'คำตอบแรก', Date.UTC(2026, 11, 28, 14, 56)));
+    await shows(kind, 'คำตอบแรก');
+
+    // Simulate price moves, feed updates, collapse/expand, narrow/wide resize, and TF switching.
+    await chart.move(kind.now + 30);
+    await chart.feed({key: 'live', symbol: name === 'gold' ? 'XAUUSD' : 'EURUSD', timeframeSeconds: H4, calendar: 'eightcap', livePrice: name === 'gold' ? 104.25 : 2002.25});
+    await act(() => kind.collapse());
+    kind.card(true);
+    kind.card(false);
+    await act(() => kind.collapse());
+    kind.card(true);
+    kind.card(false);
+    if (name === 'gold') {
+      for (const scope of ['chart|m15', 'chart|1h', 'chart|1d', 'chart|h4']) {
+        await chart.show(scope);
+        assert.equal(kind.headline(), 'คำตอบแรก', `gold keeps latest answer on ${scope}`);
+      }
+    }
+    await tick(50);
+    assert.equal(vps.asks.length, 1, `${name}: non-press interactions must never call Codex`);
+  });
+
+  test(`${name}: failed fresh press after a previous answer reports failure and never falls back silently to the old answer`, async () => {
+    const chart = await answered(kind, 'คำตอบแรก');
+    await chart.press();
+    await asked(2);
+    await act(() => vps.asks[1].fail());
+    await until(() => kind.state() === 'failed', `${name} second press failure`);
+    assert.equal(vps.asks.length, 2);
+    await everyLayout(kind, (html, layout) => {
+      assert.match(html, /ตัวช่วยกำลังตอบคำถามก่อนหน้า|ยังไม่ได้คำตอบจาก Codex/, `${name} must report failure (${layout})`);
+      assert.doesNotMatch(html, /คำตอบแรก/, `${name} must never silently reuse old answer on failure (${layout})`);
+    });
+  });
+
+  test(`${name}: when a newer question finishes first, a late reply from the older request never overwrites it`, async () => {
+    await pair();
+    const chart = await open(kind);
+    await chart.press();
+    await asked(1);
+    await chart.move(kind.changed);
+    await chart.press();
+    await asked(2);
+    await act(() => kind.reply(vps.asks[1], 'คำตอบใหม่', Date.UTC(2026, 11, 28, 14, 57)));
+    await shows(kind, 'คำตอบใหม่');
+    await act(() => kind.reply(vps.asks[0], 'คำตอบช้า', Date.UTC(2026, 11, 28, 14, 56)));
+    await tick(30);
+    assert.equal(kind.headline(), 'คำตอบใหม่', `${name}: late older reply must never overwrite newer answer`);
+    assert.doesNotMatch(kind.card(false), /วิเคราะห์เมื่อ 21:56/);
+  });
+}
