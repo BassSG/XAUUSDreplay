@@ -1,10 +1,15 @@
 import test, {after, afterEach, before} from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import 'fake-indexeddb/auto';
 import {fileURLToPath} from 'node:url';
+import ts from 'typescript';
 import {createServer} from 'vite';
 import {brokerTimeToUtc} from '../src/lib/engine.ts';
 import {paperTradingDay} from '../src/lib/paper-trade.ts';
+import {analysisPeriods, closedCandleWindow, maxContextBars} from '../src/lib/chart-analysis.ts';
+import {replayAnalysisBars, replayAnalysisContext, weeklyAnalysisBars} from '../src/lib/chart-analysis-context.ts';
+import {candleWindow, joinClosedBars, mergeClosedBars, periods, readBars, recentBarsSize, shortPageSize} from '../src/lib/live-market.ts';
 import {
   evaluateMagicEdge,
   magicEdgeBars,
@@ -717,4 +722,371 @@ test('card details show 15m fallback notice even when both slots are occupied (s
 
   const html = renderCardHtml(currentPlan, now, 3596);
   assert.match(html, /นาทีแรกของแท่งหาย ใช้ราคาเปิดจากแท่ง 15 นาทีแทน/);
+});
+
+// ============================================================================
+// 3. Real live-workspace.tsx loadAnalysisContext / loadNativeAnalysisBars tests:
+//    - Post-weekend Gold D1 & H4 with hanging network: must stay ready (not พัก) with 0 extra fetches.
+//    - Post-weekend EURUSD D1 & stale BTCUSDT D1: 0 extra fetches.
+//    - Req 3: Gold 5m & 15m chart kept open across fallback bar close auto-updates without sticking on พัก.
+//    - Fallback never trusts synthetic candlesFromMinutes bars from market.studyBars.
+// ============================================================================
+
+function buildWorkspaceContextLoader(env) {
+  const source = readFileSync(new URL('../src/components/live-workspace.tsx', import.meta.url), 'utf8');
+  const startMarker = '  const contextReads = new Map<string, Promise<Bar[]>>();';
+  const endMarker = '  const {advance,setPlaying}=replay;';
+  const start = source.indexOf(startMarker);
+  const end = source.indexOf(endMarker, start);
+  assert.ok(start >= 0 && end > start, 'must locate loadAnalysisContext/loadNativeAnalysisBars in live-workspace.tsx');
+  const block = source.slice(start, end);
+  const js = ts.transpileModule(block, {
+    compilerOptions: {target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext},
+  }).outputText;
+  const factory = new Function(
+    'analysisPeriods', 'closedCandleWindow', 'maxContextBars',
+    'weeklyAnalysisBars', 'replayAnalysisBars', 'replayAnalysisContext',
+    'periods', 'candleWindow', 'joinClosedBars', 'mergeClosedBars', 'readBars', 'recentBarsSize', 'shortPageSize',
+    'env',
+    `const {symbol, period, forex, spot, replaying, replay, market, timeframes, quote, requestMarket, forexSnapshot, spotSnapshot, analysisHistory} = env;\n${js}\nreturn loadAnalysisContext;`,
+  );
+  return factory(
+    analysisPeriods, closedCandleWindow, maxContextBars,
+    weeklyAnalysisBars, replayAnalysisBars, replayAnalysisContext,
+    periods, candleWindow, joinClosedBars, mergeClosedBars, readBars, recentBarsSize, shortPageSize,
+    env,
+  );
+}
+
+const toBridgeRows = list => list.map(({time, open, high, low, close}) => ({time, open, high, low, close, tick_volume: 100}));
+
+// Find a Monday post-break H4 slot with >= 500 prior closed H4 bars and >= 330 prior closed D1 bars,
+// whose prior closed H4 bar was Friday 20:00 broker (~49h earlier).
+const mondayIdx = slots.findIndex((t, i) => {
+  if (i < 520 || i > slots.length - 10) return false;
+  const s = nextH4Slot(slots[i - 1]);
+  return s.time === t && s.open - (slots[i - 1] + H4) >= 48 * 3600;
+});
+assert.ok(mondayIdx >= 520, 'must find a post-weekend Monday H4 slot with >=520 prior H4 bars');
+const mondayS = mondayIdx - 1;
+const mondaySlot = nextH4Slot(slots[mondayS]);
+
+function emptyTimeframes(overrides = {}) {
+  const mk = closed => ({market: {archive: false, findingWindow: false, barError: false, closed}});
+  return {
+    '1m': mk([]), '5m': mk([]), '15m': mk([]), '1h': mk([]), '4h': mk([]), '1d': mk([]),
+    ...Object.fromEntries(Object.entries(overrides).map(([k, v]) => [k, mk(v)])),
+  };
+}
+
+test('workspace loadAnalysisContext: post-weekend XAUUSD D1 and H4 with hanging network stay ready (not พัก) and make zero extra fetches', async t => {
+  const {h4, d1} = makeBullBreakoutFixture(mondayS);
+  const open = mondaySlot.open;
+  const now = open + 30 * M1; // Monday 06:30 ICT: Friday D1 & H4 closed >48h ago!
+  const mins = makeMinutes(open, 0, 30, 3592);
+  const closedH4 = h4.slice(0, mondayS + 1);
+  const closedD1 = d1.filter(b => b.time + DAY <= now);
+  assert.ok(closedH4.length >= 500, 'need >=500 closed H4 bars so open.length >= MAGIC_EDGE.h4');
+  assert.ok(closedD1.length >= 330, 'need >=330 closed D1 bars so open.length >= MAGIC_EDGE.d1');
+
+  for (const [openTf, openSec, openBars, otherRoute, otherBars] of [
+    ['1d', DAY, closedD1, 'bars/4h', closedH4],
+    ['4h', H4, closedH4, 'bars/1d', closedD1],
+  ]) {
+    await t.test(`XAUUSD post-weekend ${openTf} hang`, async () => {
+      const reqs = [];
+      const loadContext = buildWorkspaceContextLoader({
+        symbol: 'XAUUSD',
+        period: openTf,
+        forex: false,
+        spot: false,
+        replaying: false,
+        replay: {revealed: [], frames: {}, base: undefined},
+        market: {archive: false, studyBars: openBars},
+        timeframes: emptyTimeframes({[openTf]: openBars}),
+        quote: {status: 'live', time: now, bid: 3602, ask: 3602.5, serverTime: now},
+        requestMarket: (route, signal) => {
+          reqs.push(route);
+          if (route === 'bars/' + openTf) {
+            // Simulate hung network exceeding useMagicEdge 10s timeout.
+            return new Promise((_, reject) => {
+              signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), {once: true});
+            });
+          }
+          if (route === otherRoute) return Promise.resolve(toBridgeRows(otherBars));
+          return Promise.resolve([]);
+        },
+        forexSnapshot: () => { throw new Error('unexpected forexSnapshot'); },
+        spotSnapshot: () => { throw new Error('unexpected spotSnapshot'); },
+        analysisHistory: () => { throw new Error('unexpected analysisHistory'); },
+      });
+
+      let currentPlan;
+      function Probe() {
+        const feed = {
+          key: 'live', symbol: 'XAUUSD', timeframeSeconds: openSec, calendar: 'eightcap', active: true,
+          minutes: mins, livePrice: 3602, quoteStatus: 'live',
+        };
+        currentPlan = useMagicPlan(`XAUUSD:${openTf}:live`, now, openBars, `XAUUSD:${openTf}:live`, feed, 'XAUUSD:live');
+        return null;
+      }
+      root = createRoot(container());
+      await act(() => root.render(React.createElement(Probe)));
+
+      const outcome = await React.act(async () => currentPlan.start({
+        chart: {symbol: 'XAUUSD', label: 'XAU/USD', mode: 'live', timeframeSeconds: openSec, calendar: 'eightcap', pricePrecision: 2, asOf: now, bars: openBars, indicators: []},
+        bars: openBars, drawings: [], livePrice: 3602,
+        loadContext,
+      }));
+      await tick(30);
+
+      assert.equal(reqs.includes('bars/' + openTf), false, `XAUUSD post-weekend ${openTf} must NOT refetch open chart bars (reqs=${JSON.stringify(reqs)})`);
+      assert.equal(outcome.kind, 'gold');
+      assert.equal(outcome.plan.state, 'go', `XAUUSD post-weekend ${openTf} must stay ready (not พัก)`);
+      assert.ok(Number.isFinite(outcome.plan.main?.stop), `XAUUSD post-weekend ${openTf} must preserve SL`);
+      assert.equal(currentPlan.edge.plan.state, 'go');
+
+      await act(() => root.unmount());
+      root = undefined;
+    });
+  }
+});
+
+test('workspace loadAnalysisContext: EURUSD D1 post-weekend and BTCUSDT D1 stale make zero extra fetches', async t => {
+  const now = mondaySlot.open + 30 * M1;
+
+  await t.test('EURUSD D1 post-weekend', async () => {
+    const eurD1 = calendar
+      .filter(d => brokerTimeToUtc(d * DAY) + DAY <= now - 48 * 3600)
+      .slice(-260)
+      .map((d, i) => bar(brokerTimeToUtc(d * DAY), 1.08 + i * 0.0001, 1.09 + i * 0.0001, 1.07 + i * 0.0001, 1.085 + i * 0.0001));
+    let eurCalls = 0;
+    const loadEur = buildWorkspaceContextLoader({
+      symbol: 'EURUSD',
+      period: '1d',
+      forex: true,
+      spot: true,
+      replaying: false,
+      replay: {revealed: [], frames: {}, base: undefined},
+      market: {archive: false, studyBars: eurD1},
+      timeframes: emptyTimeframes({'1d': eurD1}),
+      quote: null,
+      requestMarket: () => { throw new Error('unexpected requestMarket'); },
+      forexSnapshot: () => { eurCalls++; return Promise.resolve(eurD1); },
+      spotSnapshot: () => { throw new Error('unexpected spotSnapshot'); },
+      analysisHistory: () => { throw new Error('unexpected analysisHistory'); },
+    });
+    const eurSnap = {symbol: 'EURUSD', label: 'EUR/USD', mode: 'live', timeframeSeconds: DAY, calendar: 'eightcap', pricePrecision: 5, asOf: now, bars: eurD1, indicators: []};
+    const eur1d = await loadEur('1d', eurSnap, AbortSignal.timeout(2000), 120);
+    const eur1w = await loadEur('1w', eurSnap, AbortSignal.timeout(2000));
+    assert.equal(eurCalls, 0, 'EURUSD D1 post-weekend must NOT call forexSnapshot');
+    assert.equal(eur1d.length, eurD1.length);
+    assert.ok(eur1w.length > 0, 'EURUSD 1w should derive from open D1 bars without refetching');
+  });
+
+  await t.test('BTCUSDT D1 stale', async () => {
+    const btcStart = Math.floor((now - 90000) / DAY) * DAY - 260 * DAY;
+    const btcD1 = Array.from({length: 260}, (_, i) => {
+      const c = 90000 + i * 50;
+      return bar(btcStart + i * DAY, c, c + 400, c - 400, c + 100);
+    });
+    let btcCalls = 0;
+    const loadBtc = buildWorkspaceContextLoader({
+      symbol: 'BTCUSDT',
+      period: '1d',
+      forex: false,
+      spot: true,
+      replaying: false,
+      replay: {revealed: [], frames: {}, base: undefined},
+      market: {archive: false, studyBars: btcD1},
+      timeframes: emptyTimeframes({'1d': btcD1}),
+      quote: {status: 'live', time: now, bid: 94000, ask: 94001, serverTime: now},
+      requestMarket: () => { throw new Error('unexpected requestMarket'); },
+      forexSnapshot: () => { throw new Error('unexpected forexSnapshot'); },
+      spotSnapshot: () => { btcCalls++; return Promise.resolve({closed: btcD1, forming: null}); },
+      analysisHistory: () => { throw new Error('unexpected analysisHistory'); },
+    });
+    const btcSnap = {symbol: 'BTCUSDT', label: 'BTC/USDT', mode: 'live', timeframeSeconds: DAY, calendar: 'utc', pricePrecision: 2, asOf: now, bars: btcD1, indicators: []};
+    const btc1d = await loadBtc('1d', btcSnap, AbortSignal.timeout(2000), 120);
+    const btc1w = await loadBtc('1w', btcSnap, AbortSignal.timeout(2000));
+    assert.equal(btcCalls, 0, 'BTCUSDT stale D1 must NOT call spotSnapshot');
+    assert.equal(btc1d.length, btcD1.length);
+    assert.deepEqual(btc1w, weeklyAnalysisBars(btcD1, now, 'utc'));
+  });
+});
+
+test('workspace loadAnalysisContext + hook (Req 3): keeping Gold 5m or 15m chart open across fallback bar close auto-updates card', async t => {
+  const {h4, d1} = makeBullBreakoutFixture(S);
+  const open = postBreakSlot.open;
+  const closedH4 = h4.slice(0, S + 1);
+
+  for (const cfg of [
+    {
+      tf: '5m', sec: M5,
+      beforeNow: open + 3 * M1, afterNow: open + 5 * M1,
+      gapStartMin: 2,
+      fbBar: bar(open, 3590.12, 3594, 3589.5, 3592.35),
+      expectedEntry: 3590.12,
+    },
+    {
+      tf: '15m', sec: M15,
+      beforeNow: open + 12 * M1, afterNow: open + 15 * M1,
+      gapStartMin: 8, // 5m cannot cover 06:00..06:07 -> must use 15m!
+      fbBar: bar(open, 3591.25, 3596, 3589.5, 3594.5),
+      expectedEntry: 3591.25,
+    },
+  ]) {
+    await t.test(`Gold ${cfg.tf} open across fallback close`, async () => {
+      // 200 closed chart bars ending BEFORE postBreakSlot.open (e.g., 05:55 for 5m / 05:45 for 15m).
+      const preOpenBars = Array.from({length: 200}, (_, i) => {
+        const t = open - (200 - i) * cfg.sec;
+        return bar(t, 3550, 3555, 3545, 3550);
+      });
+      let serverPublishedFallback = false;
+      const reqs = [];
+
+      // Closure captured at press time (before fallback bar closed), exactly like LiveWorkspace!
+      const loadContext = buildWorkspaceContextLoader({
+        symbol: 'XAUUSD',
+        period: cfg.tf,
+        forex: false,
+        spot: false,
+        replaying: false,
+        replay: {revealed: [], frames: {}, base: undefined},
+        market: {archive: false, studyBars: preOpenBars},
+        timeframes: emptyTimeframes({[cfg.tf]: preOpenBars}),
+        quote: {status: 'live', time: cfg.beforeNow, bid: 3602, ask: 3602.5, serverTime: cfg.beforeNow},
+        requestMarket: route => {
+          reqs.push(route);
+          if (route === 'bars/4h') return Promise.resolve(toBridgeRows(closedH4));
+          if (route === 'bars/1d') return Promise.resolve(toBridgeRows(d1.filter(b => b.time + DAY <= cfg.afterNow)));
+          if (route === 'bars/' + cfg.tf) {
+            return Promise.resolve(toBridgeRows(serverPublishedFallback ? [...preOpenBars, cfg.fbBar] : preOpenBars));
+          }
+          return Promise.resolve([]);
+        },
+        forexSnapshot: () => { throw new Error('unexpected forexSnapshot'); },
+        spotSnapshot: () => { throw new Error('unexpected spotSnapshot'); },
+        analysisHistory: () => { throw new Error('unexpected analysisHistory'); },
+      });
+
+      let currentPlan, setState;
+      function Probe() {
+        const [st, update] = React.useState({
+          now: cfg.beforeNow,
+          mins: makeMinutes(open, cfg.gapStartMin, Math.floor((cfg.beforeNow - open) / M1), 3595),
+        });
+        setState = update;
+        const feed = {
+          key: 'live', symbol: 'XAUUSD', timeframeSeconds: cfg.sec, calendar: 'eightcap', active: true,
+          minutes: st.mins, livePrice: 3602, quoteStatus: 'live',
+        };
+        currentPlan = useMagicPlan(`XAUUSD:${cfg.tf}:live`, st.now, preOpenBars, `XAUUSD:${cfg.tf}:live`, feed, 'XAUUSD:live');
+        return null;
+      }
+      root = createRoot(container());
+      await act(() => root.render(React.createElement(Probe)));
+
+      const pressOutcome = await React.act(async () => currentPlan.start({
+        chart: {symbol: 'XAUUSD', label: 'XAU/USD', mode: 'live', timeframeSeconds: cfg.sec, calendar: 'eightcap', pricePrecision: 2, asOf: cfg.beforeNow, bars: preOpenBars, indicators: []},
+        bars: preOpenBars, drawings: [], livePrice: 3602,
+        loadContext,
+      }));
+      await tick(30);
+      assert.equal(pressOutcome.plan.state, 'data', `${cfg.tf} before fallback close must start paused`);
+      assert.equal(reqs.filter(r => r === 'bars/' + cfg.tf).length, 0, `${cfg.tf} must not fetch fallback before close`);
+
+      // Fallback bar closes on server while user keeps the same 5m/15m chart open (same captured loadContext closure!).
+      serverPublishedFallback = true;
+      await act(() => setState({
+        now: cfg.afterNow,
+        mins: makeMinutes(open, cfg.gapStartMin, Math.floor((cfg.afterNow - open) / M1), 3595),
+      }));
+      await tick(60);
+
+      assert.equal(currentPlan.edge.plan.state, 'go', `keeping Gold ${cfg.tf} open across fallback close must auto-update (not stay พัก)`);
+      assert.equal(currentPlan.edge.plan.openFallback, cfg.tf);
+      assert.equal(currentPlan.edge.plan.main.entry, cfg.expectedEntry);
+      assert.equal(reqs.filter(r => r === 'bars/' + cfg.tf).length, 1, `should fetch fresh ${cfg.tf} fallback bar once`);
+
+      await act(() => root.unmount());
+      root = undefined;
+    });
+  }
+});
+
+test('workspace loadAnalysisContext: Gold 5m fallback ignores synthetic candlesFromMinutes bar in studyBars', async () => {
+  const {h4, d1} = makeBullBreakoutFixture(S);
+  const open = postBreakSlot.open;
+  const now = open + 6 * M1;
+  const closedH4 = h4.slice(0, S + 1);
+  const preOpen5m = Array.from({length: 200}, (_, i) => bar(open - (200 - i) * M5, 3550, 3555, 3545, 3550));
+  // Synthetic 06:00 bar derived from 06:02..06:04 minutes (wrong open = 3595 instead of real broker 3590.12!)
+  const synthetic5m = bar(open, 3595, 3596.5, 3594, 3595.5);
+  const real5m = bar(open, 3590.12, 3594, 3589.5, 3592.35);
+
+  const loadWithServerBar = buildWorkspaceContextLoader({
+    symbol: 'XAUUSD', period: '5m', forex: false, spot: false, replaying: false,
+    replay: {revealed: [], frames: {}, base: undefined},
+    market: {archive: false, studyBars: [...preOpen5m, synthetic5m]},
+    timeframes: emptyTimeframes({'5m': preOpen5m}), // frame.closed does NOT have 06:00 yet!
+    quote: {status: 'live', time: now, bid: 3602, ask: 3602.5, serverTime: now},
+    requestMarket: route => {
+      if (route === 'bars/4h') return Promise.resolve(toBridgeRows(closedH4));
+      if (route === 'bars/1d') return Promise.resolve(toBridgeRows(d1.filter(b => b.time + DAY <= now)));
+      if (route === 'bars/5m') return Promise.resolve(toBridgeRows([...preOpen5m, real5m]));
+      return Promise.resolve([]);
+    },
+    forexSnapshot: () => { throw new Error('unexpected'); },
+    spotSnapshot: () => { throw new Error('unexpected'); },
+    analysisHistory: () => { throw new Error('unexpected'); },
+  });
+
+  const mins = makeMinutes(open, 2, 6, 3595);
+  let currentPlan;
+  function Probe() {
+    const feed = {key: 'live', symbol: 'XAUUSD', timeframeSeconds: M5, calendar: 'eightcap', active: true, minutes: mins, livePrice: 3602, quoteStatus: 'live'};
+    currentPlan = useMagicPlan('XAUUSD:5m:live', now, [...preOpen5m, synthetic5m], 'XAUUSD:5m:live', feed, 'XAUUSD:live');
+    return null;
+  }
+  root = createRoot(container());
+  await act(() => root.render(React.createElement(Probe)));
+  const out = await React.act(async () => currentPlan.start({
+    chart: {symbol: 'XAUUSD', label: 'XAU/USD', mode: 'live', timeframeSeconds: M5, calendar: 'eightcap', pricePrecision: 2, asOf: now, bars: [...preOpen5m, synthetic5m], indicators: []},
+    bars: [...preOpen5m, synthetic5m], drawings: [], livePrice: 3602,
+    loadContext: loadWithServerBar,
+  }));
+  await tick(30);
+  assert.equal(out.plan.state, 'go');
+  assert.equal(out.plan.openFallback, '5m');
+  assert.equal(out.plan.main.entry, 3590.12, 'must use real broker 5m open (3590.12), NEVER synthetic studyBars open (3595)');
+
+  // When server does NOT have 06:00 yet, must stay paused ('data') instead of falling back to synthetic studyBars bar!
+  await act(() => root.unmount());
+  root = undefined;
+  const loadWithoutServerBar = buildWorkspaceContextLoader({
+    symbol: 'XAUUSD', period: '5m', forex: false, spot: false, replaying: false,
+    replay: {revealed: [], frames: {}, base: undefined},
+    market: {archive: false, studyBars: [...preOpen5m, synthetic5m]},
+    timeframes: emptyTimeframes({'5m': preOpen5m}),
+    quote: {status: 'live', time: now, bid: 3602, ask: 3602.5, serverTime: now},
+    requestMarket: route => {
+      if (route === 'bars/4h') return Promise.resolve(toBridgeRows(closedH4));
+      if (route === 'bars/1d') return Promise.resolve(toBridgeRows(d1.filter(b => b.time + DAY <= now)));
+      if (route === 'bars/5m') return Promise.resolve(toBridgeRows(preOpen5m));
+      return Promise.resolve([]);
+    },
+    forexSnapshot: () => { throw new Error('unexpected'); },
+    spotSnapshot: () => { throw new Error('unexpected'); },
+    analysisHistory: () => { throw new Error('unexpected'); },
+  });
+  root = createRoot(container());
+  await act(() => root.render(React.createElement(Probe)));
+  const outNoServer = await React.act(async () => currentPlan.start({
+    chart: {symbol: 'XAUUSD', label: 'XAU/USD', mode: 'live', timeframeSeconds: M5, calendar: 'eightcap', pricePrecision: 2, asOf: now, bars: [...preOpen5m, synthetic5m], indicators: []},
+    bars: [...preOpen5m, synthetic5m], drawings: [], livePrice: 3602,
+    loadContext: loadWithoutServerBar,
+  }));
+  await tick(30);
+  assert.equal(outNoServer.plan.state, 'data', 'must stay paused when server lacks 06:00 5m bar instead of using synthetic studyBars open');
 });

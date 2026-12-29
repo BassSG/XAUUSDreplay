@@ -37,7 +37,7 @@ async function loadFallbackBars(
   const signal = AbortSignal.timeout(loadMs), at = {...chart, asOf};
   const late = new Promise<MagicBar[]>(resolve => signal.addEventListener('abort', () => resolve([]), {once: true}));
   const read = (period: MagicEdgeOpenFallback) =>
-    Promise.race([loadContext(period, at, signal, fallbackNeedBars).catch(() => []), late]);
+    Promise.race([loadContext(period, at, signal, fallbackNeedBars, {fallbackOpen: need.slotOpen}).catch(() => []), late]);
   const matchClosed = (bars: readonly MagicBar[], sec: number) =>
     bars.find(bar => bar.time === need.slotOpen && bar.time + sec <= asOf);
 

@@ -6,7 +6,7 @@ import {useInlineReplay} from '../lib/use-inline-replay';
 import ChartAnalysisButton, {type MagicActions} from './chart-analysis-button';
 import {DeskHistoryDialog} from './chart-analysis-history';
 import {tradingStopped} from '../lib/magic-edge';
-import {useMagicPlan} from '../lib/use-magic-plan';
+import {useMagicPlan, type MagicContextOptions} from '../lib/use-magic-plan';
 import {magicDrawings} from '../lib/magic-source';
 import AppUpdateNotice from './app-update-notice';
 import {useChartAnalysisLayer} from './chart-analysis-layer';
@@ -372,7 +372,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
   let replayContext: ChartAnalysisContextSource[] | undefined;
   let contextSnapshot: ChartAnalysis | undefined;
 
-  async function loadAnalysisContext(tf: AnalysisPeriod, snapshot: ChartAnalysis, signal: AbortSignal, need?: number) {
+  async function loadAnalysisContext(tf: AnalysisPeriod, snapshot: ChartAnalysis, signal: AbortSignal, need?: number, options?: MagicContextOptions) {
     if (contextSnapshot !== snapshot) {
       contextSnapshot = snapshot;
       contextReads.clear();
@@ -380,10 +380,11 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
     }
     const nativePeriod = tf === '1w' ? '1d' : tf;
     const enough = tf === '1w' ? undefined : need;
-    const readKey = nativePeriod + ':' + (enough ?? 'all');
+    const fallbackOpen = symbol === 'XAUUSD' && (nativePeriod === '5m' || nativePeriod === '15m') ? options?.fallbackOpen : undefined;
+    const readKey = nativePeriod + ':' + (enough ?? 'all') + (fallbackOpen !== undefined ? ':fb:' + fallbackOpen : '');
     let request = contextReads.get(readKey);
     if (!request) {
-      request = loadNativeAnalysisBars(nativePeriod, snapshot, signal, enough);
+      request = loadNativeAnalysisBars(nativePeriod, snapshot, signal, enough, fallbackOpen);
       contextReads.set(readKey, request);
     }
     const native = await request.catch(() => []);
@@ -410,7 +411,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
     return [...combined.values()].sort((a, b) => a.time - b.time);
   }
 
-  async function loadNativeAnalysisBars(tf: Period, snapshot: ChartAnalysis, signal: AbortSignal, need?: number) {
+  async function loadNativeAnalysisBars(tf: Period, snapshot: ChartAnalysis, signal: AbortSignal, need?: number, fallbackOpen?: number) {
     const seconds = periods[tf];
     const cutoff = {asOf: snapshot.asOf, calendar: snapshot.calendar, timeframeSeconds: seconds};
     if (replaying || market.archive) {
@@ -419,17 +420,24 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
       const archiveSignal = need ? signal : AbortSignal.any([signal, AbortSignal.timeout(5500)]);
       return analysisHistory({period: tf, before, limit: Math.min(need ?? recentBarsSize, recentBarsSize)}, snapshot.asOf, archiveSignal, true);
     }
+    if (fallbackOpen !== undefined) {
+      // Gold 5m/15m first-minute fallback needs a real closed broker bar at fallbackOpen,
+      // never stale open chart bars from press time or gap-derived candlesFromMinutes bars.
+      const frame = timeframes[tf].market;
+      const cached = frame.archive || frame.findingWindow ? [] :
+        frame.closed.filter(bar => closedCandleWindow(cutoff, bar));
+      if (!frame.barError && cached.some(bar => bar.time === fallbackOpen)) return cached;
+      const fresh = readBars(await requestBars(), seconds, snapshot.asOf);
+      return mergeClosedBars(cached, fresh, Infinity);
+    }
     // A chart that has just opened holds one page, which can be shorter than the caller needs.
-    const now = quote?.status === 'closed' ? Math.min(quote.time, snapshot.asOf) : snapshot.asOf;
     const open = tf === period ? market.studyBars : undefined;
-    const openClosed = open ? open.filter(bar => closedCandleWindow(cutoff, bar)) : undefined;
-    const openLast = openClosed?.at(-1);
-    if (openClosed && openClosed.length >= (need ?? 0) && openLast &&
-      now - candleWindow(openLast.time, seconds, snapshot.calendar).close < seconds) return openClosed;
+    if (open && open.length >= (need ?? 0)) return open;
     const frame = timeframes[tf].market;
     const cached = frame.archive || frame.findingWindow ? [] :
       frame.closed.filter(bar => closedCandleWindow(cutoff, bar));
     const last = cached.at(-1);
+    const now = quote?.status === 'closed' ? Math.min(quote.time, snapshot.asOf) : snapshot.asOf;
     const targetCount = need ?? (symbol === 'XAUUSD' ? recentBarsSize : maxContextBars);
     if (!frame.barError && cached.length >= targetCount && last &&
       now - candleWindow(last.time, seconds, snapshot.calendar).close < seconds) return cached;
