@@ -420,13 +420,16 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
       return analysisHistory({period: tf, before, limit: Math.min(need ?? recentBarsSize, recentBarsSize)}, snapshot.asOf, archiveSignal, true);
     }
     // A chart that has just opened holds one page, which can be shorter than the caller needs.
+    const now = quote?.status === 'closed' ? Math.min(quote.time, snapshot.asOf) : snapshot.asOf;
     const open = tf === period ? market.studyBars : undefined;
-    if (open && open.length >= (need ?? 0)) return open;
+    const openClosed = open ? open.filter(bar => closedCandleWindow(cutoff, bar)) : undefined;
+    const openLast = openClosed?.at(-1);
+    if (openClosed && openClosed.length >= (need ?? 0) && openLast &&
+      now - candleWindow(openLast.time, seconds, snapshot.calendar).close < seconds) return openClosed;
     const frame = timeframes[tf].market;
     const cached = frame.archive || frame.findingWindow ? [] :
       frame.closed.filter(bar => closedCandleWindow(cutoff, bar));
     const last = cached.at(-1);
-    const now = quote?.status === 'closed' ? Math.min(quote.time, snapshot.asOf) : snapshot.asOf;
     const targetCount = need ?? (symbol === 'XAUUSD' ? recentBarsSize : maxContextBars);
     if (!frame.barError && cached.length >= targetCount && last &&
       now - candleWindow(last.time, seconds, snapshot.calendar).close < seconds) return cached;

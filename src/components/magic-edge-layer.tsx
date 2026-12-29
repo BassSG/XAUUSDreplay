@@ -1,6 +1,6 @@
 import {useId, type CSSProperties} from 'react';
 import {ArrowDown, ArrowUp, Check, ChevronDown, ChevronUp, Circle, Clock, Eye, EyeOff, Layers, Loader2, Pin, Sparkles, TriangleAlert, X} from 'lucide-react';
-import {GOLD_DUAL, type MagicEdge, type MagicEdgePlanOption} from '../lib/magic-edge';
+import {GOLD_DUAL, magicEdgeOpenFallbackNote, type MagicEdge, type MagicEdgePlanOption} from '../lib/magic-edge';
 import {goldCardAnswer, goldConditionShown, goldInvalidationShown, goldQuote, goldTabLabel, type GoldCardAnswer} from '../lib/gold-card-display';
 import {
   evaluateMagicRealUse,
@@ -283,6 +283,7 @@ export function MagicEdgeCard({magic, pinned, narrow, time, price, style, lotSet
   const canPin = Boolean(edge.group);
   const zones = <button type="button" title="แผนโซนแบบเดิม · แบคเทสทองยังขาดทุน" disabled={codex.busy} onClick={() => { edge.preferZones(); magic.onRun(); }}><Layers size={15}/>ดูโซนเดิม</button>;
   const extraOption = plan?.options && plan.options.length > 2 ? plan.options[2] : undefined;
+  const openFallbackNote = plan && plan.state !== 'data' ? magicEdgeOpenFallbackNote(plan.openFallback) : undefined;
   const choiceOption = renderedAnswer?.choice ? plan?.options?.find(opt => opt.id === renderedAnswer.choice) : undefined;
   const choiceLabel = renderedAnswer?.choice === null ? 'ยังไม่เลือกแผนเข้าใหม่' : choiceOption
     ? `${isGoldPractice(choiceOption, view.mode) ? 'ซ้อม · ' : ''}${choiceOption.label} (${riskText(choiceOption.riskR)})` : undefined;
@@ -340,6 +341,7 @@ export function MagicEdgeCard({magic, pinned, narrow, time, price, style, lotSet
       {(asked?.phase === 'failed' || outdatedAnswer) && <CodexProblem pair={false} message={outdatedAnswer ? outdatedNotice : asked?.error} requestId={asked?.requestId} onAsk={codex.ask} onPairMode={codex.openPair}/>}
       {real && <GoldPractice real={real} sellNote={main?.sellNote ?? alt?.sellNote}/>}
       <details className="magic-more"><summary>รายละเอียด เงื่อนไข และผลย้อนหลัง</summary>
+        {openFallbackNote && <p className="magic-rule-note" data-open-fallback={plan.openFallback}>{openFallbackNote}</p>}
         {active && <div className="magic-brief">
           {practiceChosen && <p><span><b>ตัวเลือกนี้เป็นไม้ซ้อม ไม่ใช้เงินจริง</b></span></p>}
           <p><span><b>รูปแบบ:</b> {active.label}</span></p>
