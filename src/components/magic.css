@@ -168,18 +168,6 @@
 .magic-card .magic-edge-levels div:nth-child(n) {display: block; grid-column: auto; padding: 5px 7px;}
 .magic-card .magic-edge-levels dd {font-size: 13px;}
 .magic-edge-levels[data-estimate] dd {opacity: .8;}
-.magic-edge-record {color: #b8c8dd; font-size: 12px; line-height: 1.5;}
-.magic-edge-record small {display: block; color: #93a4ba; font-size: 11.5px;}
-.magic-system-positions {display: grid; flex: none; gap: 6px; padding: 7px 9px; border: 1px dashed #3a475a; border-radius: 8px; background: #141d2a; font-size: 12.5px; line-height: 1.45; font-variant-numeric: tabular-nums;}
-.magic-system-positions h3 {color: #b9c7d8; font-size: 12px; font-weight: 700;}
-.magic-system-positions h3 small {margin-left: 4px; color: #93a4ba; font-weight: 400;}
-.magic-system-positions ul {display: grid; gap: 5px;}
-.magic-system-positions li {display: grid; gap: 2px; padding-top: 4px; border-top: 1px solid #253244;}
-.magic-system-positions li:first-child {padding-top: 0; border-top: 0;}
-.magic-system-positions li > div {display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 6px;}
-.magic-system-positions li b {color: #dfe7f1; font-size: 12.5px;}
-.magic-system-positions li small {color: #93a4ba; font-size: 11.5px;}
-.magic-system-positions li p {color: #c9d5e4; font-size: 12px;}
 .magic-codex-stance {display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-size: 12px;}
 .magic-codex-stance .magic-codex-time {margin-left: auto;}
 .magic-codex-choice {flex: 0 0 100%;}
@@ -267,12 +255,10 @@
 .magic-sell-note svg, .magic-dock .magic-dock-warn svg {flex: none; margin-top: 2px; color: inherit; animation: none;}
 .magic-card .magic-when {padding: 5px 9px 6px;}
 .magic-card .magic-when > b {font-size: 14px;}
-.magic-card :is(.magic-system-positions, .magic-more, .magic-pair-row) > summary {display: flex; align-items: center; gap: 6px; min-height: 32px; cursor: pointer;}
-.magic-card :is(.magic-system-positions, .magic-more, .magic-pair-row) > summary::before {content: '▸'; flex: none; color: #93a4ba;}
-.magic-card :is(.magic-system-positions, .magic-more, .magic-pair-row)[open] > summary::before {content: '▾';}
-.magic-card .magic-system-positions {display: block; padding: 0 9px; color: #b9c7d8;}
-.magic-card .magic-system-positions[open] {padding-bottom: 7px;}
-.magic-system-positions summary small, .magic-pair-row summary small {color: #93a4ba; font-weight: 400;}
+.magic-card :is(.magic-gold-practice, .magic-more, .magic-pair-row) > summary {display: flex; align-items: center; gap: 6px; min-height: 32px; cursor: pointer;}
+.magic-card :is(.magic-gold-practice, .magic-more, .magic-pair-row) > summary::before {content: '▸'; flex: none; color: #93a4ba;}
+.magic-card :is(.magic-gold-practice, .magic-more, .magic-pair-row)[open] > summary::before {content: '▾';}
+.magic-pair-row summary small {color: #93a4ba; font-weight: 400;}
 .magic-card .magic-more summary {padding: 0;}
 .magic-pair-row {flex: none; color: #dfe7f1; font-size: 13px;}
 .magic-pair-row > summary {padding: 0 9px; border: 1px solid #3a475a; border-radius: 8px; background: #1b2635;}
@@ -287,7 +273,84 @@
 .magic-card[data-narrow] :is(button, summary), .magic-card[data-narrow] .magic-codex-field input {min-height: 44px;}
 .magic-card[data-narrow] .magic-card-tools button {width: 38px; min-height: 44px;}
 .magic-card[data-narrow] :is(.magic-tabs, .magic-actions) button {min-height: 44px;}
-.magic-card[data-narrow] :is(.magic-system-positions, .magic-more, .magic-pair-row) > summary {min-height: 44px;}
+.magic-card[data-narrow] :is(.magic-gold-practice, .magic-more, .magic-pair-row) > summary {min-height: 44px;}
 .magic-dock .magic-dock-tool {width: 44px;}
 .magic-dock .magic-codex-unrevoked button {width: 44px; min-height: 44px;}
 .magic-card[data-narrow] .magic-codex-unrevoked button {width: 44px; min-height: 44px;}
+
+/* Gold real-use card: one ticket per slot, then the stops to keep. Practice plans are grey, never green. */
+.magic-edge-state[data-tone='practice'] b, .magic-edge-state[data-tone='no'] b[data-practice] {background: #2c3440; color: #cbd5e1;}
+.magic-dock.magic-edge-dock[data-real] {align-content: flex-start; overflow: hidden auto; background: #121a26;}
+.magic-dock.magic-edge-dock[data-real] > .magic-where {flex: 1 1 0; flex-wrap: wrap; align-content: center; gap: 2px 7px;}
+.magic-dock.magic-edge-dock[data-real] > .magic-where span {font-size: 12.5px; font-weight: 600;}
+.magic-gold-tickets {display: grid; flex: none; gap: 5px;}
+.magic-gold-ticket {display: grid; gap: 3px; padding: 5px 7px; border: 1px solid #5b4d2c; border-radius: 8px; background: #1b1d22; font-size: 12.5px; line-height: 1.4; font-variant-numeric: tabular-nums;}
+.magic-dock .magic-gold-tickets {flex: 0 0 100%;}
+.magic-dock .magic-gold-ticket p, .magic-card .magic-gold-ticket p {display: block; flex: initial; margin: 0; padding: 0;}
+.magic-gold-ticket-head {min-width: 0;}
+.magic-gold-ticket-head b {margin-right: 6px; color: #f3d082;}
+.magic-gold-ticket-head small {color: #b9c7d8; font-size: 11.5px;}
+.magic-card .magic-gold-ticket .magic-edge-levels, .magic-dock .magic-gold-ticket .magic-edge-levels {grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); grid-auto-flow: row;}
+.magic-card .magic-gold-ticket .magic-edge-levels div:nth-child(n), .magic-dock .magic-gold-ticket .magic-edge-levels div:nth-child(n) {display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 6px; padding: 3px 7px;}
+.magic-card .magic-gold-ticket .magic-levels dt, .magic-dock .magic-gold-ticket .magic-levels dt {font-size: 11.5px;}
+.magic-card .magic-gold-ticket .magic-levels dd, .magic-dock .magic-gold-ticket .magic-levels dd {margin: 0; font-size: 16px;}
+.magic-gold-ticket [data-kind='lot'] dd {color: #f3d082;}
+.magic-gold-ticket:is([data-lot='skip'], [data-lot='expired']) {border-color: #a7792f; background: #2a2114;}
+.magic-gold-ticket:is([data-lot='skip'], [data-lot='expired']) [data-kind] dd {color: #cbd5e1;}
+.magic-gold-notice {color: #b9c7d8; font-size: 12px; line-height: 1.45;}
+.magic-gold-notice[data-tone='warn'], .magic-gold-ticket .magic-gold-notice[data-tone='warn'] {color: #ffd59a;}
+.magic-gold-ticket .magic-gold-notice[data-tone='warn'] b {font-size: 13px;}
+.magic-gold-actions {display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 3px 8px;}
+.magic-card .magic-gold-actions button, .magic-dock .magic-gold-actions button {display: inline-flex; flex: none; align-items: center; gap: 5px; min-height: 36px; padding: 0 12px; border-color: #a78d58; background: #3a3120; color: #f8e3b0; font-weight: 700;}
+.magic-gold-manual {flex: 0 0 100%; color: #ffc9a3; font-size: 12px;}
+.magic-gold-manual pre {margin: 3px 0 0; padding: 5px 7px; border: 1px solid #3a475a; border-radius: 6px; background: #101722; color: #e8edf5; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; user-select: all;}
+.magic-card button.magic-gold-money-link, .magic-dock button.magic-gold-money-link {min-height: 36px; padding: 2px 8px; border: 1px dashed #a78d58; background: none; color: #f8e3b0; font-size: 12px; font-weight: 600; white-space: normal;}
+.magic-gold-held {display: grid; flex: none; gap: 3px; padding: 5px 7px; border: 1px solid #2f3d50; border-radius: 8px; background: #141d2a; font-size: 12.5px; line-height: 1.4; font-variant-numeric: tabular-nums;}
+.magic-dock .magic-gold-held {flex: 0 0 100%; box-sizing: border-box;}
+.magic-gold-held h4 {margin: 0; color: #dfe7f1; font-size: 12.5px; font-weight: 700;}
+.magic-gold-held h4 small {color: #9fb0c5; font-weight: 400;}
+.magic-gold-held ul {display: grid; gap: 3px; margin: 0; padding: 0; list-style: none;}
+.magic-gold-held li {display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px;}
+.magic-gold-held li + li {padding-top: 3px; border-top: 1px solid #253244;}
+.magic-gold-held li b {color: #dfe7f1;}
+.magic-gold-held li em {color: #ff9aa2; font-size: 16px; font-style: normal;}
+.magic-gold-held li span {color: #b9c7d8; font-size: 11.5px;}
+.magic-gold-held li small {flex: 0 0 100%; color: #9fb0c5; font-size: 11.5px;}
+.magic-gold-held p, .magic-dock .magic-gold-held p, .magic-card .magic-gold-held p {display: block; margin: 0; padding: 0; color: #ffd59a; font-size: 11.5px; line-height: 1.45;}
+.magic-gold-money {display: grid; flex: none; grid-template-columns: minmax(0, 1fr) 104px; align-items: center; gap: 2px 8px; padding: 6px 8px; border: 1px solid #2f3d50; border-radius: 8px; font-size: 12.5px; line-height: 1.4;}
+.magic-gold-money[data-unset] {border-color: #a78d58;}
+.magic-gold-money input {box-sizing: border-box; width: 100%; min-width: 0; min-height: 36px; padding: 5px 8px; border: 1px solid #3a475a; border-radius: 7px; background: #101722; color: #e8edf5; font: inherit; font-size: 16px;}
+.magic-gold-money input:focus-visible {outline: 2px solid #e5c688; outline-offset: 1px;}
+.magic-gold-money details, .magic-gold-money > small {grid-column: 1 / -1;}
+.magic-gold-money > small {color: #93a4ba; font-size: 11.5px;}
+.magic-gold-money summary {color: #a9b8ca; font-size: 11.5px; cursor: pointer;}
+.magic-gold-money details p {margin: 3px 0; color: #ffc9a3; font-size: 11.5px;}
+.magic-gold-money details label {display: grid; grid-template-columns: minmax(0, 1fr) 104px; align-items: center; gap: 8px; margin-top: 4px;}
+.magic-gold-money details button {margin-top: 6px;}
+.magic-gold-practice {flex: none; border: 1px dashed #3a475a; border-radius: 8px; background: #141d2a; font-size: 12.5px; line-height: 1.45; font-variant-numeric: tabular-nums;}
+.magic-gold-practice > summary {padding: 0 9px; color: #b9c7d8;}
+.magic-gold-practice ul {display: grid; gap: 5px; margin: 0; padding: 0 9px 7px; list-style: none;}
+.magic-card .magic-gold-practice ul {padding-left: 9px; list-style: none;}
+.magic-gold-practice li {display: grid; gap: 1px; padding-top: 4px; border-top: 1px solid #253244; color: #c9d5e4;}
+.magic-gold-practice li b {color: #cbd5e1;}
+.magic-gold-practice li small {color: #93a4ba; font-size: 11.5px;}
+.magic-gold-practice .magic-sell-note {padding: 0 9px 7px;}
+.magic-gold-stats {display: grid; gap: 4px; color: #c9d5e4; font-size: 11.5px; line-height: 1.45;}
+.magic-gold-stats table {width: 100%; border-collapse: collapse; table-layout: fixed; font-variant-numeric: tabular-nums;}
+.magic-gold-stats :is(th, td) {padding: 3px 2px; border-bottom: 1px solid #253244; text-align: right; vertical-align: top; overflow-wrap: anywhere;}
+.magic-gold-stats tr > :first-child {text-align: left; color: #9fb0c5; font-weight: 400;}
+.magic-gold-stats thead th {color: #dfe7f1;}
+.magic-gold-stats thead th small {display: block; color: #93a4ba; font-weight: 400;}
+.magic-gold-stats thead th[data-role='real'] small {color: #f3d082;}
+.magic-gold-stats p {margin: 0; color: #ffd59a;}
+.magic-gold-stats > small {color: #93a4ba;}
+.magic-card .magic-tabs button small {margin-left: 4px; color: #9fb0c5; font-size: 11px;}
+.magic-card .magic-tabs button[data-practice] b {color: #cbd5e1;}
+.magic-card .magic-tabs {flex: none;}
+.magic-card[data-narrow] .magic-tabs button {display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0;}
+.magic-card .magic-tabs button {display: flex; flex-wrap: wrap; align-items: center; justify-content: center; column-gap: 4px; line-height: 1.3;}
+.magic-dock .magic-picks button[data-practice] {--side: #566274; --ink: #cbd5e1;}
+/* The longer practice names wrap inside their own button instead of running over the next one. */
+.magic-dock .magic-picks button[data-practice] {white-space: normal;}
+.magic-dock .magic-picks button[data-practice] b {flex-wrap: wrap; justify-content: center; font-size: 13px; line-height: 1.25; text-align: center;}
+.magic-codex[data-stance='practice'] .magic-codex-stance b {background: #2c3440; color: #cbd5e1;}

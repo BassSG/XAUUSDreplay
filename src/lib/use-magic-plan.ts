@@ -19,6 +19,8 @@ export type PaperFeed = {key: string; symbol: string; timeframeSeconds: number; 
   active?: boolean; settledThrough?: number;
   /** Live only: the newest closed 1m candles, the same ones whatever timeframe is open, and whether trading has stopped after them. */
   minutes?: readonly Bar[]; marketClosed?: boolean; livePrice?: number;
+  /** Live only: whether livePrice is from a quote that is arriving now. The card gives no lot and no ticket without 'live'. */
+  quoteStatus?: 'live' | 'closed' | 'stale';
   /** Replay only: the finest tape candles cut at the Replay cursor, identical across every timeframe (1m..D1). */
   subBars?: {bars: readonly Bar[]; seconds: number};
   /** Live only: the first quote or the minutes back to the last H4 candle are still on their way, so that candle may not count as closed yet. */

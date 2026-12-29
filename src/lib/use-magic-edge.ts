@@ -5,6 +5,7 @@ import type {MagicBar} from './magic-plan.ts';
 import type {MagicStart, PaperFeed} from './use-magic-plan.ts';
 import {goldQuestion, isVpsPaired} from './codex-helper.ts';
 import {useCodexOpinion} from './use-codex-opinion.ts';
+import {isGoldPractice} from './magic-real-use.ts';
 import {MAGIC_EDGE, evaluateMagicEdge, magicEdgeBars, magicEdgeDrawings, magicEdgeGroup, magicEdgeOverdue, magicEdgeTooEarly, type MagicEdge, type MagicEdgeSource} from './magic-edge.ts';
 
 const keptScopes = 8, loadMs = 10000, settleMs = 10000, minute = 60000;
@@ -143,8 +144,15 @@ export function useMagicEdge(scope: string, now: number, bars: readonly Bar[], f
     view, plan, main, alt, active, start, codex, settling, busy: view?.phase === 'loading' || codex.busy,
     /** The group of the pinned objects, so undo on the chart also undoes the pinned state. */
     group: pinnable && magicEdgeGroup(pinnable),
-    drawings: (scoped?: Partial<Pick<Drawing, 'scope' | 'chartPeriod'>>) => view && pinnable && bars.length
-      ? magicEdgeDrawings(pinnable, bars.at(-1)!.time, seconds, view.mode === 'replay', scoped) : undefined,
+    drawings: (scoped?: Partial<Pick<Drawing, 'scope' | 'chartPeriod'>>) => {
+      if (!view || !pinnable || !bars.length) return undefined;
+      // A practice plan is pinned as labelled lines, never as a position box that reads like a real trade.
+      const practice = isGoldPractice(pinnable, view.mode);
+      const items = magicEdgeDrawings(pinnable, bars.at(-1)!.time, seconds, view.mode === 'replay' || practice, scoped);
+      return practice ? items.map(item => ({...item, text: 'ซ้อม ' + item.text})) : items;
+    },
+    /** What the card needs to size a lot: the live price and whether it is arriving now. Not part of the AI question. */
+    quote: view?.mode === 'live' ? {price: feed?.livePrice, status: feed?.quoteStatus} : undefined,
     /** The next press draws the older zone plan. */
     preferZones: () => { skip.current = true; },
     choose: (choice: MagicEdgeView['choice']) => { if (view) change(scope, view.id, {choice, hidden: false}); },

@@ -2,6 +2,7 @@
 // when they are checked next and what to do then. Display only: every price and state comes from the plan.
 import {brokerTimeToUtc} from './engine.ts';
 import type {MagicEdge, MagicEdgePlanOption} from './magic-edge.ts';
+import {followWindowUntil, isGoldPractice} from './magic-real-use.ts';
 import {brokerTime, paperTradingDay} from './paper-trade.ts';
 
 const H4 = 14400, DAY = 86400;
@@ -144,6 +145,7 @@ export function magicEdgeWhen(
   time: (at: number) => string,
   format: Format,
   choice?: 'main' | 'alt',
+  mode: 'live' | 'replay' = 'live',
 ): MagicWhen | undefined {
   if (!real(now) || plan.state === 'data') return;
   const known = real(price) && price > 0;
@@ -158,20 +160,26 @@ export function magicEdgeWhen(
         short: 'ยังไม่เปิดไม้ใหม่ · รอไม้จำลองของระบบปิดอย่างน้อย 1 ช่อง',
       };
     }
-    const sideWord = option.side === 'long' ? 'Buy' : 'Sell';
+    const practice = isGoldPractice(option, mode);
+    const sideWord = option.side === 'long'
+      ? (option.kind === 'reversal' ? 'Buy กลับตัว (ซ้อม)' : 'Buy')
+      : 'Sell (ซ้อม)';
     if (option.status === 'ready') {
       if (option.validUntil) {
+        const until = followWindowUntil(option.openedAt ?? option.signalTime ?? plan.lastClosedAt);
         return {
-          title: 'เข้าได้ตอนนี้',
+          title: practice ? 'ซ้อมได้ตอนนี้ (ไม่ใช้เงินจริง)' : 'เข้าได้ตอนนี้',
           steps: [],
-          note: (known && real(option.entry) ? 'ราคาห่างจุดเข้า ' + format(Math.abs(price - option.entry)) + ' · ' : '') + 'หมดเวลาแล้วไม่ไล่ราคา',
+          note: (practice ? 'ไม้ซ้อม ไม่ใช้เงินจริง · ' : '')
+            + (known && real(option.entry) ? 'ราคาห่างจุดเปิด ' + format(Math.abs(price - option.entry)) + ' · ' : '')
+            + 'ใช้ได้ถึง ' + time(until) + ' หลังจากนี้ไม่ไล่ราคา',
         };
       }
       const opens = real(plan.lastClosedAt) ? magicEdgeEntryAt(plan.lastClosedAt) : NaN;
       return {
         title: opens > now ? 'ตลาดเปิด ' + time(opens) : 'ตอนแท่ง H4 ถัดไปเปิด',
         steps: [],
-        note: 'ถ้าเปิดชิด SL ให้ข้ามไม้นี้',
+        note: practice ? 'ไม้ซ้อม ไม่ใช้เงินจริง · ถ้าเปิดชิด SL ให้ข้ามไม้นี้' : 'ถ้าเปิดชิด SL ให้ข้ามไม้นี้',
       };
     }
     if (option.status === 'open') {
@@ -210,10 +218,10 @@ export function magicEdgeWhen(
           note: !known ? close : (gate.ahead ? 'อีก ' + dist(gate.level) : passed) + ' · ' + close,
         };
       }) : [],
-      then: (two ? 'ครบพร้อมกันแล้ว ' : 'ปิดผ่านแล้ว ') + sideWord + ' ตอนแท่ง H4 ถัดไปเปิด',
+      then: (two ? 'ครบพร้อมกันแล้ว ' : 'ปิดผ่านแล้ว ') + (practice ? 'ซ้อม ' : '') + sideWord + ' ตอนแท่ง H4 ถัดไปเปิด',
       short: checking ? CHECKING
         : distant ? 'ยังอีกไกล · ' + need
-        : 'เข้าได้' + first + (!known ? '' : far ? ' · ' + moveWord + format(Math.abs(far.level - price!)) : ' · รอปิดแท่ง'),
+        : (practice ? 'ซ้อมได้' : 'เข้าได้') + first + (!known ? '' : far ? ' · ' + moveWord + format(Math.abs(far.level - price!)) : ' · รอปิดแท่ง'),
     };
   }
 

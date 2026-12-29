@@ -4,6 +4,7 @@ import {aggregateDeskBars} from './desk-chart-levels.ts';
 import type {CandleCalendar} from './engine.ts';
 import type {ChartAnalysis} from './chart-analysis.ts';
 import type {MagicEdge, MagicEdgePlanOption, MagicEdgeSystemPosition} from './magic-edge.ts';
+import {goldLegSideTag, goldPracticeStatusLabel, isGoldPractice} from './magic-real-use.ts';
 import type {DeskM1Check, DeskOutcome, DeskPhase, DeskPlanKind, DeskSuppressedPlan} from './desk-entry-plan.ts';
 import type {
   DeskActivePlan, DeskBriefStatus, DeskChartLine, DeskChartOverlay, DeskFocus, DeskOldPlan,
@@ -67,6 +68,8 @@ export type DeskHistoryGoldOption = {
   triggerDir?: 'above' | 'below';
   condition: string;
   invalidation: string;
+  /** Start of the H4 candle that opens the trade (ready plans only; older rows never saved it). */
+  openedAt?: number;
   sellNote?: string;
 };
 
@@ -265,6 +268,7 @@ const goldOptionSchema = z.object({
   triggerDir: z.enum(['above', 'below']).optional(),
   condition: z.string(),
   invalidation: z.string(),
+  openedAt: finite.optional(),
   sellNote: z.string().optional(),
 });
 const goldSystemPositionSchema = z.object({
@@ -399,6 +403,7 @@ function toGoldHistoryOption(opt: MagicEdgePlanOption): DeskHistoryGoldOption {
     ...(opt.triggerDir !== undefined ? {triggerDir: opt.triggerDir} : {}),
     condition: opt.condition,
     invalidation: opt.invalidation,
+    ...(opt.status === 'ready' && !opt.estimate && opt.openedAt !== undefined ? {openedAt: opt.openedAt} : {}),
     ...(opt.sellNote ? {sellNote: opt.sellNote} : {}),
   };
 }
@@ -418,9 +423,9 @@ function toGoldHistorySystemPosition(pos: MagicEdgeSystemPosition): DeskHistoryG
   };
 }
 
-function formatGoldOptionBrief(opt: DeskHistoryGoldOption, precision: number): string {
-  const side = opt.side === 'long' ? 'Buy' : 'Sell';
-  const status = opt.status === 'ready' ? 'เข้าได้' : 'รอ';
+function formatGoldOptionBrief(opt: DeskHistoryGoldOption, precision: number, mode: 'live' | 'replay' = 'live'): string {
+  const side = goldLegSideTag(opt, mode);
+  const status = goldPracticeStatusLabel(opt, opt.status, mode);
   const about = opt.estimate ? '≈' : '';
   const exit = opt.exitKind === 'tp' && opt.target !== undefined
     ? `ออกที่เป้า${about} ${fmtGoldPrice(opt.target, precision)}`
@@ -509,16 +514,19 @@ export function buildGoldHistoryEntry(
     };
   }
 
-  const sideWord = main.side === 'long' ? 'Buy' : 'Sell';
+  const practiceMain = isGoldPractice(main, chart.mode);
+  const plainSide = main.side === 'long' ? (main.kind === 'reversal' ? 'Buy กลับตัว' : 'Buy') : 'Sell';
   const about = main.estimate ? '≈' : '';
   const status: DeskBriefStatus = main.status === 'ready' ? 'PASS' : 'WAIT';
   const phase: DeskPhase = main.status === 'ready' ? 'confirmed' : 'setup';
   const dirWord = main.triggerDir === 'below' ? 'ใต้' : 'เหนือ';
   const headline = main.status === 'ready'
-    ? `เข้า ${sideWord} ได้ · เข้า${about} ${fmtGoldPrice(main.entry, precision)}`
-    : `รอ ${sideWord} · แท่ง 4 ชม. ปิด${dirWord} ${fmtGoldPrice(main.trigger ?? main.entry, precision)}`;
-  const mainBrief = 'หลัก: ' + formatGoldOptionBrief(main, precision);
-  const altBrief = alt ? ' · สำรอง: ' + formatGoldOptionBrief(alt, precision) : '';
+    ? (practiceMain
+      ? `ซ้อม ${plainSide} ได้ · เข้า${about} ${fmtGoldPrice(main.entry, precision)}`
+      : `เข้า ${plainSide} ได้ · เข้า${about} ${fmtGoldPrice(main.entry, precision)}`)
+    : `${practiceMain ? 'ซ้อมรอ' : 'รอ'} ${plainSide} · แท่ง 4 ชม. ปิด${dirWord} ${fmtGoldPrice(main.trigger ?? main.entry, precision)}`;
+  const mainBrief = 'หลัก: ' + formatGoldOptionBrief(main, precision, chart.mode);
+  const altBrief = alt ? ' · สำรอง: ' + formatGoldOptionBrief(alt, precision, chart.mode) : '';
   const detailSummary = mainBrief + altBrief;
   const shortReason = `แผนทอง H4 สองแผนคู่ · หลัก ${main.label} (${main.riskR}R)` + (alt ? ` · สำรอง ${alt.label} (${alt.riskR}R)` : '');
   const tone: 'long' | 'short' = main.side;
@@ -606,16 +614,19 @@ export function appendDeskHistoryRecord(existing: readonly DeskHistoryRecord[], 
   return {record, records: mergeDeskHistory(existing, [record], limit)};
 }
 
+/** How a saved press is shown: a practice-only gold plan never wears a pass or wait colour. */
+export type DeskHistoryDisplayStatus = DeskBriefStatus | 'PRACTICE';
+export const deskHistoryStatusText = (status: DeskHistoryDisplayStatus) => status === 'PRACTICE' ? 'ซ้อม' : status;
 export type DeskHistoryPinData = {
   id: string;
   ordinal: number;
   anchorTime: number;
-  status: DeskBriefStatus;
+  status: DeskHistoryDisplayStatus;
 };
 export type DeskHistoryOverlayData = {
   id: string;
   anchorTime: number;
-  status: DeskBriefStatus;
+  status: DeskHistoryDisplayStatus;
   title: string;
   lines: DeskChartLine[];
 };

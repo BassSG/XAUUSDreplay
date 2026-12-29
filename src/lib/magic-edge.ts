@@ -123,6 +123,7 @@ export type MagicEdgeSystemPosition = {
   invalidation: string;
   signalTime: number;
   openedAt: number;
+  barsSinceOpen: number;
   sellNote?: string;
 };
 
@@ -173,7 +174,7 @@ type Chart = {bars: readonly Bar[]; seconds: number; settled?: number; live: boo
 const plain = ({time, open, high, low, close}: MagicBar): MagicBar => ({time, open, high, low, close});
 const brokerDay = (time: number) => Math.floor(brokerTime(time) / DAY);
 const fmt2 = (value: number) => value.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
-type H4Slot = {
+export type H4Slot = {
   /** H4 candle timestamp on the chart/source (broker slot start in UTC). */
   time: number;
   /** First tradable timestamp of this H4 candle (01:00 broker for the 00:00..04:00 slot; equals `time` otherwise). */
@@ -184,7 +185,7 @@ type H4Slot = {
 
 /** Next scheduled H4 slot after a closed H4 bar starting at `prevBarTime`.
  *  Preserves broker wall clock across daily 1h breaks, weekends, holidays, and DST transitions. */
-function nextH4Slot(prevBarTime: number): H4Slot {
+export function nextH4Slot(prevBarTime: number): H4Slot {
   const prevBroker = brokerTime(prevBarTime);
   const subOffset = ((prevBroker % H4) + H4) % H4;
   let slotBroker = prevBroker + H4;
@@ -699,7 +700,7 @@ function optionLabel(kind: MagicEdgePlanOption['kind'], side: GoldPlanSide): str
   return side === 'long' ? 'ย่อ EMA20 Buy' : 'เด้ง EMA20 Sell';
 }
 
-function fromSystemPosition(pos: OpenPosition): MagicEdgeSystemPosition {
+function fromSystemPosition(pos: OpenPosition, barsSinceOpen: number): MagicEdgeSystemPosition {
   const side: GoldPlanSide = pos.side > 0 ? 'long' : 'short';
   const exit: GoldPlanExit = pos.target !== undefined
     ? {kind: 'tp', rr: GOLD_DUAL.sellReward, target: pos.target}
@@ -720,6 +721,7 @@ function fromSystemPosition(pos: OpenPosition): MagicEdgeSystemPosition {
       : `ปิดเมื่อชน SL ที่ ${fmt2(pos.stop)} หรือถึง TP 2R ที่ ${fmt2(exit.target)}`,
     signalTime: pos.signalTime,
     openedAt: pos.openedAt,
+    barsSinceOpen,
     ...(side === 'short' ? {sellNote: GOLD_SELL_NOTE} : {}),
   };
 }
@@ -865,7 +867,7 @@ export function evaluateMagicEdge(
           continue;
         }
       }
-      openBySlot[slot] = fromSystemPosition(st.open);
+      openBySlot[slot] = fromSystemPosition(st.open, last - st.open.openedIndex + 1);
     }
   }
 

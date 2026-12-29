@@ -331,6 +331,8 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
       settledThrough: !replaying && minuteBased && market.minuteTime ? market.minuteTime + 60 : undefined,
       minutes: replaying || market.archive ? undefined : market.minutes,
       livePrice: replaying || market.archive ? undefined : market.livePrice,
+      quoteStatus: replaying || market.archive || historical.length || market.quoteError ? 'stale'
+        : market.quote?.status === 'closed' ? 'closed' : market.quote?.status === 'live' ? 'live' : 'stale',
       subBars: replaying && replay.base ? {bars: replay.revealed, seconds: periods[replay.base]} : undefined,
       // The feed keeps the last candle before a market break to itself until the next tick.
       marketClosed: tradingStopped(market.quote, market.minuteTime),

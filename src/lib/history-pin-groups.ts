@@ -1,4 +1,4 @@
-import type {DeskHistoryPinData} from './desk-history.ts';
+import {deskHistoryStatusText as named, type DeskHistoryPinData} from './desk-history.ts';
 
 export type HistoryPinPoint = {pin: DeskHistoryPinData; x: number};
 type PinStatus = DeskHistoryPinData['status'];
@@ -23,7 +23,7 @@ export type HistoryPinGroup = {
 export type HistoryPinLabelPart = {text: string; status?: PinStatus};
 
 const badgeGap = 4;
-const statusOrder: readonly PinStatus[] = ['PASS', 'WAIT', 'REJECT', 'NO-TRADE'];
+const statusOrder: readonly PinStatus[] = ['PASS', 'WAIT', 'REJECT', 'NO-TRADE', 'PRACTICE'];
 // Thai vowel and tone marks sit above or below a letter and take no width of their own.
 const thaiMarks = /[\u0e31\u0e34-\u0e3a\u0e47-\u0e4e]/g;
 
@@ -40,13 +40,13 @@ export function tallyHistoryStatuses(statuses: readonly PinStatus[]) {
  */
 function labelChoices(latest: DeskHistoryPinData, tally: HistoryPinGroup['tally'], count: number): HistoryPinLabelPart[][] {
   const {status} = latest;
-  if (count === 1) return [[{text: '#' + latest.ordinal + ' ' + status, status}], [{text: '#' + latest.ordinal, status}]];
-  if (tally.length === 1) return [[{text: status + ' ×' + count, status}], [{text: '×' + count, status}]];
+  if (count === 1) return [[{text: '#' + latest.ordinal + ' ' + named(status), status}], [{text: '#' + latest.ordinal, status}]];
+  if (tally.length === 1) return [[{text: named(status) + ' ×' + count, status}], [{text: '×' + count, status}]];
   const joined = (part: (item: HistoryPinGroup['tally'][number]) => string, between: string) =>
     tally.flatMap((item, index) => [...(index ? [{text: between}] : []), {text: part(item), status: item.status}]);
   const dots = joined(item => '●' + item.count, '\u00a0 ');
   return [
-    tally.length === 2 ? joined(item => item.status + ' ' + item.count, ' · ') : [{text: count + ' ครั้ง\u00a0 '}, ...dots],
+    tally.length === 2 ? joined(item => named(item.status) + ' ' + item.count, ' · ') : [{text: count + ' ครั้ง\u00a0 '}, ...dots],
     dots, [{text: '×' + count}],
   ];
 }
