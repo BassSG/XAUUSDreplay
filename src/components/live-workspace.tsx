@@ -6,7 +6,7 @@ import {useInlineReplay} from '../lib/use-inline-replay';
 import ChartAnalysisButton, {type MagicActions} from './chart-analysis-button';
 import {DeskHistoryDialog} from './chart-analysis-history';
 import {tradingStopped} from '../lib/magic-edge';
-import {useMagicPlan} from '../lib/use-magic-plan';
+import {useMagicPlan, type MagicContextOptions} from '../lib/use-magic-plan';
 import {magicDrawings} from '../lib/magic-source';
 import AppUpdateNotice from './app-update-notice';
 import {useChartAnalysisLayer} from './chart-analysis-layer';
@@ -372,7 +372,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
   let replayContext: ChartAnalysisContextSource[] | undefined;
   let contextSnapshot: ChartAnalysis | undefined;
 
-  async function loadAnalysisContext(tf: AnalysisPeriod, snapshot: ChartAnalysis, signal: AbortSignal, need?: number) {
+  async function loadAnalysisContext(tf: AnalysisPeriod, snapshot: ChartAnalysis, signal: AbortSignal, need?: number, options?: MagicContextOptions) {
     if (contextSnapshot !== snapshot) {
       contextSnapshot = snapshot;
       contextReads.clear();
@@ -380,10 +380,11 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
     }
     const nativePeriod = tf === '1w' ? '1d' : tf;
     const enough = tf === '1w' ? undefined : need;
-    const readKey = nativePeriod + ':' + (enough ?? 'all');
+    const fallbackOpen = symbol === 'XAUUSD' && (nativePeriod === '5m' || nativePeriod === '15m') ? options?.fallbackOpen : undefined;
+    const readKey = nativePeriod + ':' + (enough ?? 'all') + (fallbackOpen !== undefined ? ':fb:' + fallbackOpen : '');
     let request = contextReads.get(readKey);
     if (!request) {
-      request = loadNativeAnalysisBars(nativePeriod, snapshot, signal, enough);
+      request = loadNativeAnalysisBars(nativePeriod, snapshot, signal, enough, fallbackOpen);
       contextReads.set(readKey, request);
     }
     const native = await request.catch(() => []);
@@ -410,7 +411,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
     return [...combined.values()].sort((a, b) => a.time - b.time);
   }
 
-  async function loadNativeAnalysisBars(tf: Period, snapshot: ChartAnalysis, signal: AbortSignal, need?: number) {
+  async function loadNativeAnalysisBars(tf: Period, snapshot: ChartAnalysis, signal: AbortSignal, need?: number, fallbackOpen?: number) {
     const seconds = periods[tf];
     const cutoff = {asOf: snapshot.asOf, calendar: snapshot.calendar, timeframeSeconds: seconds};
     if (replaying || market.archive) {
@@ -418,6 +419,16 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
       // A caller that names its need gets one short page, and its own deadline: the gold feed has slow moments.
       const archiveSignal = need ? signal : AbortSignal.any([signal, AbortSignal.timeout(5500)]);
       return analysisHistory({period: tf, before, limit: Math.min(need ?? recentBarsSize, recentBarsSize)}, snapshot.asOf, archiveSignal, true);
+    }
+    if (fallbackOpen !== undefined) {
+      // Gold 5m/15m first-minute fallback needs a real closed broker bar at fallbackOpen,
+      // never stale open chart bars from press time or gap-derived candlesFromMinutes bars.
+      const frame = timeframes[tf].market;
+      const cached = frame.archive || frame.findingWindow ? [] :
+        frame.closed.filter(bar => closedCandleWindow(cutoff, bar));
+      if (!frame.barError && cached.some(bar => bar.time === fallbackOpen)) return cached;
+      const fresh = readBars(await requestBars(), seconds, snapshot.asOf);
+      return mergeClosedBars(cached, fresh, Infinity);
     }
     // A chart that has just opened holds one page, which can be shorter than the caller needs.
     const open = tf === period ? market.studyBars : undefined;
@@ -461,7 +472,9 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
   useEffect(() => {
     if (!focusMode || mode || selected || panel) return;
     function exitFocus(event: KeyboardEvent) {
-      if (event.key === 'Escape' && !document.querySelector('[aria-modal="true"]')) setFocusMode(false);
+      // Closed dialogs stay in the page, so only a dialog on screen keeps Escape for itself.
+      if (event.key === 'Escape' && ![...document.querySelectorAll('[aria-modal="true"]')]
+        .some(dialog => dialog.getClientRects().length)) setFocusMode(false);
     }
     window.addEventListener('keydown', exitFocus);
     return () => window.removeEventListener('keydown', exitFocus);
@@ -860,7 +873,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
 
   const primaryChart = bars.length
     ? <ChartBoundary resetKey={viewportKey}>
-      <ReplayChart live symbol={symbol} compact={sixCharts} key={viewportKey} liveActions={chart} analysisLayer={magic.view || magic.edge.view ? undefined : analysis.layer}
+      <ReplayChart live chartOnly={focusMode} symbol={symbol} compact={sixCharts} key={viewportKey} liveActions={chart} analysisLayer={magic.view || magic.edge.view ? undefined : analysis.layer}
         magic={{plan: magic, onPin: pinMagicPlan, onRun: () => magicActions.current?.run()}}
         historyMarkers={history.pins} historyOverlay={history.overlay} onHistorySelect={ids => { setPlaying(false); history.openPins(ids); }}
         alertLevels={replaying?[]:[...new Set(armedAlerts.filter(rule=>!rule.drawing).map(rule => rule.level))]}
@@ -895,7 +908,6 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
         </div>;
 
   function openChartMenu() {
-    if (focusMode) { setFocusMode(false); return; }
     setSnapshot(previous => previous.busy ? previous : {busy:false,message:''});
     setPanel('view');
   }
@@ -909,8 +921,6 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
     <AppUpdateNotice beforeReload={async () => {
       if (!await saveWorkingCopy.current()) throw Error('บันทึกกราฟล่าสุดไม่สำเร็จ');
     }}/>
-    {focusMode && <button className="live-focus-exit" type="button" aria-label="ออกจากโหมดโฟกัส"
-      onClick={() => setFocusMode(false)}><Minimize2 size={18}/></button>}
     <header className="live-header">
       <h1>
         <button className="live-symbol" type="button" aria-label={'EBW · ข้อมูลราคา ' + instrument.label} aria-haspopup="dialog"
@@ -1027,10 +1037,8 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
           aria-label="ติดตามแท่งล่าสุด" onClick={toggleFollow}><Radio size={17}/></button>
         <button className="live-wide-action" type="button" aria-label="ไปแท่งล่าสุด" title="ไปแท่งล่าสุด"
           disabled={!bars.length && !viewport} onClick={goLatest}><SkipForward size={17}/></button>
-        <button type="button" aria-label={focusMode ? 'ออกจากโหมดโฟกัส' : 'มุมมองกราฟ'}
-          title={focusMode ? 'ออกจากโหมดโฟกัส' : 'มุมมองกราฟ'} aria-haspopup={focusMode ? undefined : 'dialog'}
-          onClick={openChartMenu}>
-          {focusMode ? <Minimize2 size={19}/> : <Ellipsis size={21}/>}
+        <button type="button" aria-label="มุมมองกราฟ" title="มุมมองกราฟ" aria-haspopup="dialog" onClick={openChartMenu}>
+          <Ellipsis size={21}/>
         </button>
       </div>
     </div>
@@ -1087,8 +1095,12 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
             <span>เพิ่มเติม</span>
           </button>
         </>}/>
-      <div className="live-chart" data-light={appearance.background.toLowerCase() === "#ffffff"} style={{'--chart-bg': appearance.background, '--chart-ink': appearance.text,
+      <div className="live-chart" data-grid={sixCharts || undefined} data-light={appearance.background.toLowerCase() === "#ffffff"} style={{'--chart-bg': appearance.background, '--chart-ink': appearance.text,
         '--chart-up': appearance.upColor, '--chart-down': appearance.downColor} as CSSProperties}>
+        <button type="button" className="live-chart-expand" aria-label={focusMode ? 'กลับหน้าหลัก' : 'ขยายเฉพาะกราฟ'}
+          title={focusMode ? 'กลับหน้าหลัก' : 'ขยายเฉพาะกราฟ'} onClick={() => setFocusMode(value => !value)}>
+          {focusMode ? <Minimize2 size={18}/> : <Maximize2 size={18}/>}
+        </button>
         {sixCharts ? <div className="live-chart-grid" aria-label={instrument.label + ' 6 ไทม์เฟรม'}>
           {periodList.map(tf => <LiveChartTile key={tf} symbol={symbol} period={tf} active={tf === period}
             available={!replaying||!replay.base||periods[tf]>=periods[replay.base]} onSelect={() => selectPeriod(tf)} onExpand={() => changeChartLayout('single', tf)}>
@@ -1225,7 +1237,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
           <ScanLine size={18}/><span>พอดีช่วงที่โหลด</span>
         </button>
         <button type="button" onClick={() => { setFocusMode(true); closePanel(); }}>
-          <Maximize2 size={18}/><span>โหมดโฟกัสกราฟ</span>
+          <Maximize2 size={18}/><span>ขยายเฉพาะกราฟ</span>
         </button>
         <button type="button" disabled={!bars.length || snapshot.busy} onClick={() => { void captureImage('copy'); }}>
           <Copy size={18}/><span>คัดลอกรูปกราฟ</span>

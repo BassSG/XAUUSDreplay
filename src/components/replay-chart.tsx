@@ -92,7 +92,7 @@ export type LiveChartActions = {
  copyPng: () => Promise<void>;
 };
 
-export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=bars,seconds=60,trades,plots:studyPlots,fills:studyFills=noFills,shapes:studyShapes=noShapes,pineDrawings:studyDrawings=noPineDrawings,pineTables:studyTables=noPineTables,barIndexOffset=0,onPrice,replayPicker,follow=true,drawings=[],drawingMode=null,onDrawing,onDrawingChange,onDrawingSelect,onDrawingEdit,selectedDrawing=null,onDrawingCancel,onDrawingDelete,onDrawingRemove,onDrawingUndo,onDrawingRedo,pricePicking=false,levels=noLevels,onLevelPreview,onLevelCommit,onDragStart,calculating=false,magnet=false,strongMagnet=false,onToggleMagnet,confirmDrawingPlacement,hiddenDrawings=false,live=false,compact=false,readOnlyDrawings=false,alertLevels=noAlertLevels,liveActions,liveViewport,appearance,initialView,liveBid,liveClock,liveLegend,analysisLayer,magic,liveStudyBadges,hiddenStudies,onToggleStudy,liveSelection,onHistoryEdge,onLeaveLatest,historyMarkers=noHistoryMarkers,historyOverlay=null,onHistorySelect}:{symbol?:MarketSymbol;bars:Bar[];timeline?:Bar[];seconds?:number;trades:Trade[];plots:PinePlot[];fills?:PineBand[];shapes?:PineShape[];pineDrawings?:PineDrawing[];pineTables?:PineTable[];barIndexOffset?:number;follow?:boolean;onPrice?:(price:number)=>void;replayPicker?:ReplayPicker;drawings?:Drawing[];drawingMode?:DrawingKind|null;onDrawing?:(drawing:Drawing)=>void;onDrawingChange?:(drawing:Drawing)=>void;onDrawingSelect?:(id:string|null)=>void;onDrawingEdit?:(id:string)=>void;selectedDrawing?:string|null;onDrawingCancel?:()=>void;onDrawingDelete?:()=>void;onDrawingRemove?:(id:string)=>void;onDrawingUndo?:()=>void;onDrawingRedo?:()=>void;pricePicking?:boolean;levels?:ChartLevel[];onLevelPreview?:(level:ChartLevel,price:number)=>void;onLevelCommit?:(level:ChartLevel,price:number)=>void;onDragStart?:()=>void;calculating?:boolean;magnet?:boolean;strongMagnet?:boolean;confirmDrawingPlacement?: boolean;onToggleMagnet?:()=>void;hiddenDrawings?:boolean;live?:boolean;compact?:boolean;readOnlyDrawings?:boolean;alertLevels?:number[];liveActions?:Ref<LiveChartActions>;liveViewport?:LiveViewport|null;appearance?:ChartAppearance;initialView?:ChartView|null;liveBid?:number;liveClock?:()=>number;liveLegend?:ReactNode;analysisLayer?:ChartAnalysisLayer;magic?:MagicChartProps;liveStudyBadges?:LiveStudyBadge[];hiddenStudies?:readonly string[];onToggleStudy?:(id:string)=>void;liveSelection?:ReactNode;onHistoryEdge?:()=>void;onLeaveLatest?:()=>void;historyMarkers?:readonly DeskHistoryPinData[];historyOverlay?:DeskHistoryOverlayData|null;onHistorySelect?:(ids:string[])=>void}){
+export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=bars,seconds=60,trades,plots:studyPlots,fills:studyFills=noFills,shapes:studyShapes=noShapes,pineDrawings:studyDrawings=noPineDrawings,pineTables:studyTables=noPineTables,barIndexOffset=0,onPrice,replayPicker,follow=true,drawings=[],drawingMode=null,onDrawing,onDrawingChange,onDrawingSelect,onDrawingEdit,selectedDrawing=null,onDrawingCancel,onDrawingDelete,onDrawingRemove,onDrawingUndo,onDrawingRedo,pricePicking=false,levels=noLevels,onLevelPreview,onLevelCommit,onDragStart,calculating=false,magnet=false,strongMagnet=false,onToggleMagnet,confirmDrawingPlacement,hiddenDrawings=false,live=false,compact=false,readOnlyDrawings=false,alertLevels=noAlertLevels,liveActions,liveViewport,appearance,initialView,liveBid,liveClock,liveLegend,analysisLayer,magic,liveStudyBadges,hiddenStudies,onToggleStudy,liveSelection,onHistoryEdge,onLeaveLatest,historyMarkers=noHistoryMarkers,historyOverlay=null,onHistorySelect,chartOnly=false}:{chartOnly?:boolean;symbol?:MarketSymbol;bars:Bar[];timeline?:Bar[];seconds?:number;trades:Trade[];plots:PinePlot[];fills?:PineBand[];shapes?:PineShape[];pineDrawings?:PineDrawing[];pineTables?:PineTable[];barIndexOffset?:number;follow?:boolean;onPrice?:(price:number)=>void;replayPicker?:ReplayPicker;drawings?:Drawing[];drawingMode?:DrawingKind|null;onDrawing?:(drawing:Drawing)=>void;onDrawingChange?:(drawing:Drawing)=>void;onDrawingSelect?:(id:string|null)=>void;onDrawingEdit?:(id:string)=>void;selectedDrawing?:string|null;onDrawingCancel?:()=>void;onDrawingDelete?:()=>void;onDrawingRemove?:(id:string)=>void;onDrawingUndo?:()=>void;onDrawingRedo?:()=>void;pricePicking?:boolean;levels?:ChartLevel[];onLevelPreview?:(level:ChartLevel,price:number)=>void;onLevelCommit?:(level:ChartLevel,price:number)=>void;onDragStart?:()=>void;calculating?:boolean;magnet?:boolean;strongMagnet?:boolean;confirmDrawingPlacement?: boolean;onToggleMagnet?:()=>void;hiddenDrawings?:boolean;live?:boolean;compact?:boolean;readOnlyDrawings?:boolean;alertLevels?:number[];liveActions?:Ref<LiveChartActions>;liveViewport?:LiveViewport|null;appearance?:ChartAppearance;initialView?:ChartView|null;liveBid?:number;liveClock?:()=>number;liveLegend?:ReactNode;analysisLayer?:ChartAnalysisLayer;magic?:MagicChartProps;liveStudyBadges?:LiveStudyBadge[];hiddenStudies?:readonly string[];onToggleStudy?:(id:string)=>void;liveSelection?:ReactNode;onHistoryEdge?:()=>void;onLeaveLatest?:()=>void;historyMarkers?:readonly DeskHistoryPinData[];historyOverlay?:DeskHistoryOverlayData|null;onHistorySelect?:(ids:string[])=>void}){
  const hiddenStudyIds=useMemo(()=>new Set(hiddenStudies),[hiddenStudies]);
  const instrument=marketInfoFor(symbol);
  const [priceExpanded,setPriceExpanded]=useState(false);
@@ -179,7 +179,8 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
  const magicPrices=magicSetup&&magicView?.basis&&!magicView.hidden
   ?[magicSetup.stop,magicSetup.entry,magicSetup.tp1,magicSetup.tp2].filter(price=>price!==undefined&&Math.abs(price-magicView.basis!.price)<=magicView.basis!.atr*9).join(',')
   :edgePrices.split(',').filter(price=>price&&edgeSpan>0&&Math.abs(Number(price)-(bars.at(-1)?.close??0))<=edgeSpan).join(',');
- const magicMargin=magicView&&live&&window.matchMedia(compactChartMedia).matches?magicView.collapsed?magicSetup?92:64:150
+ // Chart only hides the plan card and its bar, so no room is kept for them; the plan lines stay.
+ const magicMargin=chartOnly?0:magicView&&live&&window.matchMedia(compactChartMedia).matches?magicView.collapsed?magicSetup?92:64:150
   // The gold dock is taller when it has main/backup tabs, a "when" line, or Codex status.
   :edgeView&&live&&window.matchMedia(compactChartMedia).matches?edgeView.collapsed?(edgePlan?.alt?108:edgePlan&&['off','wait','skip','done'].includes(edgePlan.state)?86:64)+(magic?.plan.edge.codex.state||magic?.plan.edge.settling?30:0):150:0;
  // The live chart talks about today and tomorrow; Replay stays on the clock of its own chart.
@@ -236,6 +237,19 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
   chart.timeScale().subscribeVisibleLogicalRangeChange(onRange);const el=host.current;el.addEventListener('wheel',redraw);el.addEventListener('pointermove',redraw);const unbindPriceAxis=bindPriceAxisTouch(el,chart,{onScaleChange:(paneIndex,on)=>{if(paneIndex===0)setAutoScaled(on);}});const observer=new ResizeObserver(redraw);observer.observe(el);
   return()=>{observer.disconnect();el.removeEventListener('wheel',redraw);el.removeEventListener('pointermove',redraw);unbindPriceAxis();chart.timeScale().unsubscribeVisibleLogicalRangeChange(onRange);if(edgeFrame!==undefined)cancelAnimationFrame(edgeFrame);if(redrawFrame.current!==undefined)cancelAnimationFrame(redrawFrame.current);redrawFrame.current=undefined;ref.current=null;livePriceMarker.current=null;if(priceMarker)series.detachPrimitive(priceMarker);chart.remove()};
  },[]);
+ // The expand button over a live chart stays left of the price scale, which widens with longer prices.
+ useEffect(()=>{
+  const chart=ref.current?.chart,el=host.current,box=el?.closest<HTMLElement>('.live-chart');
+  if(!live||readOnlyDrawings||!chart||!el||!box)return;
+  const place=()=>{
+   const paneWidth=chart.timeScale().width();
+   // One of six charts may not be the right hand one: allow for the grid's padding, border and scrollbar.
+   const edge=compact?el.clientWidth-paneWidth+18:box.getBoundingClientRect().right-el.getBoundingClientRect().left-paneWidth;
+   if(paneWidth)box.style.setProperty('--price-edge',Math.round(edge)+'px');
+  };
+  chart.timeScale().subscribeSizeChange(place);place();
+  return()=>{if(ref.current?.chart===chart)chart.timeScale().unsubscribeSizeChange(place);box.style.removeProperty('--price-edge');};
+ },[live,compact,readOnlyDrawings]);
  useEffect(()=>{
   const r=ref.current;if(!r)return;
   const current=marketInfoFor(symbol);
@@ -648,12 +662,12 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
        width={w} height={paneHeight} rightInset={analysisInset} keepClear={pinCorner} xAt={timeXAt} onSelect={onHistorySelect}/> : null;
   const magicWide=w>=640&&!window.matchMedia(compactChartMedia).matches;
   const magicMarks=magicShown&&<MagicMarks plan={magic.plan} setup={magicSetup} progress={magicProgress}
-       pinned={magicPinned} width={w} height={paneHeight} leftInset={magicWide&&!magicView.collapsed?308:0} rightInset={analysisInset} narrow={!magicWide}
+       pinned={magicPinned} width={w} height={paneHeight} leftInset={magicWide&&!chartOnly&&!magicView.collapsed?308:0} rightInset={analysisInset} narrow={!magicWide}
        lastX={bars.length?scale.logicalToCoordinate((bars.length-1) as Logical):null} last={bars.at(-1)} lastPrice={bars.at(-1)?.close??0} barWidth={scale.options().barSpacing}
        xAt={time=>scale.timeToCoordinate(time as UTCTimestamp)??coordinateAtLogical(logicalAtTime(time,timeline,seconds)-barIndexOffset,barX)}
        yAt={price=>r.series.priceToCoordinate(price)}/>;
   const edgeMarks=edgeShown&&<MagicEdgeMarks magic={magic} pinned={edgePinned} width={w} height={paneHeight}
-       leftInset={magicWide&&!edgeView.collapsed?308:0} rightInset={analysisInset} narrow={!magicWide}
+       leftInset={magicWide&&!chartOnly&&!edgeView.collapsed?308:0} rightInset={analysisInset} narrow={!magicWide}
        lastX={bars.length?scale.logicalToCoordinate((bars.length-1) as Logical):null} last={bars.at(-1)} price={bars.at(-1)?.close??0}
        barWidth={scale.options().barSpacing} time={edgeTime}
        yAt={price=>r.series.priceToCoordinate(price)} lotSettings={goldLots}/>;

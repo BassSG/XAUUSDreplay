@@ -49,6 +49,14 @@ export const MAGIC_EDGE = {
 };
 
 export const GOLD_SELL_NOTE = 'ฝั่ง Sell 10 ปีราว -1.5R ยังไม่พิสูจน์ว่าทำกำไร';
+export const MAGIC_EDGE_MISSING_FORMING_REASON = 'ไม่มีข้อมูลแท่งย่อยของแท่ง H4 รอบนี้ · ยังไม่แสดงราคาเข้า';
+export type MagicEdgeOpenFallback = '5m' | '15m';
+
+export function magicEdgeOpenFallbackNote(fallback: MagicEdgeOpenFallback | undefined): string | undefined {
+  if (fallback === '5m') return 'นาทีแรกของแท่งหาย ใช้ราคาเปิดจากแท่ง 5 นาทีแทน';
+  if (fallback === '15m') return 'นาทีแรกของแท่งหาย ใช้ราคาเปิดจากแท่ง 15 นาทีแทน';
+  return undefined;
+}
 
 /** Verified self-run backtest record on merged-20261228.json (2017–7 Oct 2026 OOS; Sell -1.5R covers 2017–28 Dec 2026). */
 export const magicEdgeRecord = {
@@ -166,10 +174,23 @@ export type MagicEdge = {
   result?: 'target' | 'stop';
   lastEvent?: MagicEdgeSlotEvent;
   lastClosedAt: number;
+  /** Present only when the current H4 candle's missing first 1m bar was replaced by a closed 5m or 15m bar. Display-only; never sent to AI. */
+  openFallback?: MagicEdgeOpenFallback;
 };
 
-export type MagicEdgeSource = {h4: readonly MagicBar[]; d1: readonly MagicBar[]};
+export type MagicEdgeSource = {
+  h4: readonly MagicBar[];
+  d1: readonly MagicBar[];
+  fallback5m?: readonly MagicBar[];
+  fallback15m?: readonly MagicBar[];
+};
+export type MagicEdgeFallbackNeed = {
+  slotOpen: number;
+  fetchNow: readonly MagicEdgeOpenFallback[];
+  nextCloseAt?: number;
+};
 type Chart = {bars: readonly Bar[]; seconds: number; settled?: number; live: boolean};
+const M5 = 300, M15 = 900;
 
 const plain = ({time, open, high, low, close}: MagicBar): MagicBar => ({time, open, high, low, close});
 const brokerDay = (time: number) => Math.floor(brokerTime(time) / DAY);
@@ -301,9 +322,11 @@ export function magicEdgeBars(source: MagicEdgeSource, now: number, chart?: Char
 
   // (b) Derive the current H4 slot's open time from the latest closed H4 bar AFTER filling closed slots.
   // (c) Open price must come strictly from a bar starting at that exact open time (direct H4 time/open only, or first sub-bar).
+  //     When the first 1m bar is missing, a closed 5m (else 15m) bar starting at that exact open time and covering the full gap may substitute.
   const latestClosed = h4.at(-1);
   let forming: MagicBar | undefined;
   let missingForming = false;
+  let openFallback: MagicEdgeOpenFallback | undefined;
   if (latestClosed && chart) {
     const currentSlot = nextH4Slot(latestClosed.time);
     const waitingLiveSettle = chart.live && now >= currentSlot.close
@@ -322,6 +345,33 @@ export function magicEdgeBars(source: MagicEdgeSource, now: number, chart?: Char
         ? chart.bars.find(bar => bar.time === currentSlot.open && bar.time <= now)
         : undefined;
       const openSource = directOpen ?? chartOpen ?? firstClosedSub ?? firstLiveSub;
+      let fallbackBar: MagicBar | undefined;
+      if (!openSource && chart.seconds === 60) {
+        const pickFallback = (bars: readonly MagicBar[] | undefined, sec: number): MagicBar | undefined => {
+          if (!bars?.length) return undefined;
+          const bar = bars.find(item => item.time === currentSlot.open);
+          if (!bar) return undefined;
+          if (!Number.isFinite(bar.open) || !Number.isFinite(bar.high) || !Number.isFinite(bar.low) || !Number.isFinite(bar.close)
+            || bar.high < Math.max(bar.open, bar.close) || bar.low > Math.min(bar.open, bar.close)) return undefined;
+          const fbClose = currentSlot.open + sec;
+          if (fbClose > now) return undefined;
+          const covered = currentClosedSubs.length > 0
+            ? currentClosedSubs[0].time <= fbClose
+            : now < fbClose + chart.seconds;
+          return covered ? bar : undefined;
+        };
+        const bar5m = pickFallback(source.fallback5m, M5);
+        if (bar5m) {
+          fallbackBar = bar5m;
+          openFallback = '5m';
+        } else {
+          const bar15m = pickFallback(source.fallback15m, M15);
+          if (bar15m) {
+            fallbackBar = bar15m;
+            openFallback = '15m';
+          }
+        }
+      }
       if (openSource) {
         const open = openSource.open;
         if (currentClosedSubs.length) {
@@ -335,6 +385,18 @@ export function magicEdgeBars(source: MagicEdgeSource, now: number, chart?: Char
           // Direct H4 or in-progress Live first sub-bar supplies ONLY time and open (never future HLC).
           forming = {time: currentSlot.time, open, high: open, low: open, close: open};
         }
+      } else if (fallbackBar && openFallback) {
+        const fbSec = openFallback === '5m' ? M5 : M15;
+        const fbClose = currentSlot.open + fbSec;
+        let high = fallbackBar.high;
+        let low = fallbackBar.low;
+        for (const bar of currentClosedSubs) {
+          if (bar.high > high) high = bar.high;
+          if (bar.low < low) low = bar.low;
+        }
+        const lastSub = currentClosedSubs.at(-1);
+        const close = lastSub && lastSub.time + chart.seconds >= fbClose ? lastSub.close : fallbackBar.close;
+        forming = {time: currentSlot.time, open: fallbackBar.open, high, low, close};
       } else if (now > currentSlot.open) {
         const hasLaterBarInSlot = chart.seconds < H4
           && chart.bars.some(bar => bar.time > currentSlot.open && bar.time < currentSlot.close && bar.time <= now);
@@ -369,7 +431,53 @@ export function magicEdgeBars(source: MagicEdgeSource, now: number, chart?: Char
     days.push(bar);
   }
   flush();
-  return {h4, d1, forming, ...(missingForming ? {missingForming: true} : {}), ...(missingClosed ? {missingClosed: true} : {})};
+  return {
+    h4,
+    d1,
+    forming,
+    ...(missingForming ? {missingForming: true} : {}),
+    ...(missingClosed ? {missingClosed: true} : {}),
+    ...(openFallback ? {openFallback} : {}),
+  };
+}
+
+/**
+ * Reports whether the current H4 candle is missing its first 1m bar and which fallback timeframes (5m / 15m)
+ * can validly cover the missing gap now or when they close next. Returns undefined whenever 1m is complete.
+ */
+export function magicEdgeFallbackNeed(
+  known: Pick<ReturnType<typeof magicEdgeBars>, 'h4' | 'missingForming' | 'openFallback'>,
+  now: number,
+  chart?: Chart,
+): MagicEdgeFallbackNeed | undefined {
+  if (!known.missingForming || known.openFallback || !chart || chart.seconds !== 60) return undefined;
+  const latestClosed = known.h4.at(-1);
+  if (!latestClosed) return undefined;
+  const currentSlot = nextH4Slot(latestClosed.time);
+  const closedSubs = chart.bars
+    .filter(bar => bar.time + chart.seconds <= now)
+    .sort((a, b) => a.time - b.time);
+  const newestClosedSub = closedSubs.at(-1)?.time ?? -Infinity;
+  const waitingLiveSettle = chart.live && now >= currentSlot.close
+    && chart.settled !== undefined && chart.settled < currentSlot.close
+    && newestClosedSub < currentSlot.close;
+  const inCurrentWindow = now >= currentSlot.open && (now < currentSlot.close || waitingLiveSettle);
+  if (!inCurrentWindow) return undefined;
+  const currentClosedSubs = closedSubs.filter(bar => bar.time >= currentSlot.open && bar.time < currentSlot.close);
+  const firstSubTime = currentClosedSubs[0]?.time;
+  const fetchNow: MagicEdgeOpenFallback[] = [];
+  let nextCloseAt: number | undefined;
+  for (const [tf, sec] of [['5m', M5], ['15m', M15]] as const) {
+    const fbClose = currentSlot.open + sec;
+    const canCover = firstSubTime !== undefined
+      ? firstSubTime <= fbClose
+      : now < fbClose + chart.seconds;
+    if (!canCover) continue;
+    if (fbClose <= now) fetchNow.push(tf);
+    else nextCloseAt = nextCloseAt === undefined ? fbClose : Math.min(nextCloseAt, fbClose);
+  }
+  if (!fetchNow.length && nextCloseAt === undefined) return undefined;
+  return {slotOpen: currentSlot.open, fetchNow, ...(nextCloseAt !== undefined ? {nextCloseAt} : {})};
 }
 
 /** The market is closed and every candle up to the last quote is here. A dropped request must not undo that. */
@@ -800,7 +908,7 @@ function fromReadySignal(
 }
 
 export function evaluateMagicEdge(
-  {h4, d1, forming, missingForming, missingClosed}: ReturnType<typeof magicEdgeBars>,
+  {h4, d1, forming, missingForming, missingClosed, openFallback}: ReturnType<typeof magicEdgeBars>,
   now: number,
   options?: {clock?: 'utc' | 'broker'},
 ): MagicEdge | undefined {
@@ -842,7 +950,7 @@ export function evaluateMagicEdge(
 
   // Never guess an entry price or active position outcome when the current H4 candle has opened without sub-bar data.
   if (missingForming && (slots.breakout.pending || slots.pullback.pending || slots.breakout.open || slots.pullback.open)) {
-    return dataStop('ไม่มีข้อมูลแท่งย่อยของแท่ง H4 รอบนี้ · ยังไม่แสดงราคาเข้า');
+    return dataStop(MAGIC_EDGE_MISSING_FORMING_REASON);
   }
 
   // Resolve forming candle for ready signals and open system simulated positions separately.
@@ -1081,6 +1189,7 @@ export function evaluateMagicEdge(
     estimate: main ? main.estimate : false,
     validUntil: main?.validUntil,
     lastEvent: latestEvent,
+    ...(openFallback ? {openFallback} : {}),
   };
 }
 

@@ -29,8 +29,17 @@ const paperBars = (bars: readonly Bar[], calendar?: ChartAnalysis['calendar']) =
   calendar === 'utc' ? bars : bars.filter(bar => paperH4Aligned(bar.time));
 const paperSignature = (state: AnyPaperState) => JSON.stringify([state.version, state.books, state.cursor, state.lastBarTime, state.h4.length, state.d1.length]);
 
-export type MagicContextLoader = (period: AnalysisPeriod, chart: ChartAnalysis, signal: AbortSignal, need?: number) =>
-  Promise<ChartAnalysisContextSource['bars']>;
+export type MagicContextOptions = {
+  /** Gold 5m/15m first-minute fallback only: require a real closed broker bar starting at this timestamp. */
+  fallbackOpen?: number;
+};
+export type MagicContextLoader = (
+  period: AnalysisPeriod,
+  chart: ChartAnalysis,
+  signal: AbortSignal,
+  need?: number,
+  options?: MagicContextOptions,
+) => Promise<ChartAnalysisContextSource['bars']>;
 export type MagicStart = {chart: ChartAnalysis; bars: readonly Bar[]; drawings: readonly Drawing[]; livePrice?: number;
   loadContext?: MagicContextLoader};
 export type MagicStartOutcome = {kind: 'gold'; plan: MagicEdge | undefined; asOf: number; stale?: boolean} | {kind: 'zone'};

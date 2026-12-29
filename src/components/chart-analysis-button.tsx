@@ -30,7 +30,7 @@ import {buildDeskHistoryBasis, buildDeskHistorySnapshot, buildGoldHistoryEntry, 
 import {alignGoldHistoryEntry} from '../lib/gold-card-display';
 import {readGoldLotSettings} from '../lib/magic-real-use';
 import type {DeskHistoryController} from '../lib/use-desk-history';
-import type {MagicPlan, MagicStart, MagicStartOutcome} from '../lib/use-magic-plan';
+import type {MagicContextLoader, MagicPlan, MagicStart, MagicStartOutcome} from '../lib/use-magic-plan';
 import {ChartAnalysisRegister} from './chart-analysis-register';
 import {DeskAnalysisReport} from './chart-analysis-desk-panel';
 import {DeskHistoryPanel, HistoryTrigger} from './chart-analysis-history';
@@ -95,7 +95,7 @@ export default function ChartAnalysisButton({capture, magic, magicSource, magicA
   desk?: boolean;
   deskQuote?: ChartAnalysis['bidAsk'];
   marketNow?: () => number;
-  loadContext?: (period: AnalysisPeriod, chart: ChartAnalysis, signal: AbortSignal, need?: number) => Promise<ChartAnalysisContextSource['bars']>;
+  loadContext?: MagicContextLoader;
   onBegin: () => void;
   onPublish: (layer: ChartAnalysisLayerContent) => void;
   history?: DeskHistoryController;
