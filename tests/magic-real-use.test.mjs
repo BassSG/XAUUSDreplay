@@ -11,6 +11,7 @@ import {
   GOLD_LEG_STATS_ROWS,
   GOLD_LOT_STORAGE_KEY,
   GOLD_NO_CHASE_HELD_NOTE,
+  GOLD_TOO_CLOSE_HELD_NOTE,
   GOLD_PRACTICE_HEADING,
   GOLD_TREND_BUY_REALITY_NOTE,
   calculateGoldLot,
@@ -767,4 +768,61 @@ test('Round 3 (3): history and card words for practice plans say "ซ้อม .
   assert.doesNotMatch(show(opt('long', 'breakout'), 'replay').condition(opt('long', 'breakout')), /เข้า Buy/);
   // The real-money Buy in Live is untouched.
   assert.equal(show(opt('long', 'breakout'), 'live').condition(opt('long', 'breakout')), word('Buy'));
+});
+
+test('Held trade notes clearly tell holders to keep the SL and never say "ยังไม่มีไม้นี้"', async () => {
+  const {readFileSync} = await import('node:fs');
+  const expectedTooClose = 'ราคาชิด SL (≤ 0.15 ATR) · ถ้าถือไม้นี้อยู่ ให้ถือต่อตาม SL นี้ · ถ้ายังไม่ได้เข้า ไม่ต้องเข้า';
+  const expectedNoChase = 'ถ้าถือไม้นี้อยู่ ให้ถือต่อตาม SL นี้ · ถ้ายังไม่ได้เข้า ไม่ต้องไล่ตาม';
+  assert.equal(GOLD_TOO_CLOSE_HELD_NOTE, expectedTooClose);
+  assert.equal(GOLD_NO_CHASE_HELD_NOTE, expectedNoChase);
+
+  // 1. First bar too close to SL (barsSinceOpen = 0).
+  const stopFirst = firstBar(3228).ready.stop;
+  const fFirst = firstBar(3228, {low: stopFirst + 0.3});
+  const firstCloseView = live(fFirst, stopFirst + 0.4);
+  assert.equal(firstCloseView.heldPositions.length, 1);
+  assert.equal(firstCloseView.heldPositions[0].barsSinceOpen, 0);
+  assert.equal(firstCloseView.heldPositions[0].followStatus, 'too_close_sl');
+  assert.equal(firstCloseView.heldPositions[0].noChaseNote, expectedTooClose);
+
+  // 2. Next bar too close to SL (barsSinceOpen = 1).
+  const b1 = makeBullBreakoutPlan(1);
+  const stopNext = b1.plan.systemPositions[0].stop;
+  const nextCloseView = evaluateMagicRealUse({
+    plan: b1.plan, price: stopNext + 0.4, quoteStatus: 'live', marketOpen: true, mode: 'live', now: b1.now,
+    lotSettings: {unitUsd: 500},
+  });
+  assert.equal(nextCloseView.heldPositions.length, 1);
+  assert.equal(nextCloseView.heldPositions[0].barsSinceOpen, 1);
+  assert.equal(nextCloseView.heldPositions[0].followStatus, 'too_close_sl');
+  assert.equal(nextCloseView.heldPositions[0].noChaseNote, expectedTooClose);
+
+  // 3. Past follow window (barsSinceOpen = 3).
+  const b3 = makeBullBreakoutPlan(3);
+  const expiredView = evaluateMagicRealUse({
+    plan: b3.plan, price: 3240, quoteStatus: 'live', marketOpen: true, mode: 'live', now: b3.now,
+    lotSettings: {unitUsd: 500},
+  });
+  assert.equal(expiredView.heldPositions.length, 1);
+  assert.equal(expiredView.heldPositions[0].barsSinceOpen, 3);
+  assert.equal(expiredView.heldPositions[0].followStatus, 'expired');
+  assert.equal(expiredView.heldPositions[0].noChaseNote, expectedNoChase);
+
+  // 4. D1 flipped down while still holding a Trend Buy.
+  const flippedView = evaluateMagicRealUse({
+    plan: {...b1.plan, regime: 'bear-confirmed', trendUp: false, bearConfirmed: true, d1Close: 3180, d1Ema50: 3260, options: []},
+    price: 3190, quoteStatus: 'live', marketOpen: true, mode: 'live', now: b1.now,
+    lotSettings: {unitUsd: 500},
+  });
+  assert.equal(flippedView.heldPositions.length, 1);
+  assert.equal(flippedView.heldPositions[0].followStatus, 'trend_down');
+  assert.equal(flippedView.heldPositions[0].noChaseNote, expectedNoChase);
+
+  // None of the held notes or magic-real-use.ts may contain the ambiguous phrase "ยังไม่มีไม้นี้".
+  for (const view of [firstCloseView, nextCloseView, expiredView, flippedView]) {
+    assert.doesNotMatch(view.heldPositions[0].noChaseNote ?? '', /ยังไม่มีไม้นี้/);
+  }
+  const src = readFileSync(new URL('../src/lib/magic-real-use.ts', import.meta.url), 'utf8');
+  assert.doesNotMatch(src, /ยังไม่มีไม้นี้/);
 });

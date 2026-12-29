@@ -24,7 +24,8 @@ export const GOLD_LOT_STORAGE_KEY = 'xau-magic-real-use-lot-v1';
 export const GOLD_BROKER_SPEC_NOTE = 'เช็กในหน้า Specification ของโบรก';
 export const GOLD_PRACTICE_HEADING = 'ไม้ซ้อม ไม่ใช้เงินจริง';
 export const GOLD_CLOSE_MISSING_NOTE = 'ไม้ Buy ที่เข้าตามการ์ดแต่ไม่อยู่ในรายการนี้ ระบบปิดแล้ว ให้ปิดตาม';
-export const GOLD_NO_CHASE_HELD_NOTE = 'ยังไม่มีไม้นี้ ไม่ต้องไล่ตาม';
+export const GOLD_NO_CHASE_HELD_NOTE = 'ถ้าถือไม้นี้อยู่ ให้ถือต่อตาม SL นี้ · ถ้ายังไม่ได้เข้า ไม่ต้องไล่ตาม';
+export const GOLD_TOO_CLOSE_HELD_NOTE = 'ราคาชิด SL (≤ 0.15 ATR) · ถ้าถือไม้นี้อยู่ ให้ถือต่อตาม SL นี้ · ถ้ายังไม่ได้เข้า ไม่ต้องเข้า';
 export const GOLD_REPLAY_PRACTICE_NOTE = 'โหมด Replay ถือเป็นการซ้อมทั้งหมด ไม่ออกตั๋ว';
 
 export const GOLD_LEG_STATS_SOURCE = 'backtestGoldDual ของเว็บเอง · แท่งปิด มิ.ย. 2005 ถึง 28 ธ.ค. 2026 · หักต้นทุนแล้ว';
@@ -819,7 +820,7 @@ export function evaluateMagicRealUse(input: MagicRealUseInput): MagicRealUseView
       noChaseNote = GOLD_NO_CHASE_HELD_NOTE;
     } else if (tooClose) {
       followStatus = 'too_close_sl';
-      noChaseNote = 'ราคาชิด SL (≤ 0.15 ATR) ยังไม่มีไม้นี้ ไม่ต้องเข้าใหม่';
+      noChaseNote = GOLD_TOO_CLOSE_HELD_NOTE;
     } else {
       followStatus = 'followable';
     }
@@ -957,7 +958,7 @@ export function evaluateMagicRealUse(input: MagicRealUseInput): MagicRealUseView
         barsSinceOpen: 0,
         stopInstruction: `ตั้ง SL ที่ ${formatUsd2(shownStop)}`,
         followStatus: tooClose ? 'too_close_sl' : 'followable',
-        ...(tooClose ? {noChaseNote: 'ราคาชิด SL (≤ 0.15 ATR) ยังไม่มีไม้นี้ ไม่ต้องเข้าใหม่'} : {}),
+        ...(tooClose ? {noChaseNote: GOLD_TOO_CLOSE_HELD_NOTE} : {}),
       });
     }
     if (tooClose) {
