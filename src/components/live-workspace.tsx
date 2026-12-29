@@ -472,7 +472,9 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
   useEffect(() => {
     if (!focusMode || mode || selected || panel) return;
     function exitFocus(event: KeyboardEvent) {
-      if (event.key === 'Escape' && !document.querySelector('[aria-modal="true"]')) setFocusMode(false);
+      // Closed dialogs stay in the page, so only a dialog on screen keeps Escape for itself.
+      if (event.key === 'Escape' && ![...document.querySelectorAll('[aria-modal="true"]')]
+        .some(dialog => dialog.getClientRects().length)) setFocusMode(false);
     }
     window.addEventListener('keydown', exitFocus);
     return () => window.removeEventListener('keydown', exitFocus);
@@ -871,7 +873,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
 
   const primaryChart = bars.length
     ? <ChartBoundary resetKey={viewportKey}>
-      <ReplayChart live symbol={symbol} compact={sixCharts} key={viewportKey} liveActions={chart} analysisLayer={magic.view || magic.edge.view ? undefined : analysis.layer}
+      <ReplayChart live chartOnly={focusMode} symbol={symbol} compact={sixCharts} key={viewportKey} liveActions={chart} analysisLayer={magic.view || magic.edge.view ? undefined : analysis.layer}
         magic={{plan: magic, onPin: pinMagicPlan, onRun: () => magicActions.current?.run()}}
         historyMarkers={history.pins} historyOverlay={history.overlay} onHistorySelect={ids => { setPlaying(false); history.openPins(ids); }}
         alertLevels={replaying?[]:[...new Set(armedAlerts.filter(rule=>!rule.drawing).map(rule => rule.level))]}
@@ -906,7 +908,6 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
         </div>;
 
   function openChartMenu() {
-    if (focusMode) { setFocusMode(false); return; }
     setSnapshot(previous => previous.busy ? previous : {busy:false,message:''});
     setPanel('view');
   }
@@ -920,8 +921,6 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
     <AppUpdateNotice beforeReload={async () => {
       if (!await saveWorkingCopy.current()) throw Error('บันทึกกราฟล่าสุดไม่สำเร็จ');
     }}/>
-    {focusMode && <button className="live-focus-exit" type="button" aria-label="ออกจากโหมดโฟกัส"
-      onClick={() => setFocusMode(false)}><Minimize2 size={18}/></button>}
     <header className="live-header">
       <h1>
         <button className="live-symbol" type="button" aria-label={'EBW · ข้อมูลราคา ' + instrument.label} aria-haspopup="dialog"
@@ -1038,10 +1037,8 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
           aria-label="ติดตามแท่งล่าสุด" onClick={toggleFollow}><Radio size={17}/></button>
         <button className="live-wide-action" type="button" aria-label="ไปแท่งล่าสุด" title="ไปแท่งล่าสุด"
           disabled={!bars.length && !viewport} onClick={goLatest}><SkipForward size={17}/></button>
-        <button type="button" aria-label={focusMode ? 'ออกจากโหมดโฟกัส' : 'มุมมองกราฟ'}
-          title={focusMode ? 'ออกจากโหมดโฟกัส' : 'มุมมองกราฟ'} aria-haspopup={focusMode ? undefined : 'dialog'}
-          onClick={openChartMenu}>
-          {focusMode ? <Minimize2 size={19}/> : <Ellipsis size={21}/>}
+        <button type="button" aria-label="มุมมองกราฟ" title="มุมมองกราฟ" aria-haspopup="dialog" onClick={openChartMenu}>
+          <Ellipsis size={21}/>
         </button>
       </div>
     </div>
@@ -1098,8 +1095,12 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
             <span>เพิ่มเติม</span>
           </button>
         </>}/>
-      <div className="live-chart" data-light={appearance.background.toLowerCase() === "#ffffff"} style={{'--chart-bg': appearance.background, '--chart-ink': appearance.text,
+      <div className="live-chart" data-grid={sixCharts || undefined} data-light={appearance.background.toLowerCase() === "#ffffff"} style={{'--chart-bg': appearance.background, '--chart-ink': appearance.text,
         '--chart-up': appearance.upColor, '--chart-down': appearance.downColor} as CSSProperties}>
+        <button type="button" className="live-chart-expand" aria-label={focusMode ? 'กลับหน้าหลัก' : 'ขยายเฉพาะกราฟ'}
+          title={focusMode ? 'กลับหน้าหลัก' : 'ขยายเฉพาะกราฟ'} onClick={() => setFocusMode(value => !value)}>
+          {focusMode ? <Minimize2 size={18}/> : <Maximize2 size={18}/>}
+        </button>
         {sixCharts ? <div className="live-chart-grid" aria-label={instrument.label + ' 6 ไทม์เฟรม'}>
           {periodList.map(tf => <LiveChartTile key={tf} symbol={symbol} period={tf} active={tf === period}
             available={!replaying||!replay.base||periods[tf]>=periods[replay.base]} onSelect={() => selectPeriod(tf)} onExpand={() => changeChartLayout('single', tf)}>
@@ -1236,7 +1237,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
           <ScanLine size={18}/><span>พอดีช่วงที่โหลด</span>
         </button>
         <button type="button" onClick={() => { setFocusMode(true); closePanel(); }}>
-          <Maximize2 size={18}/><span>โหมดโฟกัสกราฟ</span>
+          <Maximize2 size={18}/><span>ขยายเฉพาะกราฟ</span>
         </button>
         <button type="button" disabled={!bars.length || snapshot.busy} onClick={() => { void captureImage('copy'); }}>
           <Copy size={18}/><span>คัดลอกรูปกราฟ</span>

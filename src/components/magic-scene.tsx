@@ -18,7 +18,9 @@ export function useOverlay() {
     const plot = svg.getBoundingClientRect();
     const keepClear: Rect[] = [];
     let bottomInset = 0;
-    for (const item of stage.querySelectorAll('.magic-card, .magic-dock, .live-ohlc, .live-study-legend > *, .chart-analysis-badge, .chart-price-handle')) {
+    // The expand button sits beside the stage, over its corner: plan labels keep clear of it too.
+    const expand = stage.closest('.live-chart')?.querySelector(':scope > .live-chart-expand');
+    for (const item of [...(expand ? [expand] : []), ...stage.querySelectorAll('.magic-card, .magic-dock, .live-ohlc, .live-study-legend > *, .chart-analysis-badge, .chart-price-handle')]) {
       const box = item.getBoundingClientRect();
       const x = Math.round(box.left - plot.left), y = Math.round(box.top - plot.top);
       const w = Math.round(box.width), h = Math.round(box.height);

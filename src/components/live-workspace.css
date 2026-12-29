@@ -252,13 +252,38 @@
 .live-foot-status { min-width: 0; margin-inline-end: auto; overflow: hidden; color: var(--live-gold); text-overflow: ellipsis; white-space: nowrap; }
 .live-foot a:hover { text-decoration: underline; text-underline-offset: 3px; }
 
+/* Chart only: candles, price, time, indicators and drawings. One button, one place, in and out. */
 .live-workspace[data-focus=true] {
-  grid-template: "controls" auto "notice" auto "chart" minmax(0, 1fr) / minmax(0, 1fr);
-  padding-block-end: env(safe-area-inset-bottom);
+  grid-template: "notice" auto "chart" minmax(0, 1fr) / minmax(0, 1fr);
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+.live-workspace[data-focus=true][data-replay-controls=true] {
+  grid-template: "notice" auto "chart" minmax(0, 1fr) "replay" auto / minmax(0, 1fr);
 }
 
-.live-workspace[data-focus=true] :is(.live-header, .live-tools, .live-foot) { display: none; }
+.live-workspace[data-focus=true] :is(.live-controls, .live-tools, .live-favorite-area, .live-foot, .magic-card, .magic-dock) { display: none; }
+/* The header goes too, but its dialogs (history, analysis report) must still be able to open over the chart. */
+.live-workspace[data-focus=true] :is(.live-header, .live-header-shortcuts) { display: contents; }
+.live-workspace[data-focus=true] :is(.live-header > :not(.live-header-shortcuts), .live-header-shortcuts > :not(dialog)) { display: none; }
 .live-workspace[data-focus=true] .live-chart-layout { grid-template: "plot" minmax(0, 1fr) / minmax(0, 1fr); }
+
+.live-chart { position: relative; }
+.live-workspace .live-chart > .live-chart-expand {
+  position: absolute; z-index: 9; inset: 8px calc(var(--price-edge, 72px) + 4px) auto auto; display: inline-grid; place-items: center;
+  inline-size: 36px; block-size: 36px; min-height: 0; padding: 0; border: 1px solid var(--live-border); border-radius: 8px;
+  background: var(--live-panel); color: var(--live-gold); touch-action: manipulation;
+}
+.live-workspace .live-chart > .live-chart-expand:focus-visible { outline: 2px solid var(--live-gold); outline-offset: 1px; }
+/* Six charts: the top corner belongs to the tile buttons. */
+.live-workspace .live-chart[data-grid] > .live-chart-expand { inset: auto calc(var(--price-edge, 90px) + 4px) 42px auto; }
+@media (pointer: coarse) {
+  .live-workspace .live-chart > .live-chart-expand { inline-size: 44px; block-size: 44px; }
+  .live-chart .live-chart-meta { --expand-size: 44px; }
+}
+.live-chart .live-chart-meta { inset-inline-end: calc(var(--price-edge, 72px) + var(--expand-size, 36px) + 8px); }
+.live-chart .live-tile-plot .live-chart-meta { inset-inline-end: 67px; }
+.live-chart-stage.drawing-active .drawing-instruction { top: 58px; }
+.live-chart-stage .pine-table-top-right { top: 58px; }
 
 .live-workspace .user-drawing-overlay { touch-action: none; }
 .live-placement-slot { position: absolute; inset-inline: 8px; bottom: 34px; z-index: 14; pointer-events: none; }
@@ -710,7 +735,7 @@
 
 .drawing-image-preview { display:block; max-width:100%; max-height:150px; object-fit:contain; }
 
-.drawing-pane-select { position:absolute; z-index:8; inset-inline-end:65px; top:40px; display:flex; align-items:center; gap:6px; background:var(--live-panel, #121b26); padding:4px 6px; border-radius:6px; font-size:12px; }
+.drawing-pane-select { position:absolute; z-index:8; inset-inline-end:65px; top:58px; display:flex; align-items:center; gap:6px; background:var(--live-panel, #121b26); padding:4px 6px; border-radius:6px; font-size:12px; }
 
 .chart-zoom-drag { position:absolute; inset:0; z-index:11; cursor:crosshair; touch-action:none; }
 .chart-zoom-drag > span { position:absolute; border:1px solid #d7b46a; background:#d7b46a28; pointer-events:none; }
@@ -776,7 +801,7 @@
   .inline-replay-journal { margin-inline-start:0; min-height:30px; }
 }
 
-.live-tools > .live-mobile-command, .live-mobile-menu, .live-picker-shortcuts, .live-focus-exit { display: none; }
+.live-tools > .live-mobile-command, .live-mobile-menu, .live-picker-shortcuts { display: none; }
 .live-timeframe-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .live-timeframe-options button {
   min-height: 50px; justify-content: center; font-size: 16px;
@@ -849,19 +874,6 @@
   .inline-replay-clock { flex-basis: 100%; font-size: 11px; }
   .inline-replay-controls .inline-replay-exit, .inline-replay-controls .inline-replay-journal { display: none; }
   .inline-replay-feedback { font-size: 11px; }
-
-  .live-workspace[data-focus=true] { grid-template: "notice" auto "chart" minmax(0, 1fr) / minmax(0, 1fr); }
-  .live-workspace[data-focus=true][data-replay-controls=true] {
-    grid-template: "notice" auto "chart" minmax(0, 1fr) "replay" auto / minmax(0, 1fr);
-  }
-  .live-focus-exit {
-    display: inline-grid; place-items: center; position: absolute; z-index: 14;
-    inset: auto max(9px, env(safe-area-inset-right)) max(36px, env(safe-area-inset-bottom)) auto;
-    inline-size: 44px; block-size: 44px; padding: 0; color: var(--live-gold); background: var(--live-panel);
-  }
-  .live-workspace[data-focus=true][data-replay-controls=true] .live-focus-exit {
-    inset-block: calc(env(safe-area-inset-top) + 8px) auto;
-  }
 }
 
 @media (orientation: landscape) and (max-height: 500px) and (pointer: coarse) {
