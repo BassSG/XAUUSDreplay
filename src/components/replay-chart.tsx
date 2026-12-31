@@ -13,10 +13,10 @@ import type {DeskHistoryOverlayData, DeskHistoryPinData} from '../lib/desk-histo
 import {MagicCard, MagicMarks, type MagicChartProps} from './magic-layer';
 import {magicBarsAfter, trackMagicSetup} from '../lib/magic-plan';
 import {MagicEdgeCard, MagicEdgeMarks} from './magic-edge-layer';
-import {useGoldLotSettings} from '../lib/use-gold-lot-settings';
 import {magicWhenText} from '../lib/magic-when';
 import {mt5RunningClose} from '../lib/forex-feed';
 import {drawingsBesidePlan} from '../lib/magic-source';
+import {goldPlainText} from '../lib/gold-card-display';
 import {candleWindow} from '../lib/live-market';
 import './mobile-chart.css';
 import type {PineBand} from '../lib/pine-bands';
@@ -95,15 +95,17 @@ export type LiveChartActions = {
 export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=bars,seconds=60,trades,plots:studyPlots,fills:studyFills=noFills,shapes:studyShapes=noShapes,pineDrawings:studyDrawings=noPineDrawings,pineTables:studyTables=noPineTables,barIndexOffset=0,onPrice,replayPicker,follow=true,drawings=[],drawingMode=null,onDrawing,onDrawingChange,onDrawingSelect,onDrawingEdit,selectedDrawing=null,onDrawingCancel,onDrawingDelete,onDrawingRemove,onDrawingUndo,onDrawingRedo,pricePicking=false,levels=noLevels,onLevelPreview,onLevelCommit,onDragStart,calculating=false,magnet=false,strongMagnet=false,onToggleMagnet,confirmDrawingPlacement,hiddenDrawings=false,live=false,compact=false,readOnlyDrawings=false,alertLevels=noAlertLevels,liveActions,liveViewport,appearance,initialView,liveBid,liveClock,liveLegend,analysisLayer,magic,liveStudyBadges,hiddenStudies,onToggleStudy,liveSelection,onHistoryEdge,onLeaveLatest,historyMarkers=noHistoryMarkers,historyOverlay=null,onHistorySelect,chartOnly=false}:{chartOnly?:boolean;symbol?:MarketSymbol;bars:Bar[];timeline?:Bar[];seconds?:number;trades:Trade[];plots:PinePlot[];fills?:PineBand[];shapes?:PineShape[];pineDrawings?:PineDrawing[];pineTables?:PineTable[];barIndexOffset?:number;follow?:boolean;onPrice?:(price:number)=>void;replayPicker?:ReplayPicker;drawings?:Drawing[];drawingMode?:DrawingKind|null;onDrawing?:(drawing:Drawing)=>void;onDrawingChange?:(drawing:Drawing)=>void;onDrawingSelect?:(id:string|null)=>void;onDrawingEdit?:(id:string)=>void;selectedDrawing?:string|null;onDrawingCancel?:()=>void;onDrawingDelete?:()=>void;onDrawingRemove?:(id:string)=>void;onDrawingUndo?:()=>void;onDrawingRedo?:()=>void;pricePicking?:boolean;levels?:ChartLevel[];onLevelPreview?:(level:ChartLevel,price:number)=>void;onLevelCommit?:(level:ChartLevel,price:number)=>void;onDragStart?:()=>void;calculating?:boolean;magnet?:boolean;strongMagnet?:boolean;confirmDrawingPlacement?: boolean;onToggleMagnet?:()=>void;hiddenDrawings?:boolean;live?:boolean;compact?:boolean;readOnlyDrawings?:boolean;alertLevels?:number[];liveActions?:Ref<LiveChartActions>;liveViewport?:LiveViewport|null;appearance?:ChartAppearance;initialView?:ChartView|null;liveBid?:number;liveClock?:()=>number;liveLegend?:ReactNode;analysisLayer?:ChartAnalysisLayer;magic?:MagicChartProps;liveStudyBadges?:LiveStudyBadge[];hiddenStudies?:readonly string[];onToggleStudy?:(id:string)=>void;liveSelection?:ReactNode;onHistoryEdge?:()=>void;onLeaveLatest?:()=>void;historyMarkers?:readonly DeskHistoryPinData[];historyOverlay?:DeskHistoryOverlayData|null;onHistorySelect?:(ids:string[])=>void}){
  const hiddenStudyIds=useMemo(()=>new Set(hiddenStudies),[hiddenStudies]);
  const instrument=marketInfoFor(symbol);
+ const edgeView=magic?.plan.edge.view,edgePlan=magic?.plan.edge.plan,edgeGroup=magic?.plan.edge.group;
+ const clearPricePane=Boolean(edgeView?.phase==='ready'&&!edgeView.hidden&&window.matchMedia(compactChartMedia).matches);
  const [priceExpanded,setPriceExpanded]=useState(false);
  const normalPaneSizes=useRef<ChartView['paneSizes']|null>(null);
  const {plots,fills,shapes,pineDrawings,pineTables}=useMemo(()=>{
-  const visible=<T extends {indicatorId?:string;overlay?:boolean},>(items:T[])=>hiddenStudyIds.size||priceExpanded
-   ? items.filter(item=>(!item.indicatorId||!hiddenStudyIds.has(item.indicatorId))&&(!priceExpanded||item.overlay!==false))
+  const visible=<T extends {indicatorId?:string;overlay?:boolean},>(items:T[])=>hiddenStudyIds.size||priceExpanded||clearPricePane
+   ? items.filter(item=>(!item.indicatorId||!hiddenStudyIds.has(item.indicatorId))&&(!priceExpanded||item.overlay!==false)&&(!clearPricePane||item.overlay===false||item.indicatorId==='webhook-tapro'))
    : items;
   return {plots:visible(studyPlots),fills:visible(studyFills),shapes:visible(studyShapes),
    pineDrawings:visible(studyDrawings),pineTables:visible(studyTables)};
- },[hiddenStudyIds,priceExpanded,studyPlots,studyFills,studyShapes,studyDrawings,studyTables]);
+ },[hiddenStudyIds,priceExpanded,clearPricePane,studyPlots,studyFills,studyShapes,studyDrawings,studyTables]);
  // barcolor() recolours the chart's own candles. The map keeps its identity while
  // the colours stay the same, so a plain script (or an unchanged frame) never
  // forces a full re-upload of the candles.
@@ -161,28 +163,29 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
   return progress.state==='waiting'&&!after.length&&magicSetup.kind==='pullback'&&magicSetup.distanceAtr===0?{state:'in-zone' as const}:progress;
  },[magicSetup,magicView?.basis,bars,magicNow]);
  const magicPinned=Boolean(magicSetup&&drawings.some(drawing=>drawing.group===magicView?.pinned[magicSetup.id]));
- const edgeView=magic?.plan.edge.view,edgePlan=magic?.plan.edge.plan,edgeGroup=magic?.plan.edge.group;
- const goldLots=useGoldLotSettings();
  const edgeOption=edgeView?.choice==='alt'?edgePlan?.alt??edgePlan?.main:edgePlan?.main;
  const edgePinned=Boolean(edgeGroup&&drawings.some(drawing=>drawing.group===edgeGroup));
  const edgeTarget=edgeOption?.exit.kind==='tp'?edgeOption.exit.target:edgePlan?.levels?.target;
  const edgePrices=!edgePlan||edgeView?.hidden||edgePlan.state==='done'||edgePlan.state==='data'?''
-  :edgeOption?(edgeOption.status==='wait'?String(edgeOption.trigger??edgeOption.entry)
-    :[edgeOption.stop,edgeOption.entry,edgeTarget].filter((v):v is number=>typeof v==='number'&&Number.isFinite(v)).join(','))
+  :edgeOption?[edgeOption.stop,edgeOption.status==='wait'?edgeOption.trigger??edgeOption.entry:edgeOption.entry,edgeTarget]
+    .filter((v):v is number=>typeof v==='number'&&Number.isFinite(v)).join(',')
   :!edgePlan.levels?'':edgePlan.state==='wait'?String(edgePlan.trigger)
     :[edgePlan.levels.stop,edgePlan.levels.entry,edgePlan.levels.target].filter((v):v is number=>typeof v==='number'&&Number.isFinite(v)).join(',');
  const edgeSpan=edgeOption?Math.max(Math.abs(edgeOption.entry-edgeOption.stop)*3,(edgePlan?.h4Atr14||0)*6)
   :edgePlan?.levels?Math.abs((edgePlan.levels.target??edgePlan.levels.entry)-edgePlan.levels.stop)*2:0;
  // Very distant levels must not squash the candles.
- const shownDrawings=magicView&&!magicView.hidden?drawingsBesidePlan(drawings,magicView.pinned)
-  :edgeView&&!edgeView.hidden?drawingsBesidePlan(drawings,edgeGroup?{edge:edgeGroup}:{}):drawings;
+ const cleanDrawings=useMemo(()=>drawings.map(drawing=>drawing.group?.startsWith('magic-edge-')&&drawing.text
+  ? {...drawing,text:goldPlainText(drawing.text)}:drawing),[drawings]);
+ const shownDrawings=magicView&&!magicView.hidden?drawingsBesidePlan(cleanDrawings,magicView.pinned)
+  :edgeView&&!edgeView.hidden?drawingsBesidePlan(cleanDrawings,edgeGroup?{edge:edgeGroup}:{}):cleanDrawings;
  const magicPrices=magicSetup&&magicView?.basis&&!magicView.hidden
   ?[magicSetup.stop,magicSetup.entry,magicSetup.tp1,magicSetup.tp2].filter(price=>price!==undefined&&Math.abs(price-magicView.basis!.price)<=magicView.basis!.atr*9).join(',')
   :edgePrices.split(',').filter(price=>price&&edgeSpan>0&&Math.abs(Number(price)-(bars.at(-1)?.close??0))<=edgeSpan).join(',');
  // Chart only hides the plan card and its bar, so no room is kept for them; the plan lines stay.
  const magicMargin=chartOnly?0:magicView&&live&&window.matchMedia(compactChartMedia).matches?magicView.collapsed?magicSetup?92:64:150
-  // The gold dock is taller when it has main/backup tabs, a "when" line, or Codex status.
-  :edgeView&&live&&window.matchMedia(compactChartMedia).matches?edgeView.collapsed?(edgePlan?.alt?108:edgePlan&&['off','wait','skip','done'].includes(edgePlan.state)?86:64)+(magic?.plan.edge.codex.state||magic?.plan.edge.settling?30:0):150:0;
+  // The gold phone bar is one row. It grows by a line when a Buy can be taken now, and by a row for the Codex line.
+  :edgeView&&live&&window.matchMedia(compactChartMedia).matches?edgeView.collapsed?64:0:0;
+ // A phone also keeps room above, so the highest plan line starts under the legend and the expand button.
  // The live chart talks about today and tomorrow; Replay stays on the clock of its own chart.
  const edgeTime=(at:number)=>edgeView?.mode==='replay'?(isMt5FeedSymbol(symbol)?rawDateFmt:dateFmt).format(at*1000):magicWhenText(at,magicNow??at);
  const [preview,setPreview]=useState<{id:string;price:number}|null>(null);const [autoScaled,setAutoScaled]=useState(true);const labelCanvasRef=useRef<HTMLCanvasElement>(null);const pendingLabelsRef=useRef<{layouts:PineLabelLayout[];w:number;h:number}|null>(null);const activeDrag=useRef<{level:ChartLevel;price:number}|null>(null);const levelRef=useRef({levels,onLevelPreview,onLevelCommit,onDragStart,magnet});levelRef.current={levels,onLevelPreview,onLevelCommit,onDragStart,magnet};
@@ -314,7 +317,7 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
   }
   r.data=colored;r.count=bars.length;r.offset=barIndexOffset;setViewTick(v=>v+1);
  },[colored,barColors,follow,barIndexOffset,live,liveViewport,seconds]);
- useEffect(()=>{const r=ref.current;if(!r)return;r.series.applyOptions({autoscaleInfoProvider:(base:Function)=>{const info=base();if(!info)return info;if(r.dragRange)return {...info,priceRange:r.dragRange};const selected=levels.some(l=>(l.tradeId||l.orderId||'draft')===focus)?focus:'draft';const prices=levels.filter(l=>(l.tradeId||l.orderId||'draft')===selected).map(l=>l.price).filter(p=>Number.isFinite(p)&&p>0);if(magicPrices)prices.push(...magicPrices.split(',').map(Number));const range={minValue:Math.min(info.priceRange.minValue,...prices),maxValue:Math.max(info.priceRange.maxValue,...prices)};r.lastRange=range;return {...info,priceRange:range,...(magicMargin?{margins:{above:0,below:magicMargin}}:{})};}});setViewTick(v=>v+1)},[levels,focus,magicPrices,magicMargin]);
+ useEffect(()=>{const r=ref.current;if(!r)return;r.series.applyOptions({autoscaleInfoProvider:(base:Function)=>{const info=base();if(!info)return info;if(r.dragRange)return {...info,priceRange:r.dragRange};const selected=levels.some(l=>(l.tradeId||l.orderId||'draft')===focus)?focus:'draft';const prices=levels.filter(l=>(l.tradeId||l.orderId||'draft')===selected).map(l=>l.price).filter(p=>Number.isFinite(p)&&p>0);if(magicPrices)prices.push(...magicPrices.split(',').map(Number));const range={minValue:Math.min(info.priceRange.minValue,...prices),maxValue:Math.max(info.priceRange.maxValue,...prices)};r.lastRange=range;return {...info,priceRange:range,...(magicMargin?{margins:{above:64,below:magicMargin}}:{})};}});setViewTick(v=>v+1)},[levels,focus,magicPrices,magicMargin]);
  useEffect(()=>{
   const current=ref.current;
   if(!current||!magicSetup||magicView?.hidden||magicPinned)return;
@@ -324,11 +327,11 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
  },[magicSetup,magicView?.hidden,magicPinned]);
  useEffect(()=>{
   const current=ref.current;
-  if(!current||!edgePrices||edgePinned)return;
+  if(!current||!edgePrices||edgePinned||clearPricePane)return;
   const prices=edgePrices.split(',').map(Number),tones=prices.length>1?['#a83a4a','#8a6f35','#1e8573']:['#8a6f35'];
   const lines=prices.map((price,i)=>current.series.createPriceLine({price,color:tones[i],lineVisible:false,axisLabelVisible:true,title:''}));
   return()=>{if(ref.current===current)for(const line of lines)current.series.removePriceLine(line)};
- },[edgePrices,edgePinned]);
+ },[edgePrices,edgePinned,clearPricePane]);
  // Frame the plan once: recent candles beside the card and room ahead for the path.
  const magicFocus=magicView?.basis?magicView.id:edgeView?.phase==='ready'?edgeView.id:0;
  useEffect(()=>{
@@ -668,9 +671,9 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
        yAt={price=>r.series.priceToCoordinate(price)}/>;
   const edgeMarks=edgeShown&&<MagicEdgeMarks magic={magic} pinned={edgePinned} width={w} height={paneHeight}
        leftInset={magicWide&&!chartOnly&&!edgeView.collapsed?308:0} rightInset={analysisInset} narrow={!magicWide}
-       lastX={bars.length?scale.logicalToCoordinate((bars.length-1) as Logical):null} last={bars.at(-1)} price={bars.at(-1)?.close??0}
+       lastX={bars.length?scale.logicalToCoordinate((bars.length-1) as Logical):null} last={bars.at(-1)} price={bars.at(-1)?.close??0} axisPrice={liveBid}
        barWidth={scale.options().barSpacing} time={edgeTime}
-       yAt={price=>r.series.priceToCoordinate(price)} lotSettings={goldLots}/>;
+       yAt={price=>r.series.priceToCoordinate(price)}/>;
   pendingLabelsRef.current={layouts:labelLayouts,w,h:paneHeight};
   if(labelCanvasRef.current)drawPineLabelsCanvas(labelCanvasRef.current,labelLayouts,w,paneHeight);
   return <>
@@ -681,7 +684,7 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
      {historyPins}
     </g>
    </svg>
-   <canvas ref={labelCanvasRef} className="pine-label-canvas"
+   <canvas ref={labelCanvasRef} className={'pine-label-canvas'+(clearPricePane&&!magicView?' gold-tapro-labels':'')}
     style={{width:w,height:paneHeight}} data-label-count={labelLayouts.length}
     data-fibo-label-count={labelLayouts.filter(l=>l.isFibo).length} aria-hidden="true"/>
    {magicMarks}
@@ -831,6 +834,11 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
   setViewTick(v=>v+1);
  }
  const brandMarkBottom=(ref.current?.chart.timeScale().height()||26)+brandMarkInset;
+ const edgeCodex=magic?.plan.edge.codex.state;
+ const edgePairing=edgePlan?.state!=='data'&&edgeCodex?.phase==='pair'&&edgeCodex.opened;
+ const edgeNarrow=ref.current&&(ref.current.chart.timeScale().width()<640||window.matchMedia(compactChartMedia).matches);
+ const goldDetails=magic&&!magicView&&edgeView&&edgeNarrow&&(!edgeView.collapsed||edgePairing)
+  ? <MagicEdgeCard magic={magic} pinned={edgePinned} narrow style={{}} inFlow time={edgeTime} price={bars.at(-1)?.close}/> : null;
  const canvas = <>
   <div className="chart-canvas" data-chart-utility={drawingMode?"cross":utility} ref={host} tabIndex={live?0:undefined} aria-label={'กราฟแท่งเทียน '+marketInfoFor(symbol).label+' พร้อมอินดิเคเตอร์'}/>{overlay}{drawingPanes.map(pane=><ChartDrawings key={pane.id} api={ref.current} pane={pane.id ? pane : undefined} host={host.current} controlsHost={placementHost.current} confirmPlacement={live || confirmDrawingPlacement} readOnly={Boolean(replayPicker)||readOnlyDrawings||Boolean(drawingMode&&pane.id!==activePane)} keyboardOwner={pane.id===keyboardPane} timeline={timeline} offset={barIndexOffset} seconds={seconds} drawings={shownDrawings.filter(d=>(d.pane??'')===pane.id)} mode={pane.id===activePane ? drawingMode : null} hidden={hiddenDrawings} magnet={magnet} strongMagnet={strongMagnet} onToggleMagnet={onToggleMagnet} selected={selectedDrawing} pricePicking={pricePicking} onSelect={id=>onDrawingSelect?.(id)} onEdit={onDrawingEdit} onErase={!drawingMode && utility==='erase' ? onDrawingRemove : undefined} onCreate={d=>onDrawing?.(d)} onChange={d=>onDrawingChange?.(d)} onCancel={()=>onDrawingCancel?.()} onDelete={()=>onDrawingDelete?.()} onUndo={()=>onDrawingUndo?.()} onRedo={()=>onDrawingRedo?.()} onDragStart={()=>{onDragStart?.();if(ref.current?.lastRange)ref.current.dragRange={...ref.current.lastRange};}} onDragEnd={()=>{if(ref.current){ref.current.dragRange=null;ref.current.series.applyOptions({});}setViewTick(v=>v+1);}}/>)}{!drawingMode&&!selectedDrawing&&handles}{tables}
   {replayPicker && replayPicker.time!==null && (() => {
@@ -895,7 +903,7 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
    aria-label="ปรับแกนราคาอัตโนมัติ (Auto)" aria-pressed={autoScaled} data-auto-scale={autoScaled?'true':'false'}
    title={autoScaled?'แกนราคาอัตโนมัติเปิดอยู่':'แตะเพื่อคืนค่าแกนราคาอัตโนมัติ'}
    onClick={restoreAutoScale}>Auto</button>
-  {magic&&(magicView||edgeView)&&(()=>{
+  {magic&&(magicView||edgeView&&!goldDetails)&&(()=>{
    const r=ref.current;
    if(!r||!host.current)return null;
    const plotWidth=r.chart.timeScale().width(),pane=r.chart.panes()[0].getHeight(),narrow=plotWidth<640||window.matchMedia(compactChartMedia).matches;
@@ -906,7 +914,7 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
    const runningClose=forming?lastClose:mt5&&magicNow!==undefined?mt5RunningClose(magicNow,seconds):undefined;
    const confirmed=magicProgress?.time,entry={closeAt:magicView?.mode==='live'&&runningClose!==undefined&&magicNow!==undefined?magicWhenText(realTime(runningClose),realTime(magicNow)):undefined,
     fresh:confirmed!==undefined&&confirmed===(forming?bars.at(-2):lastBar)?.time};
-   if(!magicView)return <MagicEdgeCard magic={magic} pinned={edgePinned} narrow={narrow} style={style} time={edgeTime} price={bars.at(-1)?.close} lotSettings={goldLots}/>;
+   if(!magicView)return <MagicEdgeCard magic={magic} pinned={edgePinned} narrow={narrow} style={style} time={edgeTime} price={bars.at(-1)?.close}/>;
    const shownClose=Math.min(magicView.asOf,candleWindow(magicView.lastBarTime,seconds,instrument.calendar).close);
    return <MagicCard magic={magic} progress={magicProgress} pinned={magicPinned} narrow={narrow} label={instrument.label} entry={entry}
     time={'แท่งปิดล่าสุด '+(magicView.mode==='replay'&&mt5?rawDateFmt.format(shownClose*1000):dateFmt.format(realTime(shownClose)*1000))}
@@ -922,7 +930,7 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
  const livePanes:ReturnType<IChartApi['panes']>|undefined=plotTop===undefined?undefined:ref.current?.chart.panes();
  const showStudyTitles=appearance?.studyTitles!==false;
 
- if(live) return <div className={'chart-stage live-chart-stage'+(drawingMode?' drawing-active':'')}>
+ if(live) return <div className={'chart-stage live-chart-stage'+(drawingMode?' drawing-active':'')} data-gold-plan-clear={clearPricePane||undefined}>
   <div className="live-plot-scroll">
    <div className="chart-scroll-content" style={paneCount?{minHeight:compact?168+paneCount*72:240+paneCount*112}:undefined}>
     {canvas}
@@ -950,6 +958,7 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
     })}
    </div>
   </div>
+  {goldDetails}
   {drawingMode && paneStudies.length>0 && !readOnlyDrawings && <label className="drawing-pane-select">
     <span>วาดบน</span><select aria-label="ช่องสำหรับวาด" value={activePane} onChange={event=>setDrawingPane(event.target.value)}>
       <option value="">กราฟราคา</option>
@@ -980,5 +989,6 @@ export default function ReplayChart({symbol=defaultMarketSymbol,bars,timeline=ba
    <button aria-pressed={showPineTables} onClick={toggleTables}>Dashboard</button>
   </div>
   <div className="chart-scroll-content" style={{height:Math.max(420,320+paneCount*150)}}>{canvas}</div>
+  {goldDetails}
  </div>;
 }

@@ -6,7 +6,7 @@ import type {DeskHistoryController, DeskHistoryEntry} from '../lib/use-desk-hist
 import type {DeskHistoryGoldOption, DeskHistoryRecord} from '../lib/desk-history';
 import {tallyHistoryStatuses} from '../lib/history-pin-groups';
 import {goldHistoryDisplay, goldHistoryAnswered} from '../lib/gold-card-display';
-import {goldLegSideTag, goldPracticeStatusLabel, isGoldPractice} from '../lib/magic-real-use';
+import {goldLegSideTag, goldLegStatusLabel, isGoldPracticeLeg} from '../lib/magic-real-use';
 import {deskHistoryStatusText} from '../lib/desk-history';
 
 const clock = new Intl.DateTimeFormat('th-TH', {
@@ -34,13 +34,11 @@ const price = (value: number, precision: number) => new Intl.NumberFormat('en-US
   minimumFractionDigits: precision, maximumFractionDigits: precision,
 }).format(value);
 
-const practiceLabel = 'ซ้อม · ไม่ใช้เงินจริง';
-
 function goldOptionSummary(opt: DeskHistoryGoldOption, record: DeskHistoryRecord) {
-  const precision = record.basis.pricePrecision, {mode} = record.context;
-  const side = goldLegSideTag(opt, mode);
+  const precision = record.basis.pricePrecision;
+  const side = goldLegSideTag(opt);
   // A press whose saved result is not a pass must not read "enter" on a plan line.
-  const status = isGoldPractice(opt, mode) ? goldPracticeStatusLabel(opt, opt.status, mode)
+  const status = isGoldPracticeLeg(opt) ? goldLegStatusLabel(opt, opt.status)
     : opt.status !== 'ready' ? 'รอ' : record.snapshot.status === 'PASS' ? 'เข้าได้' : 'มีสัญญาณ ดูผลด้านบน';
   const about = opt.estimate ? '≈' : '';
   const exit = opt.exitKind === 'tp' && opt.target !== undefined
@@ -96,11 +94,11 @@ function HistoryItem({view, selected, onSelect}: {view: DeskHistoryEntry; select
       data-history-ordinal={record.ordinal} data-history-anchor-time={record.anchorBarTime}
       data-anchor-loaded={anchorLoaded ? 'true' : 'false'} data-follow-up-state={followUp.state}
       onClick={onSelect} aria-label={'เปิดผลเดิม #' + record.ordinal + ' · ' +
-        (shown.status === 'PRACTICE' ? practiceLabel : statusLabel[shown.status]) +
+        statusLabel[shown.status] +
         ' · ' + ictMs(record.clickedAt)}>
       <span className="desk-history-item-head">
         <span className="desk-history-ordinal">#{record.ordinal}</span>
-        <strong className="desk-history-status" data-state={shown.status}>{deskHistoryStatusText(shown.status)}</strong>
+        <strong className="desk-history-status" data-state={shown.status} data-history-neutral>{deskHistoryStatusText(shown.status)}</strong>
         <time>{ictMs(record.clickedAt)}</time>
       </span>
       <strong className="desk-history-headline">{shown.headline}</strong>
@@ -202,14 +200,14 @@ function HistorySnapshotView({view}: {view: DeskHistoryEntry}) {
       {!anchorLoaded && <span className="negative" data-history-anchor-out-of-range>แท่งอ้างอิงอยู่นอกช่วงข้อมูลที่กราฟโหลดอยู่ · เปิดดู snapshot ได้ แต่ไม่มีหมุดบนกราฟช่วงนี้</span>}
       {expiredSinceClick && <span className="desk-history-expired-note" data-history-expired>ผลนี้หมดอายุตามเวลาปัจจุบันแล้ว · อ่านจากประวัติได้แต่ไม่ใช่แผนสด</span>}
     </div>
-    <div className="desk-executive" data-desk-phase={s.phase} data-desk-status={s.status} data-desk-focus-kind={shown.practice ? 'practice' : focus.kind}>
+    <div className="desk-executive" data-desk-phase={s.phase} data-desk-status={s.status} data-desk-focus-kind={focus.kind}>
       <div className="desk-executive-head">
         <h3>{shown.headline}</h3>
-        <strong className="desk-wait-chip" data-state={shown.status}>{deskHistoryStatusText(shown.status)}</strong>
+        <strong className="desk-wait-chip" data-state={shown.status} data-history-neutral>{deskHistoryStatusText(shown.status)}</strong>
       </div>
       <p className="desk-short-reason" data-desk-reason>{shown.text(s.shortReason)}</p>
       <p className="muted" data-history-next-step><strong>ขั้นถัดไป ณ ตอนกด:</strong> {shown.text(s.nextStep)}</p>
-      <section className="desk-focus" data-desk-focus data-focus-kind={shown.practice ? 'practice' : focus.kind}
+      <section className="desk-focus" data-desk-focus data-focus-kind={focus.kind}
         data-observation-side={focus.observation?.side} aria-label="ภาพแผน ณ ตอนกด">
         <h4 data-desk-next>{s.goldPlan ? shown.headline : focus.title}</h4>
         {focus.note && !focus.observation && <p className="desk-focus-note">{shown.text(focus.note)}</p>}
@@ -254,7 +252,7 @@ function HistorySnapshotView({view}: {view: DeskHistoryEntry}) {
       {s.goldPlan && <section className="desk-active-plan" data-history-gold-plan data-gold-state={s.goldPlan.state}>
         <h4>แผนทอง H4 สองแผนคู่ ณ ตอนกด</h4>
         {([['แผนหลัก', s.goldPlan.main], ['แผนสำรอง', s.goldPlan.alt]] as const).map(([title, opt]) => opt && <div key={opt.id} data-history-gold-option={opt.role}>
-          <p><strong>{title}:</strong> {opt.label} · {goldOptionSummary(opt, record)} · เสี่ยง {opt.riskR}R</p>
+          <p><strong>{title}:</strong> {opt.label} · {goldOptionSummary(opt, record)}</p>
           <p className="muted"><strong>เงื่อนไข:</strong> {shown.condition(opt)}</p>
           <p className="muted"><strong>จุดยกเลิก:</strong> {shown.invalidation(opt)}</p>
           {opt.sellNote && <p className="muted"><strong>ข้อควรระวัง:</strong> {opt.sellNote}</p>}
@@ -263,7 +261,7 @@ function HistorySnapshotView({view}: {view: DeskHistoryEntry}) {
         {s.goldPlan.systemPositions.length > 0 && <div data-history-gold-system>
           <p><strong>ไม้จำลองของระบบ ({s.goldPlan.systemPositions.length} ช่อง · ไม่ใช่ไม้ที่คุณถือ):</strong></p>
           <ul>{s.goldPlan.systemPositions.map(pos => <li key={pos.id}>
-            {pos.slot === 'breakout' ? 'ช่องเบรก' : 'ช่องย่อ'} · {pos.label} ({pos.riskR}R) · เข้า {price(pos.entry, record.basis.pricePrecision)} · SL {price(pos.stop, record.basis.pricePrecision)} · {pos.exitKind === 'tp' && pos.target !== undefined ? 'เป้า ' + price(pos.target, record.basis.pricePrecision) : 'ออกโดยเลื่อน SL ตาม (ไม่มีเป้า)'}
+            {pos.slot === 'breakout' ? 'ช่องเบรก' : 'ช่องย่อ'} · {pos.label} · เข้า {price(pos.entry, record.basis.pricePrecision)} · SL {price(pos.stop, record.basis.pricePrecision)} · {pos.exitKind === 'tp' && pos.target !== undefined ? 'เป้า ' + price(pos.target, record.basis.pricePrecision) : 'ออกโดยเลื่อน SL ตาม (ไม่มีเป้า)'}
           </li>)}</ul>
         </div>}
       </section>}
@@ -312,7 +310,7 @@ function HistorySnapshotView({view}: {view: DeskHistoryEntry}) {
         <summary>เส้นและระดับที่แสดงบนกราฟ ณ ตอนกด ({lines.length})</summary>
         <ul className="chart-analysis-desk-list">{lines.map((line, index) => <li key={index}
           data-history-line={line.kind} data-low={line.low} data-high={line.high}>
-          {shown.practice ? 'ซ้อม ' : ''}{line.label} · {line.low === line.high ? line.low : line.low + '–' + line.high} ({line.kind})</li>)}</ul>
+          {shown.text(line.label)} · {line.low === line.high ? line.low : line.low + '–' + line.high} ({line.kind})</li>)}</ul>
       </details>}
       <p className="desk-attribution"><strong>เหตุผล ณ ตอนกด:</strong> {shown.text(s.reason)}</p>
     </div>
@@ -331,7 +329,7 @@ function HistoryGroupList({group, onSelect}: {group: readonly DeskHistoryEntry[]
   return <section className="desk-history-group" data-history-group>
     <p className="desk-history-group-tally" data-history-group-tally>
       {tallyHistoryStatuses(group.map(view => goldHistoryDisplay(view.record).status)).map(({status, count}) =>
-        <strong key={status} className="desk-history-status" data-state={status}>{deskHistoryStatusText(status)} {count} ครั้ง</strong>)}
+        <strong key={status} className="desk-history-status" data-state={status} data-history-neutral>{deskHistoryStatusText(status)} {count} ครั้ง</strong>)}
     </p>
     <ol className="desk-history-list" data-history-group-list>
       {group.map(view => <HistoryItem key={view.record.id} view={view} selected={false} onSelect={() => onSelect(view.record.id)}/>)}

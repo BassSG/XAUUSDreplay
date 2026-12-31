@@ -255,12 +255,11 @@ export function useMagicEdge(scope: string, now: number, bars: readonly Bar[], f
     group: pinnable && magicEdgeGroup(pinnable),
     drawings: (scoped?: Partial<Pick<Drawing, 'scope' | 'chartPeriod'>>) => {
       if (!view || !pinnable || !bars.length) return undefined;
-      // A practice plan is pinned as labelled lines, never as a position box that reads like a real trade.
-      const practice = isGoldPractice(pinnable, view.mode);
-      const items = magicEdgeDrawings(pinnable, bars.at(-1)!.time, seconds, view.mode === 'replay' || practice, scoped);
-      return practice ? items.map(item => ({...item, text: 'ซ้อม ' + item.text})) : items;
+      // Sell, the reversal Buy and Replay are pinned as lines, never as a position box that reads like a held trade.
+      const linesOnly = isGoldPractice(pinnable, view.mode);
+      return magicEdgeDrawings(pinnable, bars.at(-1)!.time, seconds, view.mode === 'replay' || linesOnly, scoped);
     },
-    /** What the card needs to size a lot: the live price and whether it is arriving now. Not part of the AI question. */
+    /** The live price and whether it is arriving now. Not part of the AI question. */
     quote: view?.mode === 'live' ? {price: feed?.livePrice, status: feed?.quoteStatus} : undefined,
     /** The next press draws the older zone plan. */
     preferZones: () => { skip.current = true; },

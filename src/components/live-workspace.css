@@ -997,3 +997,18 @@
 .watchlists-details summary { padding-top: 12px; }
 @media (max-width: 380px) { .watchlists-intro div span { font-size: 10px; } .watchlists-intro { padding: 10px; } .watchlists-row { min-height: 58px; } }
 @media (max-width: 720px) { .watchlists-rows { max-height: 34dvh; } .watchlists[data-adding=true] .watchlists-rows { max-height: 25dvh; } }
+
+.live-chart:has(> .tapro-sheet-warning) {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+
+.tapro-sheet-warning {
+  margin: 0;
+  padding: 5px 12px;
+  background: #332913;
+  color: #ffe3a1;
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}

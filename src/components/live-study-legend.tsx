@@ -12,7 +12,7 @@ export default function LiveStudyLegend({badges, onOpen, details, onDetails, sho
   badges: LiveStudyBadge[]; onOpen: () => void; details?: string; onDetails?: () => void;
   showTitles: boolean; hiddenStudies: readonly string[]; onToggleStudy: (id: string) => void;
 }) {
-  const message = details && onDetails && <button type="button" onClick={onDetails} title={details}>ดูข้อความ Pine</button>;
+  const message = details && onDetails && <button type="button" className="live-study-message" onClick={onDetails} title={details}>ดูข้อความ Pine</button>;
   const first = badges[0];
   if (!first) return message ? <div className="live-study-legend">{message}</div> : null;
   const visible = badges.filter(badge => !hiddenStudies.includes(badge.id));

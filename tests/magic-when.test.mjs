@@ -155,7 +155,7 @@ test('H4 Dual with both slots open reports no new trade yet and never fabricates
   assert.deepEqual(magicEdgeGates(bothOpen, 3810, price2), []);
   const when = say(bothOpen, 3810);
   assert.equal(when.title, 'กฎยังไม่เปิดไม้ใหม่');
-  assert.match(when.note, /ไม้จำลองของระบบ/);
+  assert.match(when.note, /แผนของระบบ/);
   const scene = goldScene(bothOpen, 3810, '', false, price2);
   assert.deepEqual([scene.levels, scene.boxes, scene.route], [[], [], []]);
   assert.match(scene.status.title[0], /ยังไม่เปิดไม้ใหม่/);

@@ -23,7 +23,7 @@ export type HistoryPinGroup = {
 export type HistoryPinLabelPart = {text: string; status?: PinStatus};
 
 const badgeGap = 4;
-const statusOrder: readonly PinStatus[] = ['PASS', 'WAIT', 'REJECT', 'NO-TRADE', 'PRACTICE'];
+const statusOrder: readonly PinStatus[] = ['PASS', 'WAIT', 'REJECT', 'NO-TRADE'];
 // Thai vowel and tone marks sit above or below a letter and take no width of their own.
 const thaiMarks = /[\u0e31\u0e34-\u0e3a\u0e47-\u0e4e]/g;
 

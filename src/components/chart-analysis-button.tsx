@@ -28,7 +28,6 @@ import {deskEntryPlan, type DeskEntryResult} from '../lib/desk-entry-plan';
 import {deskWatchBrief} from '../lib/desk-watch-brief';
 import {buildDeskHistoryBasis, buildDeskHistorySnapshot, buildGoldHistoryEntry, type DeskHistoryContext} from '../lib/desk-history';
 import {alignGoldHistoryEntry} from '../lib/gold-card-display';
-import {readGoldLotSettings} from '../lib/magic-real-use';
 import type {DeskHistoryController} from '../lib/use-desk-history';
 import type {MagicContextLoader, MagicPlan, MagicStart, MagicStartOutcome} from '../lib/use-magic-plan';
 import {ChartAnalysisRegister} from './chart-analysis-register';
@@ -301,7 +300,7 @@ export default function ChartAnalysisButton({capture, magic, magicSource, magicA
       if (!anchorBarTime) return;
       const entry = alignGoldHistoryEntry(buildGoldHistoryEntry(outcome.plan, captured), outcome.plan, {
         mode: captured.mode, now: captured.mode === 'live' ? marketNow?.() ?? captured.asOf : captured.asOf,
-        price: captured.bars.at(-1)?.close, lotSettings: readGoldLotSettings(),
+        price: captured.bars.at(-1)?.close,
       });
       void history.save({
         id: token.id, context: token.context, anchorBarTime,

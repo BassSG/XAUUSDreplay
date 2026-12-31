@@ -205,7 +205,7 @@ export function useDeskHistory(input: {
     const shown = goldHistoryDisplay(selected.record), {lines} = selected.record.snapshot.chart;
     return {
       id: selected.record.id, anchorTime: selected.record.anchorBarTime, status: shown.status, title: shown.headline,
-      lines: shown.practice ? lines.map(line => ({...line, tone: 'neutral' as const, label: 'ซ้อม ' + line.label})) : lines,
+      lines: lines.map(line => ({...line,label:shown.text(line.label)})),
     };
   }, [selected, pinsVisible]);
 

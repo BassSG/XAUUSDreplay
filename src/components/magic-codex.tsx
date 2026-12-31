@@ -129,11 +129,11 @@ export function CodexAnswerView({headline, summary, reasons, stance, choiceLabel
   headline: string; summary: string; reasons?: string[]; stance?: 'play' | 'wait' | 'avoid'; choiceLabel?: string; watchTitle: string; watch: string[]; caution: string;
   model?: string; seconds?: number; requestId?: string; answeredAt?: number; mode?: 'live' | 'replay'; stale: boolean; onAsk: () => void; onUnpaired?: (note?: string) => void;
   onUnrevoked?: (message: string) => void;
-  /** A "play" opinion on a practice plan, or beside a card that does not say go, is not shown as a go-ahead. */
-  playAs?: 'practice' | 'blocked';
+  /** A "play" opinion beside a card that does not say go is not shown as a go-ahead. */
+  playAs?: 'blocked';
 }) {
   const [unpairing, setUnpairing] = useState(false);
-  const stanceLabel = stance === 'play' ? playAs === 'practice' ? 'ซ้อมได้' : playAs === 'blocked' ? 'ดูคำตอบบนการ์ดก่อน' : 'เล่นได้' : stance === 'avoid' ? 'ยังไม่เล่น' : stance === 'wait' ? 'รอเงื่อนไข' : undefined;
+  const stanceLabel = stance === 'play' ? playAs === 'blocked' ? 'ดูคำตอบบนการ์ดก่อน' : 'เล่นได้' : stance === 'avoid' ? 'ยังไม่เล่น' : stance === 'wait' ? 'รอเงื่อนไข' : undefined;
   const analyzed = codexAnalyzedLabel(answeredAt, mode);
   async function handleUnpair() {
     if (unpairing) return;
@@ -145,7 +145,7 @@ export function CodexAnswerView({headline, summary, reasons, stance, choiceLabel
       else if (!res.vpsRevoked) onUnrevoked?.(res.message);
     } finally { setUnpairing(false); }
   }
-  return <div className="magic-codex" data-phase="done" data-stale={stale || undefined} data-stance={stance === 'play' && playAs ? playAs === 'practice' ? 'practice' : 'wait' : stance}>
+  return <div className="magic-codex" data-phase="done" data-stale={stale || undefined} data-stance={stance === 'play' && playAs ? 'wait' : stance}>
     {stale && <p className="magic-codex-stale" role="status"><b>คำตอบเก่า</b><span>แผนหรือเวลาเปลี่ยนแล้ว</span>
       <button type="button" onClick={onAsk}><RotateCcw size={14}/>ถาม Codex ใหม่</button></p>}
     {stanceLabel ? <p className="magic-codex-stance"><b>{stanceLabel}</b>{analyzed && <small className="magic-codex-time">{analyzed}</small>}{choiceLabel && <span className="magic-codex-choice">{choiceLabel}</span>}</p>

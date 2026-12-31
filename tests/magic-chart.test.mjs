@@ -248,6 +248,15 @@ test('the 6 px gap holds at every price scale on a phone', () => {
   eachLayout((layout, scene, frame, where) => { if (frame.narrow) assertClear(layout, frame, where); });
 });
 
+test('a phone draws no status box, so a label stays by its own line', () => {
+  const [, scene, frame] = phoneShots().find(shot => shot[0] === 'sell in zone');
+  const shown = layoutScene(scene, frame), hidden = layoutScene(scene, {...frame, statusHidden: true});
+  // A legend reaching down to the stop line used to add the unseen status box under it.
+  const off = layout => { const pill = layout.pills.find(item => item.key === 'stop'); return Math.abs(pill.y + pill.h / 2 - frame.yAt(sellInZone.stop)); };
+  assert.ok(off(hidden) <= off(shown), 'stop label ' + off(hidden) + ' px from its line, ' + off(shown) + ' with the box');
+  assert.deepEqual(hidden.pills.map(pill => pill.key).sort(), keys(scene).sort());
+});
+
 test('gold off numbers the gates in the order the route passes them', () => {
   const numbers = scene => Object.fromEntries(scene.levels.map(level => [level.key, level.dot]));
   assert.deepEqual(numbers(goldAt('off', offPlan)), {h4: 1, d1: 2});

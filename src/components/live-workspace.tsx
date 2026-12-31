@@ -889,7 +889,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
         liveLegend={<><TaproSignalStrip orders={webhook.orders} asOf={webhookAsOf}/><LiveStudyLegend badges={badges} onOpen={() => setPanel('studies')}
           showTitles={appearance.studyTitles}
           hiddenStudies={workspace.hiddenStudies} onToggleStudy={toggleStudyVisibility}
-          details={[pine.error,pine.warnings.join(' · '),pine.stale.length?'ผลเก่า: '+pine.stale.join(', '):'',webhook.error?'TAPro: '+webhook.error:'',webhookEnabled?'TAPro '+webhook.receiverLabel:''].filter(Boolean).join(' · ')} onDetails={() => setPanel('pine')}/></>}
+          details={[pine.error,pine.warnings.join(' · '),pine.stale.length?'ผลเก่า: '+pine.stale.join(', '):'',webhookEnabled?'TAPro '+webhook.receiverLabel:''].filter(Boolean).join(' · ')} onDetails={() => setPanel('pine')}/></>}
         onDrawing={drawing => {
           const plan = replaying || spot ? null : forwardPlan(drawing);
           const placed = plan ? {...drawing, forwardTest: startForwardTest(plan, liveQuote)} : drawing;
@@ -1110,6 +1110,7 @@ function MarketWorkspace({symbol, onSelectSymbol, onReplay}: {
               replay={replaying?{frame:replayFrames[tf],asOf:replayAsOf??0,session:replay.id!}:undefined}/>}
           </LiveChartTile>)}
         </div> : primaryChart}
+        {webhook.error&&<p role="status" className="tapro-sheet-warning">{webhook.error}</p>}
       </div>
       {symbol === 'XAUUSD' && paperShown && <PaperTradeDock key={replaying ? 'replay' : 'live'} plan={magic} mark={bars.at(-1)?.close} h4={period === '4h'}
         disabled={!bars.length || replay.picking || (replaying && replay.loading)}
