@@ -10,14 +10,13 @@ import {
   type TaproWebhookOrder,
 } from './tapro-webhook-schema.ts';
 
-// TAPro Signal stores its order log in this public Google Sheet. The app reads
-// the same TAProSignalLog gid as the TAPro Android/PWA app; Google's gviz CSV
-// endpoint allows browser CORS. Live status changes arrive through the app's
-// own /api/tapro-webhook receiver, not from this sheet poll.
-export const taproSheetId = '1jG-yyEs6PrRH1TK8VjQ4setEscwXC0cwAUCVghh3DZk';
-export const taproLogGid = '42397460';
-export const taproEndpoint = `https://docs.google.com/spreadsheets/d/${taproSheetId}/gviz/tq?tqx=out:csv&gid=${taproLogGid}` +
-  '&tq=select%20A,B,C,D,E,F,H,I,J,K,N,AI,AJ,AK,AL,AM,AN,AP,AZ,BA,BC,BD,R%20order%20by%20C%20desc%20limit%20100';
+// The TAPro Android/PWA order logs, newest source first for duplicate ties.
+const taproSheets = [
+  {id: '1GcQT90K9jgmAlNfCEw_MOH-n7JtFQI1nJdkBLxp2RbA', gid: '1572858063'}, // TAPRO_4
+  {id: '1NVf5g1HBmUIybdd9EBuiTbZOUzrbc4-BCS_T87yCFzA', gid: '1380388935'}, // TAPRO_3
+] as const;
+// Both logs expose this column order. Limit each sheet before downloading.
+const taproQuery = 'select A,B,C,D,E,F,H,I,J,K,N,AI,AJ,AK,AL,AM,AN,AP,AZ,BA,BC,BD,R order by C desc limit 100';
 export const taproEventsPath = '/api/tapro-events';
 export const taproStreamPath = '/api/tapro-events/stream';
 export const taproWebhookPath = '/api/tapro-webhook';
@@ -99,12 +98,89 @@ export function parseTaproCsv(text: string): TaproOrder[] {
       realizedR: numeric('Realized R'),
       entryTriggeredAt: parseTaproTime(value('Entry TriggeredAt')),
       exitTriggeredAt: parseTaproTime(value('Exit TriggeredAt')),
-      pendingExpiresAt: parseTaproTime(value('Pending Expires At')),
+      pendingExpiresAt: parseTaproTime(value('Pending ExpiresAt') || value('Pending Expires At')),
       updatedAt: parseTaproTime(value('UpdatedAt')),
       orderType: value('Order Type'), plannedRR: numeric('Planned RR'), netRR: numeric('Net Planned RR'),
       side: entry !== null && tp !== null ? (tp > entry ? 'BUY' : tp < entry ? 'SELL' : '') : entry !== null && sl !== null ? (sl < entry ? 'BUY' : sl > entry ? 'SELL' : '') : '',
     };
   });
+}
+
+export type TaproSheetName = 'TAPRO_4' | 'TAPRO_3';
+
+type TaproSheetState = {
+  cache: Map<TaproSheetName, TaproOrder[]>;
+  failed: Set<TaproSheetName>;
+  latestSettled: Map<TaproSheetName, number>;
+  latestSuccessful: Map<TaproSheetName, number>;
+};
+
+type TaproSheetRefresh = TaproSheetState & {
+  onUpdate: (orders: TaproOrder[], warnings: TaproSheetName[]) => void;
+};
+
+const sheetNames: readonly TaproSheetName[] = ['TAPRO_4', 'TAPRO_3'];
+let nextSheetRefresh = 0;
+
+export function getTaproSheetSnapshot({cache, failed}: TaproSheetState) {
+  const orders = new Map<string, TaproOrder>();
+  for (const name of sheetNames) {
+    for (const order of cache.get(name) ?? []) {
+      if (!order.runId) continue;
+      const key = orderKey(order);
+      const current = orders.get(key);
+      // Iteration starts with TAPRO_4, so equal timestamps keep that row.
+      if (!current || (order.updatedAt ?? 0) > (current.updatedAt ?? 0)) orders.set(key, order);
+    }
+  }
+  return {
+    orders: [...orders.values()].sort((a, b) => b.createdAt - a.createdAt),
+    warnings: sheetNames.filter(name => failed.has(name)),
+  };
+}
+
+export async function loadTaproSheetOrders(
+  cacheBucket: number,
+  request: typeof fetch = fetch,
+  refresh?: TaproSheetRefresh,
+): Promise<TaproOrder[]> {
+  const state: TaproSheetState = refresh ?? {cache: new Map(), failed: new Set(), latestSettled: new Map(), latestSuccessful: new Map()};
+  const {cache, failed, latestSettled, latestSuccessful} = state;
+  const generation = ++nextSheetRefresh;
+  const results = await Promise.allSettled(taproSheets.map(async ({id, gid}, index) => {
+    const name = sheetNames[index];
+    let rows: TaproOrder[] | undefined;
+    try {
+      const query = new URLSearchParams({tqx: 'out:csv', gid, headers: '1', tq: taproQuery, _: String(cacheBucket)});
+      const response = await request(`https://docs.google.com/spreadsheets/d/${id}/gviz/tq?${query}`, {
+        cache: 'no-store', signal: AbortSignal.timeout(15_000),
+      });
+      if (!response.ok) throw Error('TAPro ' + response.status);
+      rows = parseTaproCsv(await response.text());
+    } finally {
+      const newest = generation > (latestSettled.get(name) ?? 0);
+      if (newest) {
+        latestSettled.set(name, generation);
+        if (rows) failed.delete(name);
+        else failed.add(name);
+      }
+
+      // Successful snapshots and warning status advance independently.
+      const completedRows = rows;
+      const acceptRows = completedRows !== undefined && generation > (latestSuccessful.get(name) ?? 0);
+      if (acceptRows) {
+        cache.set(name, completedRows);
+        latestSuccessful.set(name, generation);
+      }
+      if (refresh && (newest || acceptRows)) {
+        const {orders, warnings} = getTaproSheetSnapshot(state);
+        refresh.onUpdate(orders, warnings);
+      }
+    }
+  }));
+  const first = results[0];
+  if (!refresh && cache.size === 0 && first.status === 'rejected') throw first.reason;
+  return getTaproSheetSnapshot(state).orders;
 }
 
 export function taproPendingTerminalTime(order: TaproOrder): {at: number; basis: TaproTerminalTimeBasis} | null {
@@ -279,7 +355,7 @@ export function taproDrawings(orders: TaproOrder[], asOf: number, seconds: numbe
     const drawingKey = encodeURIComponent(orderKey(order));
     drawings.push({
       id: 'webhook-' + drawingKey + '-closed', kind: 'label', indicatorId: 'webhook-tapro', indicatorName: 'TAPro Signal', builtinId: 'webhook',
-      overlay: true, x: order.exitAt * 1000, y, style: tp ? 'style_label_up' : 'style_label_down',
+      overlay: true, x: order.exitAt * 1000, xloc: 'bar_time', y, style: tp ? 'style_label_up' : 'style_label_down',
       color: tp ? taproTpColor : taproSlColor, textcolor: '#ffffff', size: 'small',
       text: `${order.state} · ${order.side || 'SIGNAL'}`,
     });

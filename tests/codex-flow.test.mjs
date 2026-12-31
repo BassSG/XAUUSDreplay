@@ -426,7 +426,7 @@ const warning = /รีโหลดหรือปิดหน้านี้/;
 const everySize = (kind, expected, when) => {
   for (const narrow of [false, true]) {
     const html = kind.card(narrow);
-    (expected ? assert.match : assert.doesNotMatch)(html, warning, when + (narrow ? ' (phone)' : ' (wide)'));
+    (expected && !html.includes('magic-gold-compact') ? assert.match : assert.doesNotMatch)(html, warning, when + (narrow ? ' (phone)' : ' (wide)'));
   }
 };
 
@@ -498,7 +498,7 @@ test('gold: the collapsed wide card offers to ask again about an old answer', as
   await act(() => kinds.gold.collapse());
   assert.doesNotMatch(kinds.gold.card(false), /ถามใหม่/);
   await chart.move(kinds.gold.later);
-  for (const narrow of [false, true]) assert.match(kinds.gold.card(narrow), /คำตอบเก่า[\s\S]*<button type="button">ถามใหม่<\/button>/);
+  assert.match(kinds.gold.card(false), /คำตอบเก่า[\s\S]*<button type="button">ถามใหม่<\/button>/);
 });
 
 // The VPS can fail to confirm that a replaced pairing was revoked. The answer of the new pairing must stay, with a small notice.
@@ -540,6 +540,11 @@ for (const [name, kind] of Object.entries(kinds)) {
   test(name + ': an unconfirmed revocation of the replaced pairing is shown beside the new answer until closed', async () => {
     await replacedWhileUnpairing(kind, true);
     await everyLayout(kind, (html, layout) => {
+      if (name === 'gold' && layout === 'phone, collapsed') {
+        assert.doesNotMatch(html, notice);
+        assert.match(html, /ดูรายละเอียดแผน/);
+        return;
+      }
       assert.match(html, notice, layout);
       assert.match(html, unconfirmed, layout);
       // A collapsed wide zone card never shows the answer box, only where price is.
@@ -826,7 +831,9 @@ test('gold: a press before the first live quote shows the plan at once and asks 
   assert.equal(vps.asks.length, 0, 'the feed can still close a candle and move the numbers Codex quotes');
   assert.match(kinds.gold.card(false), /รอราคาล่าสุดก่อนถาม Codex/);
   await act(() => kinds.gold.collapse());
-  assert.match(kinds.gold.card(true), /magic-dock-codex.*รอราคาล่าสุดก่อนถาม Codex/, 'the small bar on a phone says so too');
+  assert.doesNotMatch(kinds.gold.card(true), /รอราคาล่าสุดก่อนถาม Codex/);
+  await act(() => kinds.gold.collapse());
+  assert.match(kinds.gold.card(true), /รอราคาล่าสุดก่อนถาม Codex/);
   await chart.feed(feed);
   await asked(1);
   assert.doesNotMatch(kinds.gold.card(false), /รอราคาล่าสุดก่อนถาม Codex/);
@@ -1078,6 +1085,11 @@ for (const [name, kind] of Object.entries(kinds)) {
       await act(() => kind.reply(vps.asks[0], 'คำตอบแรก', t1));
       await shows(kind, 'คำตอบแรก');
       await everyLayout(kind, (html, layout) => {
+        if (name === 'gold' && layout === 'phone, collapsed') {
+          assert.doesNotMatch(html, timeRe('21:56'));
+          assert.match(html, /data-codex-phase="done"/);
+          return;
+        }
         assert.match(html, timeRe('21:56'), `${name}/${mode} ${layout} must show Thai analysis time`);
         if (name === 'gold') assert.doesNotMatch(html, /วิเคราะห์ใหม่/, `gold card must not add refresh button (${layout})`);
       });
@@ -1093,10 +1105,11 @@ for (const [name, kind] of Object.entries(kinds)) {
 
       // While waiting: every layout shows thinking status and never shows the previous answer; gold rule levels stay visible.
       await everyLayout(kind, (html, layout) => {
-        assert.match(html, /Codex บน VPS กำลังอ่าน/, `${name}/${mode} waiting must show thinking (${layout})`);
+        assert.match(html, name === 'gold' && layout === 'phone, collapsed' ? /data-codex-phase="asking"/ : /Codex บน VPS กำลังอ่าน/, `${name}/${mode} waiting must show thinking (${layout})`);
         assert.doesNotMatch(html, /วิเคราะห์เมื่อ 21:56/, `${name}/${mode} waiting must not show old answer timestamp (${layout})`);
         assert.doesNotMatch(html, /คำตอบแรก/, `${name}/${mode} waiting must not show old answer (${layout})`);
-        if (name === 'gold' && layout !== 'wide, collapsed') {
+        // The one-row phone bar leaves the levels to the lines on the chart.
+        if (name === 'gold' && !layout.endsWith(', collapsed')) {
           assert.match(html, /magic-edge-levels/, `gold rule levels stay visible while waiting (${layout})`);
         }
       });
@@ -1104,6 +1117,11 @@ for (const [name, kind] of Object.entries(kinds)) {
       await act(() => kind.reply(vps.asks[1], 'คำตอบใหม่', t2));
       await shows(kinds[name], 'คำตอบใหม่');
       await everyLayout(kind, (html, layout) => {
+        if (name === 'gold' && layout === 'phone, collapsed') {
+          assert.doesNotMatch(html, timeRe('21:57'));
+          assert.match(html, /data-codex-phase="done"/);
+          return;
+        }
         assert.match(html, timeRe('21:57'), `${name}/${mode} ${layout} must show updated Thai analysis time`);
         assert.doesNotMatch(html, /วิเคราะห์เมื่อ 21:56/, `${name}/${mode} ${layout} must not keep old time`);
       });
@@ -1146,7 +1164,7 @@ for (const [name, kind] of Object.entries(kinds)) {
     await until(() => kind.state() === 'failed', `${name} second press failure`);
     assert.equal(vps.asks.length, 2);
     await everyLayout(kind, (html, layout) => {
-      assert.match(html, /ตัวช่วยกำลังตอบคำถามก่อนหน้า|ยังไม่ได้คำตอบจาก Codex/, `${name} must report failure (${layout})`);
+      assert.match(html, name === 'gold' && layout === 'phone, collapsed' ? /data-codex-phase="failed"/ : /ตัวช่วยกำลังตอบคำถามก่อนหน้า|ยังไม่ได้คำตอบจาก Codex/, `${name} must report failure (${layout})`);
       assert.doesNotMatch(html, /คำตอบแรก/, `${name} must never silently reuse old answer on failure (${layout})`);
     });
   });

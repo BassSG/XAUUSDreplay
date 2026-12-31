@@ -2,7 +2,6 @@
 // and where they go so nothing covers anything else. Display only, every number comes from the plan.
 import type {MagicEdge} from './magic-edge.ts';
 import type {MagicProgress, MagicSetup} from './magic-plan.ts';
-import {isGoldPractice} from './magic-real-use.ts';
 import {magicEdgeGates} from './magic-when.ts';
 
 export type Tone = 'entry' | 'target' | 'stop';
@@ -55,8 +54,6 @@ export function goldScene(
   format: Format,
   soonest?: string,
   choice?: 'main' | 'alt',
-  // Replay is practice from end to end, so its lines say so even for the trend Buy.
-  mode: 'live' | 'replay' = 'live',
 ): Scene {
   const {levels, state} = plan, far = (level: number) => format(Math.abs(level - price)), known = latest(price);
   const when = (words: string) => soonest ? [words + ' · ' + soonest] : [];
@@ -77,9 +74,8 @@ export function goldScene(
     const target = exit.kind === 'tp' ? exit.target : undefined;
     if (![option.entry, option.stop, ...(target !== undefined ? [target] : [])].every(real)) return noPrices();
     const long = option.side === 'long', sign = long ? 1 : -1;
-    const practice = isGoldPractice(option, mode);
-    const sideWord = long ? (option.kind === 'reversal' ? 'Buy กลับตัว (ซ้อม)' : practice ? 'Buy (ซ้อม)' : 'Buy') : 'Sell (ซ้อม)';
-    const shortSide = long ? (option.kind === 'reversal' || practice ? 'ซ้อม Buy' : 'Buy') : 'ซ้อม Sell';
+    const sideWord = long ? (option.kind === 'reversal' ? 'Buy กลับตัว' : 'Buy') : 'Sell';
+    const shortSide = long ? 'Buy' : 'Sell';
     const waiting = option.status === 'wait', ready = option.status === 'ready', open = option.status === 'open';
     const about = option.estimate ? '≈ ' : '';
     const ahead = (lvl: number) => sign * (lvl - price) > 0;
@@ -99,7 +95,7 @@ export function goldScene(
       }
       : ready
       ? {
-        tone: practice ? 'muted' : 'go',
+        tone: 'go',
         title: [
           exit.kind === 'trail' ? `${shortSide} ได้ · เลื่อน SL ตาม` : `${shortSide} ได้ · เป้า ${about}${format(exit.target)}`,
           `${shortSide} ได้`,
@@ -111,9 +107,9 @@ export function goldScene(
         tone: 'muted',
         title: [
           exit.kind === 'trail'
-            ? `${practice ? 'ไม้ซ้อมจำลอง' : 'ไม้จำลองระบบ'} ${sideWord} · เลื่อน SL ตาม`
-            : `${practice ? 'ไม้ซ้อมจำลอง' : 'ไม้จำลองระบบ'} ${sideWord} · เป้า ${format(exit.target)}`,
-          `${practice ? 'ไม้ซ้อม' : 'ไม้จำลอง'} ${shortSide}`,
+            ? `ไม้จำลองระบบ ${sideWord} · เลื่อน SL ตาม`
+            : `ไม้จำลองระบบ ${sideWord} · เป้า ${format(exit.target)}`,
+          `ไม้จำลอง ${shortSide}`,
         ],
         detail: !known ? NO_PRICE
           : isTrail ? ['SL เลื่อนตาม ' + format(option.stop) + ' · ไม่ไล่ราคา']
@@ -124,9 +120,7 @@ export function goldScene(
 
     const level = (key: string, value: number, tone: Tone, words: string[], extra?: Partial<SceneLevel>): SceneLevel =>
       ({key, price: value, tone, labels: words.map(word => word + ' ' + about + format(value)), ...extra});
-    const entryLabels = practice
-      ? (waiting ? [`รอ ${shortSide}`, shortSide] : [shortSide, shortSide])
-      : (waiting ? [`รอ ${sideWord}`, sideWord] : [`เข้า ${sideWord}`, sideWord]);
+    const entryLabels = waiting ? [`รอ ${sideWord}`, sideWord] : [`เข้า ${sideWord}`, sideWord];
     const stopLabels = isTrail && open ? ['SL เลื่อนตาม', 'SL'] : ['หยุด (SL)', 'หยุด', 'SL'];
     const sceneLevels: SceneLevel[] = [
       ...(target !== undefined ? [level('target', target, 'target', ['เป้า (TP)', 'เป้า', 'TP'], {watch: open})] : []),
@@ -303,6 +297,7 @@ export function textWidth(text: string, size: number) {
 
 export type Frame = {
   width: number; height: number; leftInset: number; rightInset: number; narrow: boolean;
+  statusHidden?: boolean;
   lastX: number | null; barWidth: number; price: number; last?: {high: number; low: number};
   yAt: (price: number) => number | null;
   /** Legend, chips and order handles that lie over the plot. */
@@ -431,7 +426,8 @@ export function layoutScene(scene: Scene, frame: Frame): Layout {
   // --- Labels share one column against the right edge; each takes the longest wording with room at its height. ---
   const pillRight = x1 - 2;
   const minX = narrow ? 4 : frame.leftInset + 8;
-  const taking = (): Rect[] => [...[status, ...frame.keepClear].map(around), ...(candle ? [candle] : [])];
+  // Where the status box is not drawn, none is kept clear: a label stays by its own line.
+  const taking = (): Rect[] => [...(frame.statusHidden ? frame.keepClear : [status, ...frame.keepClear]).map(around), ...(candle ? [candle] : [])];
   let fixed = taking();
   const entryY = levels.find(item => item.level.key === 'entry')?.at.y ?? null;
   const gates = levels.filter(item => item.level.gate).map(item => item.level.price);

@@ -36,6 +36,14 @@ export function paperTradingDay(day:number){const date=new Date(day*DAY*1000),w=
  if(w===0||w===6||day===easter(y)-2)return false;
  if(m===12&&(d===25||(d===24&&w===5)||(d===26&&w===1)))return false;
  return !(m===1&&(d===1||(d===2&&w===1)));}
+/** Next H4 slot on the broker wall clock, preserving the input grid offset across market closures. */
+export function nextPaperH4BrokerTime(previous:number){
+ const next=previous+H4;
+ let day=Math.floor(next/DAY);
+ if(paperTradingDay(day))return next;
+ while(!paperTradingDay(day))day++;
+ return day*DAY+((previous%H4)+H4)%H4;
+}
 /** Expected H4 candles that opened after `from` and had closed by `until`. The 20:00 broker slot is
  * skipped because early-close sessions omit it, so a missing last candle of a day is not detected. */
 export function paperMissingH4(from:number,until:number){const end=brokerTime(until);let count=0;
@@ -179,6 +187,22 @@ function dualRoll(values:readonly number[],period:number,max:boolean){
 
 export function isDualPaperState(state:AnyPaperState|undefined):state is DualPaperState{return state?.version===3;}
 
+export function goldDualBarExit(pos: {side: 1 | -1; stop: number; target?: number}, bar: Pick<MagicBar, 'open' | 'high' | 'low'>, isEntryBar: boolean): {reason: 'stop' | 'tp'; price: number} | null {
+  // An existing target already reached at the open precedes all intrabar movement.
+  if (!isEntryBar && pos.target !== undefined && pos.side * (bar.open - pos.target) >= 0) {
+    return {reason: 'tp', price: pos.target};
+  }
+  if (pos.side > 0 ? bar.low <= pos.stop : bar.high >= pos.stop) {
+    const gapThrough = pos.side * (bar.open - pos.stop) < 0 && !isEntryBar;
+    return {reason: 'stop', price: gapThrough ? bar.open : pos.stop};
+  }
+  if (pos.target !== undefined) {
+    const favorable = pos.side > 0 ? bar.high : bar.low;
+    if (pos.side * (favorable - pos.target) >= 0) return {reason: 'tp', price: pos.target};
+  }
+  return null;
+}
+
 /** Shared entry-bar decision for H4 Dual: min risk > 0.15 ATR, stop checked before TP (stop wins on same bar). */
 export function evaluateDualEntryBar(
  signal:{side:'long'|'short';stop:number;atr:number;exitKind:'trail'|'tp';rr?:number},
@@ -223,7 +247,7 @@ function processDualBook(book:PaperBook,bars:readonly MagicBar[],d1:readonly Mag
 
   if(out.pending){
    const p=out.pending,sign=p.side==='short'?-1:1,risk=sign*(b.open-p.stop);
-   if(risk>.15*p.atr){
+   if(brokerTime(b.time)===nextPaperH4BrokerTime(brokerTime(p.signalTime))&&risk>.15*p.atr){
     const id=`${slot}-${b.time}`,side=p.side??'long',weight=p.weight??.5,exitKind=p.exitKind??'trail';
     const ticket:PaperTicket={
      id,openedAt:b.time,entry:b.open,initialStop:p.stop,stop:p.stop,risk,best:b.open,
@@ -239,18 +263,11 @@ function processDualBook(book:PaperBook,bars:readonly MagicBar[],d1:readonly Mag
   const current=out.rounds.at(-1);
   for(const t of current?.tickets.filter(isOpen)??[]){
    const sign=t.side==='short'?-1:1,swap=t.side==='short'?shortSwap:longSwap,isEntry=t.openedAt===b.time;
-   const hitStop=sign>0?b.low<=t.stop:b.high>=t.stop;
-   if(hitStop){
-    const px=sign*(b.open-t.stop)<0&&!isEntry?b.open:t.stop;
-    t.grossR=sign*(px-t.entry)/t.risk;t.costsR=costsR(t,b.time,cost,swap);t.netR=t.grossR-t.costsR;t.closedAt=b.time+H4;t.closePrice=px;
+   const hit=goldDualBarExit({side:sign,stop:t.stop,target:t.target},b,isEntry);
+   if(hit){
+    t.grossR=sign*(hit.price-t.entry)/t.risk;t.costsR=costsR(t,b.time,cost,swap);t.netR=t.grossR-t.costsR;
+    t.closedAt=b.time+H4;t.closePrice=hit.price;if(hit.reason==='tp')t.hit2R=true;
     continue;
-   }
-   if(t.target!==undefined){
-    const fav=sign>0?b.high:b.low;
-    if(sign*(fav-t.target)>=0){
-     t.grossR=sign*(t.target-t.entry)/t.risk;t.costsR=costsR(t,b.time,cost,swap);t.netR=t.grossR-t.costsR;t.closedAt=b.time+H4;t.closePrice=t.target;t.hit2R=true;
-     continue;
-    }
    }
    t.best=sign>0?Math.max(t.best,b.high):Math.min(t.best,b.low);
    if(t.exitKind==='trail'&&Number.isFinite(atr[i])){
@@ -305,7 +322,7 @@ export function advanceDualPaper(state:DualPaperState,h4:readonly MagicBar[],d1:
  const next=(book:PaperBook,slot:'breakout'|'pullback')=>{
   const result=processDualBook(book,out.h4,out.d1,slot,out.costPerOz,out.swapRate,out.shortSwapRate),p=result.pending;
   const bar=p&&!result.stale?h4.filter(b=>b.time>p.signalTime&&b.time<=now).sort((a,b)=>a.time-b.time)[0]:undefined;
-  if(p&&bar&&!paperMissingH4(p.signalTime,bar.time)){
+  if(p&&bar&&brokerTime(bar.time)===nextPaperH4BrokerTime(brokerTime(p.signalTime))){
    const side=p.side??'long',exitKind=p.exitKind??'trail';
    const checked=evaluateDualEntryBar({side,stop:p.stop,atr:p.atr,exitKind},bar);
    if(checked.status==='open'){

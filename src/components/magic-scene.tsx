@@ -63,7 +63,8 @@ function Status({status, tone}: {status: Layout['status']; tone: SceneStatus['to
   </g>;
 }
 
-export function MagicScene({scene, layout, width, height}: {scene: Scene; layout: Layout; width: number; height: number}) {
+/** A phone draws only the lines, price labels and soft boxes: the words live in the bar below, so the candles stay readable. */
+export function MagicScene({scene, layout, width, height, narrow}: {scene: Scene; layout: Layout; width: number; height: number; narrow?: boolean}) {
   // Two charts can show plans at once, so every gradient, mask and filter carries this chart's own name.
   const id = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const url = (name: string) => 'url(#' + id + name + ')';
@@ -113,10 +114,10 @@ export function MagicScene({scene, layout, width, height}: {scene: Scene; layout
             ? <rect key={box.key} data-box={box.key} x={box.x} y={box.y} width={box.w} height={box.h} fill={gold} fillOpacity=".2" stroke={gold} strokeOpacity=".5"/>
             : <g key={box.key} data-box={box.key}>
               <rect x={box.x} y={box.y} width={box.w} height={box.h} fill={url(box.tone === 'stop' ? 'stop' : 'target')}/>
-              {box.tone === 'stop' && <rect x={box.x} y={box.y} width={box.w} height={box.h} fill={url('hatch')}/>}
+              {box.tone === 'stop' && !narrow && <rect x={box.x} y={box.y} width={box.w} height={box.h} fill={url('hatch')}/>}
             </g>)}
       </g>
-      {railTop && Math.abs(railTop.to - railTop.from) > 1
+      {railTop && !narrow && Math.abs(railTop.to - railTop.from) > 1
         && <line x1={x0} x2={x0} y1={railTop.from} y2={railTop.to} stroke={url('rail')} strokeWidth="2" strokeDasharray={waiting ? '3 5' : undefined}/>}
       {lines.map(line => line.gate
         ? <g key={line.key} data-gate={line.key} data-passed={line.passed || undefined}>
@@ -130,22 +131,22 @@ export function MagicScene({scene, layout, width, height}: {scene: Scene; layout
           strokeOpacity={two && line.key === 'tp1' ? .6 : .9} strokeDasharray={two && line.key === 'tp1' ? '2 4' : waiting ? '6 5' : undefined}/>)}
     </g>
 
-    {path && <g mask={url('draw')} data-route={scene.routeSolid ? 'solid' : 'dotted'}>
+    {path && !narrow && <g mask={url('draw')} data-route={scene.routeSolid ? 'solid' : 'dotted'}>
       <path d={path} fill="none" stroke={url('route')} strokeWidth="9" strokeOpacity=".16" strokeLinecap="round"/>
       <path d={path} fill="none" stroke={url('route')} strokeWidth={scene.routeSolid ? 2.5 : 3} strokeLinecap="round"
         strokeDasharray={scene.routeSolid ? undefined : '1 7'}/>
     </g>}
-    {now && !faded && <g data-now=""><circle cx={now.x} cy={now.y} r="9" fill="#fff" fillOpacity=".14"/><circle cx={now.x} cy={now.y} r="4" fill="#fff"/></g>}
-    {dots.map(dot => <g key={dot.n} className="magic-dot"><circle cx={dot.x} cy={dot.y} r="10" fill={gold}/>
+    {now && !faded && !narrow && <g data-now=""><circle cx={now.x} cy={now.y} r="9" fill="#fff" fillOpacity=".14"/><circle cx={now.x} cy={now.y} r="4" fill="#fff"/></g>}
+    {!narrow && dots.map(dot => <g key={dot.n} className="magic-dot"><circle cx={dot.x} cy={dot.y} r="10" fill={gold}/>
       <text x={dot.x} y={dot.y + 4.3} fill={dark}>{dot.n}</text></g>)}
-    {ring && <g className="magic-ring"><circle cx={ring.x} cy={ring.y} r="9" fill={ink} stroke={teal} strokeWidth="2"/><circle cx={ring.x} cy={ring.y} r="3.5" fill={teal}/></g>}
-    {ruler && <g className="magic-ruler">
+    {ring && !narrow && <g className="magic-ring"><circle cx={ring.x} cy={ring.y} r="9" fill={ink} stroke={teal} strokeWidth="2"/><circle cx={ring.x} cy={ring.y} r="3.5" fill={teal}/></g>}
+    {ruler && !narrow && <g className="magic-ruler">
       <path d={'M' + (ruler.x - 4) + ' ' + ruler.y1 + 'h8M' + ruler.x + ' ' + ruler.y1 + 'V' + ruler.y2 + 'M' + (ruler.x - 4) + ' ' + ruler.y2 + 'h8'}
         fill="none" stroke="#dfe7f2" strokeOpacity=".75"/>
       {ruler.label && <><rect x={ruler.label.x} y={ruler.label.y} width={ruler.label.w} height={ruler.label.h} rx="10" fill={ink} fillOpacity=".94" stroke="#dfe7f2" strokeOpacity=".4"/>
         <text x={ruler.label.x + ruler.label.w / 2} y={ruler.label.y + 14} fontSize={ruler.label.fontSize} fill="#eef3fa">{ruler.label.text}</text></>}
     </g>}
     <g opacity={faded ? .72 : undefined}>{pills.map(pill => <PriceLabel key={pill.key} pill={pill}/>)}</g>
-    <Status status={layout.status} tone={scene.status.tone}/>
+    {!narrow && <Status status={layout.status} tone={scene.status.tone}/>}
   </g>;
 }

@@ -53,11 +53,11 @@ export function MagicMarks({plan, setup, progress, pinned, width, height, leftIn
   const zones = !basis ? [] : narrow && setup ? basis.zones.filter(zone => zone.id === setup.zoneId)
     : magicVisibleZones(basis, [plan.main, plan.alt]);
   const scene = setup && progress && zoneScene(setup, progress.state, lastPrice, value => magicPrice(value, basis?.precision ?? 2), pinned, view.mode === 'live');
-  const layout = scene && layoutScene(scene, {width, height, leftInset, rightInset, narrow, lastX, last, price: lastPrice, barWidth, yAt, ...overlay});
+  const layout = scene && layoutScene(scene, {width, height, leftInset, rightInset, narrow, statusHidden: narrow, lastX, last, price: lastPrice, barWidth, yAt, ...overlay});
   const endX = layout?.x1 ?? width - rightInset;
   const sweep = Math.max(120, width * .24);
 
-  return <svg ref={ref} className="magic-overlay" key={view.id} width={width} height={height} aria-hidden="true" data-magic-phase={view.phase}>
+  return <svg ref={ref} className="magic-overlay" key={view.id} width={width} height={height} aria-hidden="true" data-magic-phase={view.phase} data-narrow={narrow || undefined}>
     <defs>
       <linearGradient id={id}><stop offset="0" stopColor="#f3d082" stopOpacity="0"/>
         <stop offset=".85" stopColor="#f3d082" stopOpacity=".2"/><stop offset="1" stopColor="#ffe9b0" stopOpacity=".75"/></linearGradient>
@@ -73,7 +73,7 @@ export function MagicMarks({plan, setup, progress, pinned, width, height, leftIn
     })}
     {plan.busy && <rect className="magic-scan" key={view.phase} width={sweep} height={height} fill={'url(#' + id + ')'}
       style={{'--scan-end': width + 'px', '--scan-size': -sweep + 'px'} as CSSProperties}/>}
-    {scene && layout && <g className="magic-plan-marks" key={setup!.id}><MagicScene scene={scene} layout={layout} width={width} height={height}/></g>}
+    {scene && layout && <g className="magic-plan-marks" key={setup!.id}><MagicScene scene={scene} layout={layout} width={width} height={height} narrow={narrow}/></g>}
   </svg>;
 }
 

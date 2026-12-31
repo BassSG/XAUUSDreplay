@@ -4,28 +4,19 @@ import {brokerTimeToUtc} from '../src/lib/engine.ts';
 import {paperTradingDay} from '../src/lib/paper-trade.ts';
 import {evaluateMagicEdge, magicEdgeBars, nextH4Slot} from '../src/lib/magic-edge.ts';
 import {
-  DEFAULT_GOLD_LOT_SETTINGS,
-  GOLD_BROKER_SPEC_NOTE,
-  GOLD_CLOSE_MISSING_NOTE,
   GOLD_LEG_STATS,
   GOLD_LEG_STATS_ROWS,
-  GOLD_LOT_STORAGE_KEY,
   GOLD_NO_CHASE_HELD_NOTE,
   GOLD_TOO_CLOSE_HELD_NOTE,
-  GOLD_PRACTICE_HEADING,
   GOLD_TREND_BUY_REALITY_NOTE,
-  calculateGoldLot,
-  clearGoldLotSettings,
   evaluateMagicRealUse,
   followWindowUntil,
   formatGoldCopyTicket,
   formatThaiShortDateTime,
   goldLegSideTag,
-  goldPracticeStatusLabel,
+  goldLegStatusLabel,
   isGoldPractice,
   isGoldPracticeLeg,
-  readGoldLotSettings,
-  writeGoldLotSettings,
 } from '../src/lib/magic-real-use.ts';
 import {magicEdgeWhen, magicWhenText} from '../src/lib/magic-when.ts';
 import {goldScene} from '../src/lib/magic-chart-layout.ts';
@@ -50,16 +41,6 @@ const makeD1 = (step = 0.2, start = 3000) => calendar.map((day, i) => {
 const makeFlatH4 = (price = 3200) => slots.map(time => ({time, open: price, high: price + 8, low: price - 8, close: price}));
 const S = 300;
 const closeAt = i => slots[i] + H4;
-
-function makeMemoryStorage() {
-  const map = new Map();
-  return {
-    getItem: k => map.has(k) ? map.get(k) : null,
-    setItem: (k, v) => map.set(k, String(v)),
-    removeItem: k => map.delete(k),
-    _map: map,
-  };
-}
 
 function makeBullBreakoutPlan(extraBars = 0, d1Override) {
   const h4 = makeFlatH4(3200);
@@ -98,24 +79,22 @@ test('MagicEdgeSystemPosition exposes exact barsSinceOpen (1 after open bar clos
 // ============================================================================
 // 2. Rules 1..6 + 2 slots ready together + D1 flip down while holding Buy
 // ============================================================================
-test('Rule 1: missing plan or state=data shows pause message, no held list, and NEVER shows close-missing warning', () => {
+test('Rule 1: missing plan or state=data shows pause message and no held list', () => {
   for (const plan of [undefined, {state: 'data', reason: 'รอแท่ง H4 ล่าสุด', options: []}]) {
     const view = evaluateMagicRealUse({plan, price: 3500, quoteStatus: 'live', marketOpen: true, mode: 'live', now: closeAt(S)});
     assert.equal(view.newTrade.rule, 1);
     assert.equal(view.newTrade.badge, 'พัก');
-    assert.equal(view.newTrade.message, 'ข้อมูลไม่ครบ อย่าเพิ่งเปิดหรือปิดไม้ตามการ์ด');
+    assert.equal(view.newTrade.message, 'ข้อมูลไม่ครบ ยังไม่มีแผน');
     assert.deepEqual(view.heldPositions, []);
-    assert.equal(view.closeMissingNote, undefined, 'Rule 1 must never show close-missing sentence');
     assert.equal(view.d1Distance, undefined);
   }
 });
 
 test('Rule 2 & Rule 3: fresh ready Buy, followable Buy (barsSinceOpen <= 2), waiting-next-open ready (Rule 3), and 2 slots actionable together', () => {
-  // Rule 3: signal just closed, forming bar not opened yet (estimate: true) -> no ticket, no lot.
+  // Rule 3: signal just closed, forming bar not opened yet (estimate: true) -> no ticket.
   const r3 = makeBullBreakoutPlan(0);
   const view3 = evaluateMagicRealUse({
     plan: r3.plan, price: 3228, quoteStatus: 'live', marketOpen: true, mode: 'live', now: r3.now,
-    lotSettings: {unitUsd: 200},
   });
   assert.equal(view3.newTrade.rule, 3);
   assert.equal(view3.newTrade.badge, 'เข้า Buy ได้');
@@ -124,11 +103,10 @@ test('Rule 2 & Rule 3: fresh ready Buy, followable Buy (barsSinceOpen <= 2), wai
   assert.equal(view3.newTrade.pendingOpenEntries.length, 1);
   assert.equal(view3.slots.breakout.show, 'รอเปิดแท่ง');
 
-  // Rule 2: followable Buy with barsSinceOpen = 2 -> actionable, lot calculated, copy ticket generated.
+  // Rule 2: followable Buy with barsSinceOpen = 2 -> actionable, copy ticket generated.
   const r2 = makeBullBreakoutPlan(2);
   const view2 = evaluateMagicRealUse({
     plan: r2.plan, price: 3236, quoteStatus: 'live', marketOpen: true, mode: 'live', now: r2.now,
-    lotSettings: {unitUsd: 200},
   });
   assert.equal(view2.newTrade.rule, 2);
   assert.equal(view2.newTrade.badge, 'เข้า Buy ได้');
@@ -139,7 +117,6 @@ test('Rule 2 & Rule 3: fresh ready Buy, followable Buy (barsSinceOpen <= 2), wai
   assert.equal(view2.slots.breakout.show, 'ตามได้');
   assert.equal(view2.heldPositions.length, 1);
   assert.equal(view2.heldPositions[0].followStatus, 'followable');
-  assert.equal(view2.closeMissingNote, GOLD_CLOSE_MISSING_NOTE);
 
   // Two slots actionable at the same time: separate ticket per slot, each 0.5 unit.
   const twoReadyPlan = {
@@ -157,7 +134,6 @@ test('Rule 2 & Rule 3: fresh ready Buy, followable Buy (barsSinceOpen <= 2), wai
   };
   const viewTwo = evaluateMagicRealUse({
     plan: twoReadyPlan, price: 3250, quoteStatus: 'live', marketOpen: true, mode: 'live', now: r2.now,
-    lotSettings: {unitUsd: 500},
   });
   assert.equal(viewTwo.newTrade.rule, 2);
   assert.equal(viewTwo.newTrade.entries.length, 2);
@@ -174,7 +150,6 @@ test('Price too close to SL (<= 0.15 ATR): slot counts as not enterable; free ot
   // Pullback is waiting (free) -> Rule 4 ("รอ Buy").
   const viewRule4 = evaluateMagicRealUse({
     plan: b2.plan, price: exactEdgePrice, quoteStatus: 'live', marketOpen: true, mode: 'live', now: b2.now,
-    lotSettings: {unitUsd: 500},
   });
   assert.equal(viewRule4.newTrade.rule, 4);
   assert.equal(viewRule4.newTrade.badge, 'รอ Buy');
@@ -197,7 +172,6 @@ test('Price too close to SL (<= 0.15 ATR): slot counts as not enterable; free ot
   };
   const viewRule5 = evaluateMagicRealUse({
     plan: bothOccupied, price: pos.stop + minDist * 0.5, quoteStatus: 'live', marketOpen: true, mode: 'live', now: b2.now,
-    lotSettings: {unitUsd: 500},
   });
   assert.equal(viewRule5.newTrade.rule, 5);
   assert.equal(viewRule5.newTrade.badge, 'ยังไม่เปิดไม้ใหม่');
@@ -226,41 +200,35 @@ test('Price too close to SL (<= 0.15 ATR): slot counts as not enterable; free ot
   };
   const viewReadyTooClose = evaluateMagicRealUse({
     plan: readyPlan, price: 3200 + minDist * 0.9, quoteStatus: 'live', marketOpen: true, mode: 'live', now: b2.now,
-    lotSettings: {unitUsd: 500},
   });
   assert.equal(viewReadyTooClose.newTrade.rule, 4);
   assert.equal(viewReadyTooClose.newTrade.entries.length, 0);
   assert.equal(viewReadyTooClose.slots.breakout.show, 'ชิด SL');
 });
 
-test('Quote not live, market closed, unset unitUsd, and Replay mode: still show SL/plan but hide lot & forbid copy ticket', () => {
+test('Quote not live, market closed, and Replay mode: still show SL/plan but forbid copy ticket', () => {
   const b2 = makeBullBreakoutPlan(2);
   const cases = [
-    ['stale quote', {quoteStatus: 'stale', marketOpen: true, mode: 'live', lotSettings: {unitUsd: 500}}, 'quote_not_live', /ราคายังไม่สด/],
-    ['market closed', {quoteStatus: 'closed', marketOpen: false, mode: 'live', lotSettings: {unitUsd: 500}}, 'market_closed', /ตลาดปิด/],
-    ['live quote but marketOpen=false', {quoteStatus: 'live', marketOpen: false, mode: 'live', lotSettings: {unitUsd: 500}}, 'market_closed', /ตลาดปิด/],
-    ['unset unitUsd', {quoteStatus: 'live', marketOpen: true, mode: 'live', lotSettings: {unitUsd: null}}, 'unset', /กรอกเงินที่ยอมเสีย/],
-    ['replay mode', {quoteStatus: 'live', marketOpen: true, mode: 'replay', lotSettings: {unitUsd: 500}}, 'replay', /Replay/],
+    ['stale quote', {quoteStatus: 'stale', marketOpen: true, mode: 'live'}, 'quote_not_live', /ราคายังไม่สด/],
+    ['market closed', {quoteStatus: 'closed', marketOpen: false, mode: 'live'}, 'market_closed', /ตลาดปิด/],
+    ['live quote but marketOpen=false', {quoteStatus: 'live', marketOpen: false, mode: 'live'}, 'market_closed', /ตลาดปิด/],
+    ['replay mode', {quoteStatus: 'live', marketOpen: true, mode: 'replay'}, 'replay', /ดูย้อนหลัง/],
   ];
-  for (const [name, overrides, expectedLotState, pattern] of cases) {
+  for (const [name, overrides, expectedState, pattern] of cases) {
     const view = evaluateMagicRealUse({plan: b2.plan, price: 3236, now: b2.now, ...overrides});
     assert.equal(view.newTrade.rule, 2, name);
     assert.equal(view.newTrade.entries.length, 1, name);
     const entry = view.newTrade.entries[0];
     assert.ok(entry.stop > 0, `${name}: SL must still be shown`);
-    assert.equal(entry.lot, undefined, `${name}: lot must not be shown`);
-    assert.equal(entry.lotState, expectedLotState, name);
+    assert.equal(entry.ticketState, expectedState, name);
     assert.equal(entry.canCopyTicket, false, `${name}: must not allow copy ticket`);
     assert.equal(entry.ticketText, undefined, `${name}: must not emit ticketText`);
-    assert.match(entry.lotNotice, pattern, name);
-    if (overrides.mode === 'replay') {
-      assert.equal(view.newTrade.tone, 'practice');
-      assert.match(view.newTrade.badge, /ซ้อม/);
-    }
+    assert.match(entry.notice, pattern, name);
+    assert.doesNotMatch(JSON.stringify(view), /ซ้อม|เงินจริง|\blot\b/i, `${name}: no practice or money wording`);
   }
 });
 
-test('D1 flips down while a Trend Buy is still open: Rule 6 on newTrade + held Trend Buy still shown with SL + practice legs folded', () => {
+test('D1 flips down while a Trend Buy is still open: Rule 6 on newTrade + held Trend Buy still shown with SL', () => {
   const b2 = makeBullBreakoutPlan(2);
   const flippedPlan = {
     ...b2.plan,
@@ -282,10 +250,9 @@ test('D1 flips down while a Trend Buy is still open: Rule 6 on newTrade + held T
   // Price below D1 EMA50.
   const below = evaluateMagicRealUse({
     plan: flippedPlan, price: 3190, quoteStatus: 'live', marketOpen: true, mode: 'live', now: b2.now,
-    lotSettings: {unitUsd: 500},
   });
   assert.equal(below.newTrade.rule, 6);
-  assert.equal(below.newTrade.badge, 'ยังไม่มีไม้เงินจริง');
+  assert.equal(below.newTrade.badge, 'ยังไม่เข้า Buy');
   assert.equal(below.newTrade.entries.length, 0);
   assert.equal(below.d1Distance.needD1CloseAbove, 3260);
   assert.equal(below.d1Distance.aboveLine, false);
@@ -298,10 +265,6 @@ test('D1 flips down while a Trend Buy is still open: Rule 6 on newTrade + held T
   assert.equal(below.heldPositions[0].stop, Number(b2.plan.systemPositions[0].stop.toFixed(2)));
   assert.equal(below.heldPositions[0].followStatus, 'trend_down');
   assert.equal(below.heldPositions[0].noChaseNote, GOLD_NO_CHASE_HELD_NOTE);
-  assert.equal(below.closeMissingNote, GOLD_CLOSE_MISSING_NOTE);
-  assert.equal(below.practice.heading, GOLD_PRACTICE_HEADING);
-  assert.equal(below.practice.options.length, 1);
-  assert.match(below.practice.options[0].sideTag, /ซ้อม/);
 
   // Live price already above D1 EMA50 while closed D1 is still below -> says wait for D1 close confirmation.
   const above = evaluateMagicRealUse({
@@ -313,54 +276,20 @@ test('D1 flips down while a Trend Buy is still open: Rule 6 on newTrade + held T
 });
 
 // ============================================================================
-// 3. Lot sizing: unit too small, 1 oz contract, 0.1 step, copy ticket 4 lines
+// 3. Copy ticket: the plan only, never a trade size or an amount of money
 // ============================================================================
-test('Lot calculation: default 100 oz, unit too small (skip + needUnit), 1 oz contract, 0.1 lot step, and exact SPEC ticket format', () => {
-  // Matches SPEC example: 7 Jan 2026 09:00 Thai, price 4465.53, SL 4416.82, unit $200.
-  const ex2 = calculateGoldLot(4465.53 - 4416.82, {unitUsd: 200});
-  assert.equal(ex2.status, 'ok');
-  assert.equal(ex2.lot, 0.02);
-  assert.equal(ex2.lotText, '0.02');
-  assert.equal(ex2.risk, 97.42);
-
+test('Copy ticket is three lines of plan and never writes a lot size or money risked', () => {
   const ticket = formatGoldCopyTicket({
     price: 4465.53,
     stop: 4416.82,
-    lotText: ex2.lotText,
-    risk: ex2.risk,
     untilThai: formatThaiShortDateTime(Date.parse('2026-01-07T06:00:00Z') / 1000),
   });
   assert.equal(ticket, [
     'XAUUSD Buy ราคาตลาด ≈ 4,465.53',
     'SL 4,416.82 · ไม่มี TP',
-    '0.02 lot · เสี่ยงจริง $97.42',
     'ใช้ได้ถึง 7 ม.ค. 13:00 น. หลังจากนี้ไม่ไล่ตาม',
   ].join('\n'));
-
-  // Unit too small -> skip + needUnit = min * contract * distance / 0.5
-  const small = calculateGoldLot(5157.13 - 4979.42, {unitUsd: 200});
-  assert.equal(small.status, 'skip');
-  assert.equal(small.needUnit, 355.42);
-  assert.match(small.message, /ข้ามไม้นี้/);
-
-  // 1 oz contract (contractSize = 1) with default 0.01 step.
-  const oneOz = calculateGoldLot(50, {unitUsd: 200, contractSize: 1, minLot: 0.01, lotStep: 0.01});
-  assert.equal(oneOz.status, 'ok');
-  assert.equal(oneOz.lot, 2);
-  assert.equal(oneOz.lotText, '2.00');
-  assert.equal(oneOz.risk, 100);
-
-  // 0.1 lot step & 0.1 minLot.
-  const step01 = calculateGoldLot(40, {unitUsd: 500, contractSize: 10, minLot: 0.1, lotStep: 0.1});
-  assert.equal(step01.status, 'ok');
-  assert.equal(step01.lot, 0.6); // floor_0.1(250 / 400 = 0.625) = 0.6
-  assert.equal(step01.lotText, '0.6');
-  assert.equal(step01.risk, 240);
-
-  // 0.1 minLot skip check.
-  const step01Skip = calculateGoldLot(40, {unitUsd: 50, contractSize: 10, minLot: 0.1, lotStep: 0.1});
-  assert.equal(step01Skip.status, 'skip');
-  assert.equal(step01Skip.needUnit, 80); // 0.1 * 10 * 40 / 0.5 = 80
+  assert.doesNotMatch(ticket, /lot|\$|เสี่ยง|เงิน/i);
 });
 
 // ============================================================================
@@ -405,21 +334,9 @@ test('followWindowUntil uses nextH4Slot calendar across weekend, holidays, and 1
 });
 
 // ============================================================================
-// 5. Local-only lot settings & verified per-leg stats constants
+// 5. Verified per-leg stats constants
 // ============================================================================
-test('Lot settings persist locally with unset default (never guessed) and leg stats match SPEC/legs.json', () => {
-  const storage = makeMemoryStorage();
-  assert.deepEqual(readGoldLotSettings(storage), DEFAULT_GOLD_LOT_SETTINGS);
-  assert.equal(readGoldLotSettings(storage).unitUsd, null);
-  assert.equal(GOLD_BROKER_SPEC_NOTE, 'เช็กในหน้า Specification ของโบรก');
-
-  assert.equal(writeGoldLotSettings({unitUsd: 250, contractSize: 10, minLot: 0.1, lotStep: 0.1}, storage), true);
-  assert.ok(storage._map.has(GOLD_LOT_STORAGE_KEY));
-  assert.deepEqual(readGoldLotSettings(storage), {unitUsd: 250, contractSize: 10, minLot: 0.1, lotStep: 0.1});
-
-  assert.equal(clearGoldLotSettings(storage), true);
-  assert.deepEqual(readGoldLotSettings(storage), DEFAULT_GOLD_LOT_SETTINGS);
-
+test('Leg stats match SPEC/legs.json', () => {
   assert.equal(GOLD_LEG_STATS_ROWS.length, 3);
   assert.equal(GOLD_LEG_STATS.trendBuy.trades, 615);
   assert.equal(GOLD_LEG_STATS.trendBuy.netR, 165);
@@ -435,9 +352,9 @@ test('Lot settings persist locally with unset default (never guessed) and leg st
 });
 
 // ============================================================================
-// 6. Shared practice classifier & aligned copy across magic-when, magic-chart-layout, codex-helper, desk-history
+// 6. Shared leg classifier & aligned copy across magic-when, magic-chart-layout, codex-helper, desk-history
 // ============================================================================
-test('Practice classifier and copy stay consistent across magic-when, magic-chart-layout, codex-helper, and desk-history', () => {
+test('Leg classifier and plain copy stay consistent across magic-when, magic-chart-layout, codex-helper, and desk-history', () => {
   const trendBuyOpt = {id: 'breakout-long', slot: 'breakout', kind: 'breakout', side: 'long', status: 'ready'};
   const sellOpt = {id: 'breakout-short', slot: 'breakout', kind: 'breakout', side: 'short', status: 'ready'};
   const revOpt = {id: 'reversal-long', slot: 'breakout', kind: 'reversal', side: 'long', status: 'ready'};
@@ -446,12 +363,12 @@ test('Practice classifier and copy stay consistent across magic-when, magic-char
   assert.equal(isGoldPracticeLeg(sellOpt), true);
   assert.equal(isGoldPracticeLeg(revOpt), true);
   assert.equal(isGoldPractice(trendBuyOpt, 'replay'), true);
-  assert.equal(goldLegSideTag(sellOpt), 'Sell (ซ้อม)');
-  assert.equal(goldLegSideTag(revOpt), 'Buy กลับตัว (ซ้อม)');
-  assert.equal(goldPracticeStatusLabel(sellOpt, 'ready'), 'ซ้อมได้');
-  assert.equal(goldPracticeStatusLabel(revOpt, 'ready'), 'ซ้อมได้');
-  assert.equal(goldPracticeStatusLabel(trendBuyOpt, 'ready', 'live'), 'เข้า Buy ได้');
-  assert.equal(goldPracticeStatusLabel(trendBuyOpt, 'ready', 'replay'), 'ซ้อมได้');
+  assert.equal(goldLegSideTag(sellOpt), 'Sell');
+  assert.equal(goldLegSideTag(revOpt), 'Buy กลับตัว');
+  assert.equal(goldLegStatusLabel(sellOpt, 'ready'), 'เข้าได้');
+  assert.equal(goldLegStatusLabel(revOpt, 'ready'), 'เข้าได้');
+  assert.equal(goldLegStatusLabel(sellOpt, 'wait'), 'รอ');
+  assert.equal(goldLegStatusLabel(trendBuyOpt, 'ready'), 'เข้า Buy ได้');
 
   const openedAt = brokerTimeToUtc(Date.UTC(2026, 7, 6, 4, 0) / 1000);
   const bearReadyPlan = {
@@ -475,44 +392,40 @@ test('Practice classifier and copy stay consistent across magic-when, magic-char
   };
   bearReadyPlan.options = [bearReadyPlan.main, bearReadyPlan.alt];
 
-  // magic-when: practice Sell says ซ้อมได้ตอนนี้ and uses 2-bar followWindowUntil.
+  // The detail and the ready Sell headline share the plan-specific expiry.
   const when = magicEdgeWhen(bearReadyPlan, 3564, openedAt + 60, t => magicWhenText(t, openedAt + 60), price2, 'main');
-  assert.match(when.title, /ซ้อมได้ตอนนี้/);
-  assert.match(when.note, /ใช้ได้ถึง/);
+  assert.match(when.title, /เข้าได้ตอนนี้/);
+  assert.ok(when.note.includes('ใช้ได้ถึง ' + magicWhenText(bearReadyPlan.main.validUntil, openedAt + 60)));
   assert.doesNotMatch(when.note, /หมดแท่งนี้/);
 
-  // magic-chart-layout: practice Sell ready must NOT use green 'go' tone and must include 'ซ้อม'.
-  const sellScene = goldScene(bearReadyPlan, 3564, 'ซ้อมได้', false, price2, undefined, 'main');
-  assert.equal(sellScene.status.tone, 'muted');
-  assert.match(sellScene.status.title[0], /ซ้อม/);
-  assert.match(sellScene.levels.find(l => l.key === 'entry').labels[0], /ซ้อม/);
-
+  // magic-chart-layout: the ready legs are named by their side.
+  const sellScene = goldScene(bearReadyPlan, 3564, 'เข้าได้', false, price2, undefined, 'main');
+  assert.match(sellScene.status.title[0], /^Sell ได้/);
   const revScene = goldScene(bearReadyPlan, 3564, '', false, price2, undefined, 'alt');
-  assert.match(revScene.status.title[0], /ซ้อม/);
+  assert.match(revScene.status.title[0], /Buy กลับตัว/);
 
-  // codex-helper: AI translation for ready Sell says "ซ้อมได้", never "พร้อมเข้า".
+  // codex-helper: AI translation for a ready Sell.
   const aiSell = formatDualCodexOpinion(
     {stance: 'play', choice: 'breakout-short', reasons: ['d1_bear_confirmed', 'signal_ready_sell'], watch: ['fixed_tp_2r', 'enter_within_h4_window'], caution: 'no_chase_after_open'},
     bearReadyPlan,
   );
-  assert.match(aiSell.headline, /ซ้อมได้/);
-  assert.doesNotMatch(aiSell.headline, /พร้อมเข้า/);
   assert.match(aiSell.watch[1], /2 แท่ง H4/);
   assert.match(aiSell.caution, /2 แท่ง H4/);
 
-  // desk-history: practice Sell headline carries ซ้อม and never "เข้า Sell ได้".
+  // desk-history: the Sell row says Sell.
   const hist = buildGoldHistoryEntry(bearReadyPlan, {mode: 'live', asOf: openedAt + 60, pricePrecision: 2});
-  assert.match(hist.snapshot.headline, /ซ้อม/);
-  assert.doesNotMatch(hist.snapshot.headline, /เข้า Sell ได้/);
+  assert.match(hist.snapshot.headline, /Sell/);
+
+  // None of the words shown to the user talk about practice or real money.
+  const shown = [when, sellScene, revScene, aiSell, hist.snapshot];
+  assert.doesNotMatch(JSON.stringify(shown), /ซ้อม|เงินจริง|ไม้จริง/);
 });
 
 // ============================================================================
-// 7. Codex AI payload invariance: byte-for-byte identical, ZERO leakage of barsSinceOpen/unitUsd/broker specs
+// 7. Codex AI payload invariance: byte-for-byte identical, ZERO leakage of barsSinceOpen/money settings
 // ============================================================================
-test('goldQuestion payload is byte-for-byte identical and never leaks barsSinceOpen, unitUsd, or broker spec settings', () => {
+test('goldQuestion payload is byte-for-byte identical and never leaks barsSinceOpen or money settings', () => {
   const b2 = makeBullBreakoutPlan(2);
-  const storage = makeMemoryStorage();
-  writeGoldLotSettings({unitUsd: 999, contractSize: 10, minLot: 0.1, lotStep: 0.1}, storage);
 
   // Build exact baseline object without barsSinceOpen to verify identical JSON output.
   const withoutBarsSinceOpen = {
@@ -525,106 +438,30 @@ test('goldQuestion payload is byte-for-byte identical and never leaks barsSinceO
   assert.equal(JSON.stringify(qAfter.payload), JSON.stringify(qBefore.payload), 'AI payload JSON must be identical character-for-character');
   assert.equal(qAfter.key, qBefore.key, 'AI staleness key must stay identical');
   const rawJson = JSON.stringify(qAfter.payload);
-  for (const forbidden of ['barsSinceOpen', 'unitUsd', 'contractSize', 'minLot', 'lotStep', '999']) {
+  for (const forbidden of ['barsSinceOpen', 'unitUsd', 'contractSize', 'minLot', 'lotStep']) {
     assert.equal(rawJson.includes(forbidden), false, `AI payload must never include ${forbidden}`);
   }
 });
 
 // ============================================================================
-// 8. Replay is practice end to end (QC round 2: three places still looked like real money)
+// 8. Rows saved by earlier versions are shown without the old practice and money words
 // ============================================================================
-function replayFixture() {
-  const openedAt = brokerTimeToUtc(Date.UTC(2026, 7, 6, 4, 0) / 1000);
-  const buyOpt = {
-    id: 'breakout-long', role: 'main', slot: 'breakout', kind: 'breakout', label: 'เบรก 30 แท่ง Buy',
-    side: 'long', status: 'ready', estimate: false, riskR: 0.5,
-    entry: 3565, stop: 3515, initialStop: 3515, exit: {kind: 'trail', trailAtr: 5},
-    condition: 'c', invalidation: 'i', signalTime: openedAt - H4, openedAt, validUntil: openedAt + H4,
-  };
-  const plan = {
-    state: 'go', regime: 'bull', trendUp: true, bearConfirmed: false,
-    d1Close: 3900, d1Ema20: 3850, d1Ema50: 3800, h4Close: 3565, h4Ema20: 3550, h4Atr14: 25,
-    high30: 3560, low30: 3400, trigger: 3560, lastClosedAt: openedAt, estimate: false,
-    main: buyOpt, options: [buyOpt], systemPositions: [],
-  };
-  const opinion = {stance: 'play', choice: 'breakout-long', reasons: [], watch: [], caution: 'no_chase_after_open'};
-  return {openedAt, buyOpt, plan, opinion};
-}
-
-test('Replay practice (2): the AI answer words say practice for the trend Buy, live words are unchanged', () => {
-  const {plan, opinion} = replayFixture();
-
-  // 2. The words of the AI answer: live trend Buy is unchanged, Replay is practice and says why.
-  const live = formatDualCodexOpinion({...opinion, reasons: ['d1_bull'], watch: ['fixed_tp_2r'] }, plan);
-  assert.match(live.headline, /^พร้อมเข้า /);
-  assert.equal(formatDualCodexOpinion({...opinion, reasons: ['d1_bull'], watch: ['fixed_tp_2r']}, plan, 'live').headline, live.headline);
-  const replay = formatDualCodexOpinion({...opinion, reasons: ['d1_bull'], watch: ['fixed_tp_2r']}, plan, 'replay');
-  assert.match(replay.headline, /^ซ้อมได้/);
-  assert.doesNotMatch(replay.headline + replay.summary, /พร้อมเข้า|เห็นด้วยให้เล่น/);
-  assert.match(replay.summary, /โหมดดูย้อนหลัง/);
-  assert.doesNotMatch(replay.summary, /ขานี้ใช้ซ้อม/);
-  const replayAvoid = formatDualCodexOpinion({...opinion, stance: 'avoid', reasons: [], watch: []}, plan, 'replay');
-  assert.match(replayAvoid.headline, /ซ้อม/);
-
-});
-
-test('Replay practice (3a): chart line and when-block say practice for the trend Buy, live stays green', () => {
-  const {openedAt, buyOpt, plan} = replayFixture();
-
-  // 3a. The chart line: live trend Buy stays green and plain, Replay says practice and is not green.
-  const liveScene = goldScene(plan, 3564, 'เข้า Buy ได้', false, price2, undefined, 'main');
-  assert.equal(liveScene.status.tone, 'go');
-  assert.doesNotMatch(liveScene.status.title[0], /ซ้อม/);
-  assert.equal(goldScene(plan, 3564, 'เข้า Buy ได้', false, price2, undefined, 'main', 'live').status.tone, 'go');
-  const replayScene = goldScene(plan, 3564, 'ซ้อมได้', false, price2, undefined, 'main', 'replay');
-  assert.equal(replayScene.status.tone, 'muted');
-  assert.match(replayScene.status.title[0], /ซ้อม/);
-  assert.match(replayScene.levels.find(l => l.key === 'entry').labels[0], /ซ้อม/);
-  const waitBuy = {...buyOpt, status: 'wait', trigger: 3560};
-  const replayWait = goldScene({...plan, main: waitBuy, options: [waitBuy]}, 3500, '', false, price2, undefined, 'main', 'replay');
-  assert.match(replayWait.status.title[0], /ซ้อม/);
-
-  // The when-block under it: same rule.
-  const now = openedAt + 60, at = t => magicWhenText(t, now);
-  assert.match(magicEdgeWhen(plan, 3564, now, at, price2, 'main').title, /^เข้าได้ตอนนี้/);
-  const replayWhen = magicEdgeWhen(plan, 3564, now, at, price2, 'main', 'replay');
-  assert.match(replayWhen.title, /ซ้อม/);
-  assert.match(replayWhen.note, /ไม้ซ้อม ไม่ใช้เงินจริง/);
-
-});
-
-test('Replay practice (3b): a saved Replay press with both slots busy reads as practice, data state keeps its words', async () => {
-  const {goldHistoryDisplay} = await import('../src/lib/gold-card-display.ts');
-  const {openedAt, plan} = replayFixture();
-
-  // 3b. A saved Replay press with both system slots busy has no main plan; it is still practice.
-  const busy = {...plan, main: undefined, alt: undefined, options: [], systemPositions: [], state: 'go'};
-  const entry = buildGoldHistoryEntry(busy, {mode: 'replay', asOf: openedAt + 60, pricePrecision: 2});
-  const replayRow = goldHistoryDisplay({snapshot: entry.snapshot, context: {mode: 'replay'}});
-  assert.equal(replayRow.practice, true);
-  assert.equal(replayRow.status, 'PRACTICE');
-  assert.match(replayRow.headline, /ซ้อม/);
-  // The same press in live mode keeps its own words, and missing data keeps its words in Replay.
-  const liveRow = goldHistoryDisplay({snapshot: entry.snapshot, context: {mode: 'live'}});
-  assert.equal(liveRow.practice, false);
-  assert.equal(liveRow.headline, entry.snapshot.headline);
-  const missing = buildGoldHistoryEntry({...busy, state: 'data', reason: 'ข้อมูลไม่ครบ'}, {mode: 'replay', asOf: openedAt + 60, pricePrecision: 2});
-  const missingRow = goldHistoryDisplay({snapshot: missing.snapshot, context: {mode: 'replay'}});
-  assert.equal(missingRow.practice, false);
-  assert.equal(missingRow.headline, missing.snapshot.headline);
-});
-
-test('Replay practice (1): practice history detail does not paint the green confirmed border (live trend Buy and other plans keep theirs)', async () => {
-  const {readFileSync} = await import('node:fs');
-  const tsx = readFileSync(new URL('../src/components/chart-analysis-history.tsx', import.meta.url), 'utf8');
-  const css = readFileSync(new URL('../src/components/chart-analysis.css', import.meta.url), 'utf8');
-  assert.equal(tsx.split("shown.practice ? 'practice' : focus.kind").length - 1, 2);
-  assert.match(css, /\.desk-focus\[data-focus-kind="confirmed"\] \{border-inline-start-color: #6ee7b7;\}/);
-  assert.match(css, /\.desk-focus\[data-focus-kind="practice"\][^{]*\{border-inline-start-color: #64748b;\}/);
+test('Old saved practice and money wording is taken off when shown; the stored record is untouched', async () => {
+  const {goldPlainText, goldHistoryDisplay} = await import('../src/lib/gold-card-display.ts');
+  assert.equal(goldPlainText('ซ้อม Sell ได้ (ไม้ซ้อม ไม่ใช้เงินจริง)').includes('ซ้อม'), false);
+  assert.equal(goldPlainText('รอซ้อม Sell ตอนแท่ง H4 ถัดไปเปิด'), 'รอ Sell ตอนแท่ง H4 ถัดไปเปิด');
+  assert.equal(goldPlainText('ซ้อมได้ · Sell'), 'เข้าได้ · Sell');
+  assert.equal(goldPlainText('H4 ปิดยืนยันแล้ว · ซ้อม Sell แท่งเปิดรอบนี้'), 'H4 ปิดยืนยันแล้ว · เข้า Sell แท่งเปิดรอบนี้');
+  assert.equal(goldPlainText('ยังไม่มีไม้เงินจริง'), 'ยังไม่เข้า Buy');
+  assert.equal(goldPlainText('เข้า Buy ได้ · SL 100.00 · เงินไม่พอ lot ขั้นต่ำ'), 'เข้า Buy ได้ · SL 100.00');
+  const snapshot = {headline: 'รอซ้อม Sell', status: 'PRACTICE', goldPlan: {strategy: 'h4-dual', state: 'wait', systemPositions: []}};
+  const shown = goldHistoryDisplay({snapshot, context: {mode: 'live'}});
+  assert.equal(shown.headline, 'รอ Sell');
+  assert.equal(snapshot.headline, 'รอซ้อม Sell');
 });
 
 // ============================================================================
-// Round 3: first candle after the system opens a trade, one expiry time everywhere, practice words in history
+// Round 3: first candle after the system opens a trade, one expiry time everywhere, words in history
 // ============================================================================
 // Candle S closes with a breakout signal; candle S+1 is forming (08:10 style: the system has just opened the trade).
 function firstBar(price, {high = price, low = price, offset = 600} = {}) {
@@ -636,7 +473,7 @@ function firstBar(price, {high = price, low = price, offset = 600} = {}) {
   return {plan, known, now, openedAt, ready: plan?.options?.find(opt => opt.status === 'ready' && !opt.estimate)};
 }
 const live = (fixture, price, extra = {}) => evaluateMagicRealUse({
-  plan: fixture.plan, price, quoteStatus: 'live', marketOpen: true, mode: 'live', now: fixture.now, lotSettings: {unitUsd: 500}, ...extra,
+  plan: fixture.plan, price, quoteStatus: 'live', marketOpen: true, mode: 'live', now: fixture.now, ...extra,
 });
 
 test('Round 3 (1a): the first candle of an opened Trend Buy is a held trade with its stop (barsSinceOpen 0), listed once', () => {
@@ -671,13 +508,12 @@ test('Round 3 (1b): first candle with the price close to the stop still lists th
   assert.equal(view.newTrade.entries.length, 0, 'too close still cannot be entered');
 });
 
-test('Round 3 (1c): first candle that already hit the stop has no held trade and keeps the close-it sentence', () => {
+test('Round 3 (1c): first candle that already hit the stop has no held trade', () => {
   const stop = firstBar(3228).ready.stop;
   const f = firstBar(stop - 3, {high: 3230, low: stop - 3});
   assert.equal(f.ready, undefined, 'a trade stopped on its first candle is not a ready plan');
   const view = live(f, stop - 3);
   assert.deepEqual(view.heldPositions, []);
-  assert.equal(view.closeMissingNote, GOLD_CLOSE_MISSING_NOTE);
 });
 
 test('Round 3 (1d): first candle keeps the held stop when the price is not live, the market is closed, or the chart is Replay', () => {
@@ -700,12 +536,12 @@ test('Round 3 (1d): first candle keeps the held stop when the price is not live,
 
 test('Round 3 (1e): a signal waiting for the next candle is not a trade; the next candle lists the same trade once', () => {
   const waiting = makeBullBreakoutPlan(0);
-  const waitView = evaluateMagicRealUse({plan: waiting.plan, price: 3228, quoteStatus: 'live', marketOpen: true, mode: 'live', now: waiting.now, lotSettings: {unitUsd: 500}});
+  const waitView = evaluateMagicRealUse({plan: waiting.plan, price: 3228, quoteStatus: 'live', marketOpen: true, mode: 'live', now: waiting.now});
   assert.equal(waitView.newTrade.rule, 3);
   assert.deepEqual(waitView.heldPositions, []);
   const first = live(firstBar(3228), 3228);
   const next = makeBullBreakoutPlan(1);
-  const nextView = evaluateMagicRealUse({plan: next.plan, price: 3232, quoteStatus: 'live', marketOpen: true, mode: 'live', now: next.now, lotSettings: {unitUsd: 500}});
+  const nextView = evaluateMagicRealUse({plan: next.plan, price: 3232, quoteStatus: 'live', marketOpen: true, mode: 'live', now: next.now});
   assert.equal(nextView.heldPositions.length, 1);
   assert.equal(nextView.heldPositions[0].slot, first.heldPositions[0].slot);
   assert.equal(nextView.heldPositions[0].barsSinceOpen, 1);
@@ -737,37 +573,12 @@ test('Round 3 (2): the shown expiry is the ticket time on the card details and i
   // An older saved row never stored the time: it opens and keeps its words.
   const {openedAt: _drop, ...older} = main;
   assert.equal(goldHistoryDisplay({snapshot: {...built.snapshot, goldPlan: {...built.snapshot.goldPlan, main: older}}, context: {mode: 'live'}}).invalidation(older), older.invalidation);
-  // A practice plan keeps its own wording.
+  // A plan without a ticket keeps its own wording.
   assert.equal(goldInvalidationShown({invalidation: 'ชน SL ที่ 100.00 · หมดแท่งนี้ไม่ไล่ราคา', openedAt: f.openedAt}, true), 'ชน SL ที่ 100.00 · หมดแท่งนี้ไม่ไล่ราคา');
   // The AI payload does not carry the shown text.
   const asked = JSON.stringify(goldQuestion(f.plan, f.known, undefined, 3228).payload);
   assert.match(asked, /หมดแท่งนี้ไม่ไล่ราคา/);
   assert.doesNotMatch(asked, /เลย .* ไม่ไล่ราคา/);
-});
-
-test('Round 3 (3): history and card words for practice plans say "ซ้อม ... แท่งเปิดรอบนี้", never "เข้า ..."; real Buy keeps "เข้า"', async () => {
-  const {goldHistoryDisplay, goldPracticeText, goldConditionShown} = await import('../src/lib/gold-card-display.ts');
-  const word = side => `H4 ปิดยืนยันแล้ว · เข้า ${side} แท่งเปิดรอบนี้`;
-  assert.equal(goldPracticeText(word('Sell')), 'H4 ปิดยืนยันแล้ว · ซ้อม Sell แท่งเปิดรอบนี้');
-  assert.equal(goldPracticeText(word('Buy กลับตัว')), 'H4 ปิดยืนยันแล้ว · ซ้อม Buy กลับตัว แท่งเปิดรอบนี้');
-  assert.equal(goldPracticeText('H4 ปิดยืนยันแล้ว · รอเข้า Sell ตอนแท่ง H4 ถัดไปเปิด'), 'H4 ปิดยืนยันแล้ว · รอซ้อม Sell ตอนแท่ง H4 ถัดไปเปิด');
-  assert.equal(goldConditionShown(word('Buy'), false), word('Buy'));
-  const opt = (side, kind) => ({
-    id: kind + '-' + side, role: 'main', slot: kind === 'pullback' ? 'pullback' : 'breakout', kind, label: 'x', side,
-    status: 'ready', estimate: false, riskR: 0.5, entry: 100, stop: 90, exitKind: 'trail', trailAtr: 5,
-    condition: word(side === 'long' ? 'Buy' : 'Sell'), invalidation: 'ชน SL ที่ 90.00 · หมดแท่งนี้ไม่ไล่ราคา',
-  });
-  const show = (main, mode) => goldHistoryDisplay({
-    snapshot: {headline: 'x', status: 'WAIT', goldPlan: {strategy: 'h4-dual', state: 'go', main, systemPositions: []}}, context: {mode},
-  });
-  // Sell and the reversal Buy are practice in Live.
-  assert.match(show(opt('short', 'breakout'), 'live').condition(opt('short', 'breakout')), /ซ้อม Sell แท่งเปิดรอบนี้/);
-  assert.match(show(opt('long', 'reversal'), 'live').condition(opt('long', 'reversal')), /ซ้อม Buy แท่งเปิดรอบนี้/);
-  // Replay practices the trend Buy too.
-  assert.match(show(opt('long', 'breakout'), 'replay').condition(opt('long', 'breakout')), /ซ้อม Buy แท่งเปิดรอบนี้/);
-  assert.doesNotMatch(show(opt('long', 'breakout'), 'replay').condition(opt('long', 'breakout')), /เข้า Buy/);
-  // The real-money Buy in Live is untouched.
-  assert.equal(show(opt('long', 'breakout'), 'live').condition(opt('long', 'breakout')), word('Buy'));
 });
 
 test('Held trade notes clearly tell holders to keep the SL and never say "ยังไม่มีไม้นี้"', async () => {
@@ -791,7 +602,6 @@ test('Held trade notes clearly tell holders to keep the SL and never say "ยั
   const stopNext = b1.plan.systemPositions[0].stop;
   const nextCloseView = evaluateMagicRealUse({
     plan: b1.plan, price: stopNext + 0.4, quoteStatus: 'live', marketOpen: true, mode: 'live', now: b1.now,
-    lotSettings: {unitUsd: 500},
   });
   assert.equal(nextCloseView.heldPositions.length, 1);
   assert.equal(nextCloseView.heldPositions[0].barsSinceOpen, 1);
@@ -802,7 +612,6 @@ test('Held trade notes clearly tell holders to keep the SL and never say "ยั
   const b3 = makeBullBreakoutPlan(3);
   const expiredView = evaluateMagicRealUse({
     plan: b3.plan, price: 3240, quoteStatus: 'live', marketOpen: true, mode: 'live', now: b3.now,
-    lotSettings: {unitUsd: 500},
   });
   assert.equal(expiredView.heldPositions.length, 1);
   assert.equal(expiredView.heldPositions[0].barsSinceOpen, 3);
@@ -813,7 +622,6 @@ test('Held trade notes clearly tell holders to keep the SL and never say "ยั
   const flippedView = evaluateMagicRealUse({
     plan: {...b1.plan, regime: 'bear-confirmed', trendUp: false, bearConfirmed: true, d1Close: 3180, d1Ema50: 3260, options: []},
     price: 3190, quoteStatus: 'live', marketOpen: true, mode: 'live', now: b1.now,
-    lotSettings: {unitUsd: 500},
   });
   assert.equal(flippedView.heldPositions.length, 1);
   assert.equal(flippedView.heldPositions[0].followStatus, 'trend_down');
@@ -825,4 +633,67 @@ test('Held trade notes clearly tell holders to keep the SL and never say "ยั
   }
   const src = readFileSync(new URL('../src/lib/magic-real-use.ts', import.meta.url), 'utf8');
   assert.doesNotMatch(src, /ยังไม่มีไม้นี้/);
+});
+
+// ============================================================================
+// 9. QC round: one expiry per screen, stop and time on the phone bar, no trade size in the history
+// ============================================================================
+const readView = (made, price, quoteStatus = 'live') => evaluateMagicRealUse({
+  plan: made.plan, price, quoteStatus, marketOpen: quoteStatus !== 'closed', mode: 'live', now: made.now,
+});
+
+test('A Sell or reversal Buy ends at the same time in the details as in the state line; a trend Buy keeps its follow window', () => {
+  const openedAt = slots[S + 1], now = openedAt + 60, validUntil = openedAt + H4;
+  const time = at => magicWhenText(at, now);
+  const plan = leg => {
+    const option = {id: 'x', role: 'main', slot: 'breakout', label: 'x', status: 'ready', estimate: false, riskR: 0.25, entry: 3560, stop: 3600,
+      initialStop: 3600, exit: {kind: 'trail', trailAtr: 5}, condition: 'c', invalidation: 'i', openedAt, validUntil, ...leg};
+    return {state: 'go', main: option, options: [option], systemPositions: [], lastClosedAt: openedAt};
+  };
+  const note = leg => magicEdgeWhen(plan(leg), 3560, now, time, price2, 'main').note;
+  assert.notEqual(time(validUntil), time(followWindowUntil(openedAt)));
+  assert.ok(note({side: 'short', kind: 'breakout'}).includes('ใช้ได้ถึง ' + time(validUntil)));
+  assert.ok(note({side: 'long', kind: 'reversal'}).includes('ใช้ได้ถึง ' + time(validUntil)));
+  assert.ok(note({side: 'long', kind: 'breakout'}).includes('ใช้ได้ถึง ' + time(followWindowUntil(openedAt))));
+});
+
+test('The phone bar carries the time and the stop, and never says "enter" before the candle opens or on a price that is not live', async () => {
+  const {goldBarAnswer, goldCardAnswer} = await import('../src/lib/gold-card-display.ts');
+  const bar = (made, price, quote) => {
+    const real = readView(made, price, quote);
+    return {real, ...goldBarAnswer(goldCardAnswer(real, made.now, 'live'), real, made.plan)};
+  };
+  const follow = makeBullBreakoutPlan(2), go = bar(follow, 3236), [entry] = go.real.newTrade.entries;
+  assert.equal(go.badge, 'เข้า Buy ได้');
+  assert.deepEqual(go.parts, ['SL ' + price2(entry.stop), 'ถึง ' + entry.untilThai.replace(/ น\.$/, '')]);
+  for (const quote of ['stale', 'closed']) assert.equal(bar(follow, 3236, quote).badge, 'รอข้อมูลราคา');
+  const pending = bar(makeBullBreakoutPlan(0), 3228);
+  assert.equal(pending.badge, 'รอเปิด H4');
+  assert.equal(pending.parts[0], 'เข้า Buy เมื่อแท่งถัดไปเปิด');
+  assert.match(pending.parts[1], /^SL≈ [\d,]+\.\d{2}$/);
+  assert.doesNotMatch(pending.real.newTrade.message, /ตั๋ว/);
+});
+
+test('With both slots filled the phone bar gives the entry and latest stop of each, for Buy and Sell', async () => {
+  const {goldBarAnswer} = await import('../src/lib/gold-card-display.ts');
+  const answer = {badge: 'ยังไม่เปิดไม้ใหม่', tone: 'no', message: 'm', entries: []};
+  const real = (rule, heldPositions = []) => ({newTrade: {rule, pendingOpenEntries: []}, heldPositions});
+  const sell = (slot, entry, stop) => ({id: slot + '-short', slot, kind: slot, side: 'short', entry, stop});
+  assert.deepEqual(goldBarAnswer(answer, real(5, [{entry: 3040, stop: 2990.5}, {entry: 3020, stop: 2970}]), {systemPositions: []}),
+    {badge: 'Buy เปิดแล้ว 2 ช่อง', parts: ['ที่ 3,040.00 SL 2,990.50', 'ที่ 3,020.00 SL 2,970.00']});
+  assert.deepEqual(goldBarAnswer(answer, real(6), {systemPositions: [sell('breakout', 3600, 3650), sell('pullback', 3620, 3670)]}),
+    {badge: 'Sell เปิดแล้ว 2 ช่อง', parts: ['ที่ 3,600.00 SL 3,650.00', 'ที่ 3,620.00 SL 3,670.00']});
+  assert.deepEqual(goldBarAnswer(answer, real(5, [{entry: 3040, stop: 2990.5}]), {systemPositions: []}),
+    {badge: 'Buy เปิดแล้ว', parts: ['ที่ 3,040.00', 'SL ล่าสุด 2,990.50']});
+  // A plan is still waiting: the bar keeps the answer for that plan.
+  assert.deepEqual(goldBarAnswer(answer, real(6), {main: {side: 'short'}, systemPositions: [sell('breakout', 3600, 3650)]}), {badge: 'ยังไม่เปิดไม้ใหม่', parts: ['m']});
+  const wait = {badge: 'รอ Buy', tone: 'wait', message: 'ให้แท่ง 4 ชม. ปิดเหนือ 3,040.00 ก่อน · ช่องเบรกราคาชิด SL', entries: []};
+  assert.deepEqual(goldBarAnswer(wait, real(4), {main: {side: 'long'}}), {badge: 'รอ Buy', parts: ['แท่ง 4 ชม. ปิดเหนือ 3,040.00']});
+});
+
+test('Saved rows are shown without the trade size', async () => {
+  const {goldPlainText} = await import('../src/lib/gold-card-display.ts');
+  assert.equal(goldPlainText('หลัก เบรก Sell (0.25R) · สำรอง ย่อ Sell (0.25R)'), 'หลัก เบรก Sell · สำรอง ย่อ Sell');
+  assert.equal(goldPlainText('เข้า Buy กลับตัว (0.25R) ตอนเปิดแท่งถัดไป'), 'เข้า Buy กลับตัว ตอนเปิดแท่งถัดไป');
+  assert.equal(goldPlainText('ปิดที่ TP 2R (5 ATR)'), 'ปิดที่ TP 2R (5 ATR)');
 });

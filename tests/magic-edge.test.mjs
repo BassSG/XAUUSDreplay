@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {brokerTimeToUtc} from '../src/lib/engine.ts';
-import {paperTradingDay} from '../src/lib/paper-trade.ts';
+import {advanceDualPaper, brokerTime, paperTradingDay, startDualPaper} from '../src/lib/paper-trade.ts';
 import {
   GOLD_DUAL, GOLD_SELL_NOTE, MAGIC_EDGE, backtestGoldDual, evaluateMagicEdge,
   magicEdgeBars, magicEdgeDrawings, magicEdgeGroup, magicEdgeOverdue, magicEdgeTooEarly, tradingStopped,
@@ -374,4 +374,108 @@ test('parity against original run-phase4-final.mjs on merged-20261228.json (2017
   assert.equal(full17.all.length, ref.summary.PORT_H4_DUAL.full17.n);
   assert.ok(Math.abs(full17Sum - ref.summary.PORT_H4_DUAL.full17.sum) < 1e-6);
   assert.ok(Math.abs(sell17 - ref.summary.PORT_H4_DUAL.full17.sell.sum) < 1e-6);
+});
+
+const auditDay = 86400;
+const auditDays = [];
+for (let day = Date.parse('2024-01-02') / 86400000; auditDays.length < 210; day++) {
+  if (paperTradingDay(day)) auditDays.push(day);
+}
+const auditBar = (time, open, high = open + 1, low = open - 1, close = open) => ({time, open, high, low, close});
+const auditDaily = (step, start) => auditDays.map((day, i) => auditBar(brokerTimeToUtc(day * auditDay), start + i * step));
+const auditH4 = auditDays.slice(80).flatMap(day => Array.from({length: 6}, (_, i) =>
+  auditBar(brokerTimeToUtc(day * auditDay + i * H4), 100)));
+const auditBear = auditDaily(-0.5, 200);
+const auditSignal = 62;
+const auditDown = () => {
+  const rows = auditH4.slice(0, auditSignal + 3);
+  rows[auditSignal] = auditBar(rows[auditSignal].time, 100, 101, 96.5, 97);
+  rows[auditSignal + 1] = auditBar(rows[auditSignal + 1].time, 97);
+  return rows;
+};
+const auditAt = (h4, d1, now, chart) => evaluateMagicEdge(magicEdgeBars({h4, d1}, now, chart), now);
+const auditWindow = i => {
+  const from = brokerTime(auditH4[i].time) + H4;
+  return {from, to: from + 1, minStartIndex: 30};
+};
+
+test('Sell through TP at open exits at TP even if the same H4 later crosses SL', () => {
+  const rows = auditDown();
+  const window = auditWindow(auditSignal);
+  const [entry] = backtestGoldDual(rows.slice(0, -1), auditBear, window).breakout;
+  const tp = entry.entry - 2 * entry.risk;
+  const time = rows.at(-1).time;
+  const open = tp - 1;
+  assert.equal(Number(open.toFixed(3)), 87.286);
+  rows[rows.length - 1] = auditBar(time, open, entry.initialStop + 1, open - 1, entry.entry);
+  const [closed] = backtestGoldDual(rows, auditBear, window).breakout;
+  assert.equal(closed.reason, 'tp');
+  assert.equal(closed.exitPrice, tp);
+  assert.ok(Math.abs(closed.grossR - 2) < 1e-9);
+  const justOpened = auditBar(time, open, open, open);
+  assert.equal(auditAt(rows, auditBear, time + 60, {bars: [justOpened], seconds: H4, live: false}).lastEvent.kind, 'target');
+  assert.equal(auditAt(rows, auditBear, time + H4).lastEvent.kind, 'target');
+});
+
+test('Paper Trade v3 books the same Sell gap at TP without reversing to SL', () => {
+  const rows = auditDown();
+  const signal = rows[auditSignal];
+  const entered = rows[auditSignal + 1];
+  const initial = startDualPaper('replay', 'XAUUSD', signal.time, rows, auditBear);
+  const opened = advanceDualPaper(initial, rows, auditBear, entered.time + H4);
+  const ticket = opened.books.breakout.rounds[0].tickets[0];
+  assert.equal(ticket.side, 'short');
+  const time = rows.at(-1).time;
+  rows[rows.length - 1] = auditBar(time, ticket.target - 1, ticket.stop + 1, ticket.target - 2, ticket.entry);
+  const closed = advanceDualPaper(opened, rows, auditBear, time + H4);
+  const result = closed.books.breakout.rounds[0].tickets[0];
+  assert.equal(result.closePrice, ticket.target);
+  assert.ok(Math.abs(result.grossR - 2) < 1e-9);
+});
+
+test('a missing scheduled H4 cancels entry in backtest and web reconstruction', () => {
+  const rows = auditDown();
+  const late = rows[auditSignal + 1].time + auditDay;
+  const missing = [...rows.slice(0, auditSignal + 1), auditBar(late, 97)];
+  assert.equal(backtestGoldDual(missing, auditBear, auditWindow(auditSignal)).breakout.length, 0);
+  const adjacent = [...rows.slice(0, auditSignal + 1), auditBar(rows[auditSignal + 2].time, 97)];
+  const plan = auditAt(adjacent, auditBear, adjacent.at(-1).time + H4);
+  assert.notEqual(plan.state, 'data');
+  assert.equal(plan.lastEvent.kind, 'skip');
+  assert.ok(!plan.systemPositions?.some(pos => pos.signalTime === rows[auditSignal].time));
+});
+
+test('next H4 skips scheduled weekend and New Year closures in both clock modes', () => {
+  for (const [last, next] of [['2020-12-31', '2021-01-04'], ['2025-06-13', '2025-06-16']]) {
+    const signal = Date.parse(last + 'T20:00:00Z') / 1000;
+    const entry = Date.parse(next + 'T00:00:00Z') / 1000;
+    const h4 = Array.from({length: 41}, (_, i) => auditBar(signal - (40 - i) * H4, 100));
+    h4[40] = auditBar(signal, 100, 101, 96.5, 97);
+    h4.push(auditBar(entry, 97));
+    const d1 = Array.from({length: 90}, (_, i) => auditBar(signal + H4 - (90 - i) * auditDay, 200 - i * 0.5));
+    for (const clock of ['broker', 'utc']) {
+      const time = clock === 'utc' ? brokerTimeToUtc : t => t;
+      const convert = rows => rows.map(row => ({...row, time: time(row.time)}));
+      const result = backtestGoldDual(convert(h4), convert(d1), {from: signal + H4, to: signal + H4 + 1, minStartIndex: 30, clock});
+      assert.equal(result.breakout[0]?.entryTime, time(entry));
+    }
+  }
+});
+
+test('a missing last H4 at day rollover pauses the plan and cannot create a daily candle', () => {
+  const day = auditDays[90];
+  const dayFinal = brokerTimeToUtc(day * auditDay + 5 * H4);
+  const nextOpen = brokerTimeToUtc(auditDays[91] * auditDay);
+  const d1 = auditDaily(0.2, 100);
+  const complete = auditH4.filter(bar => bar.time <= nextOpen);
+  const now = nextOpen + H4;
+  const missing = complete.filter(bar => bar.time !== dayFinal);
+  for (const nativeDaily of [d1.slice(0, 90), d1]) {
+    const collected = magicEdgeBars({h4: missing, d1: nativeDaily}, now);
+    if (nativeDaily.length === 90) assert.ok(!collected.d1.some(bar => brokerTime(bar.time) === day * auditDay));
+    assert.equal(evaluateMagicEdge(collected, now).state, 'data');
+  }
+  const restored = magicEdgeBars({h4: complete, d1: d1.slice(0, 90)}, now);
+  assert.ok(restored.d1.some(bar => brokerTime(bar.time) === day * auditDay));
+  assert.notEqual(evaluateMagicEdge(restored, now).state, 'data');
 });

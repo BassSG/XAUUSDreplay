@@ -1,6 +1,6 @@
 import {brokerTimeToUtc, type Bar, type Drawing} from './engine.ts';
 import type {MagicBar} from './magic-plan.ts';
-import {brokerTime, evaluateDualEntryBar, expectedD1Day, paperMissingH4, paperTradingDay} from './paper-trade.ts';
+import {brokerTime, evaluateDualEntryBar, expectedD1Day, nextPaperH4BrokerTime, goldDualBarExit, paperMissingH4, paperTradingDay} from './paper-trade.ts';
 
 /**
  * XAU/USD H4 Dual-Plan engine (PORT_H4_DUAL from run-phase4-final.mjs):
@@ -207,16 +207,9 @@ export type H4Slot = {
 /** Next scheduled H4 slot after a closed H4 bar starting at `prevBarTime`.
  *  Preserves broker wall clock across daily 1h breaks, weekends, holidays, and DST transitions. */
 export function nextH4Slot(prevBarTime: number): H4Slot {
-  const prevBroker = brokerTime(prevBarTime);
-  const subOffset = ((prevBroker % H4) + H4) % H4;
-  let slotBroker = prevBroker + H4;
-  let day = Math.floor(slotBroker / DAY);
-  if (!paperTradingDay(day)) {
-    while (!paperTradingDay(day)) day++;
-    slotBroker = day * DAY + subOffset;
-  }
+  const slotBroker = nextPaperH4BrokerTime(brokerTime(prevBarTime));
   const time = brokerTimeToUtc(slotBroker);
-  const open = subOffset === 0 && slotBroker % DAY === 0
+  const open = slotBroker % DAY === 0
     ? brokerTimeToUtc(slotBroker + 3600)
     : time;
   const close = brokerTimeToUtc(slotBroker + H4);
@@ -411,12 +404,15 @@ export function magicEdgeBars(source: MagicEdgeSource, now: number, chart?: Char
       missingForming = true;
     }
   }
-  // A finished daily candle is exactly its H4 candles, so it never has to wait for the feed.
-  const lastDay = d1.length ? brokerDay(d1.at(-1)!.time) : Infinity, newest = h4.length ? brokerDay(h4.at(-1)!.time) : 0;
+  // A daily candle can substitute for the feed only when all six H4 slots closed.
+  const lastDay = d1.length ? brokerDay(d1.at(-1)!.time) : Infinity;
+  const newest = h4.length ? brokerDay(h4.at(-1)!.time) : 0;
   let days: MagicBar[] = [], day = 0;
   const flush = () => {
-    if (days.length && (day < newest || brokerTime(days.at(-1)!.time) % DAY === DAY - H4)) d1.push({
-      time: days[0].time - brokerTime(days[0].time) % DAY,
+    const complete = days.length === DAY / H4
+      && days.every((bar, index) => brokerTime(bar.time) === day * DAY + index * H4);
+    if (complete) d1.push({
+      time: days[0].time,
       open: days[0].open,
       high: Math.max(...days.map(bar => bar.high)),
       low: Math.min(...days.map(bar => bar.low)),
@@ -677,18 +673,6 @@ function tryOpenPosition(sig: SlotSignal, bar: MagicBar, index: number): OpenPos
   };
 }
 
-function checkExitOnBar(pos: OpenPosition, bar: MagicBar, isEntryBar: boolean): {reason: 'stop' | 'tp'; price: number} | null {
-  if (pos.side > 0 ? bar.low <= pos.stop : bar.high >= pos.stop) {
-    const gapThrough = pos.side * (bar.open - pos.stop) < 0 && !isEntryBar;
-    return {reason: 'stop', price: gapThrough ? bar.open : pos.stop};
-  }
-  if (pos.target !== undefined) {
-    const favorable = pos.side > 0 ? bar.high : bar.low;
-    if (pos.side * (favorable - pos.target) >= 0) return {reason: 'tp', price: pos.target};
-  }
-  return null;
-}
-
 function updateTrailAfterBar(pos: OpenPosition, bar: MagicBar, atr: number) {
   pos.best = pos.side > 0 ? Math.max(pos.best, bar.high) : Math.min(pos.best, bar.low);
   if (pos.trailAtr !== undefined && Number.isFinite(atr)) {
@@ -706,7 +690,7 @@ function tradeCostR(entry: number, side: 1 | -1, risk: number, openClock: number
 
 /**
  * Pure backtest runner using the exact same signal and exit logic as `evaluateMagicEdge`.
- * Matches `run-phase4-final.mjs` (`sigM1`, `sigM2`, `runFlex`, `PORT_H4_DUAL`) trade-for-trade.
+ * The original research used the next available row. Missing scheduled entry rows now cancel the signal.
  */
 export function backtestGoldDual(
   h4: readonly MagicBar[],
@@ -732,12 +716,12 @@ export function backtestGoldDual(
       const sig = slotSignalAt(prep, slot, i);
       if (!sig) continue;
       const j0 = i + 1;
-      if (j0 >= h4.length) break;
+      if (prep.h4Clock[j0] !== nextPaperH4BrokerTime(prep.h4Clock[i])) continue;
       const pos = tryOpenPosition(sig, h4[j0], j0);
       if (!pos) continue;
       let j = j0, reason: 'stop' | 'tp' | 'end' = 'end', exitPrice = h4[h4.length - 1].close;
       for (; j < h4.length; j++) {
-        const hit = checkExitOnBar(pos, h4[j], j === j0);
+        const hit = goldDualBarExit(pos, h4[j], j === j0);
         if (hit) { reason = hit.reason; exitPrice = hit.price; break; }
         updateTrailAfterBar(pos, h4[j], prep.h4Atr[j]);
       }
@@ -780,13 +764,14 @@ function simulateSlotLive(prep: PreparedDual, slot: GoldPlanSlot): SlotLiveState
   for (let i = GOLD_DUAL.breakoutLookback; i <= last; i++) {
     const bar = prep.h4[i];
     if (pending) {
-      const opened = tryOpenPosition(pending, bar, i);
+      const scheduled = nextPaperH4BrokerTime(prep.h4Clock[pending.signalIndex]);
+      const opened = prep.h4Clock[i] === scheduled ? tryOpenPosition(pending, bar, i) : null;
       if (opened) open = opened;
       else lastEvent = {slot, kind: 'skip', side: pending.side > 0 ? 'long' : 'short', at: bar.time};
       pending = null;
     }
     if (open) {
-      const hit = checkExitOnBar(open, bar, open.openedIndex === i);
+      const hit = goldDualBarExit(open, bar, open.openedIndex === i);
       if (hit) {
         lastEvent = {slot, kind: hit.reason === 'tp' ? 'target' : 'stop', side: open.side > 0 ? 'long' : 'short', at: bar.time};
         open = null;
@@ -933,6 +918,14 @@ export function evaluateMagicEdge(
   };
 
   const dataStop = (reason: string): MagicEdge => ({...baseFields, state: 'data', reason, options: []});
+  // When a new broker day is visible, the usual tail-gap check no longer sees
+  // the previous day's final slot. Check that slot even if native D1 is present.
+  const offset = prep.h4Clock[last] % H4;
+  const lastCompleteDay = expectedD1Day(now - offset - H4);
+  const finalSlot = brokerTimeToUtc(lastCompleteDay * DAY + DAY - H4 + offset);
+  if (finalSlot >= h4[0].time && !h4.some(bar => bar.time === finalSlot)) {
+    return dataStop('ขาดแท่ง H4 ช่องสุดท้ายของวันทำการล่าสุด');
+  }
   if (brokerDay(d1[di].time) < expectedD1Day(lastBar.time)) return dataStop('ยังขาดแท่ง D1 ล่าสุด');
   if (missingClosed || paperMissingH4(lastBar.time, now) > 0) return dataStop('รอแท่ง H4 ล่าสุด');
   let missing = 0;
@@ -969,7 +962,7 @@ export function evaluateMagicEdge(
       else if (resolved.event) latestEvent = resolved.event;
     } else if (st.open) {
       if (forming) {
-        const hit = checkExitOnBar(st.open, forming, false);
+        const hit = goldDualBarExit(st.open, forming, false);
         if (hit) {
           latestEvent = {slot, kind: hit.reason === 'tp' ? 'target' : 'stop', side: st.open.side > 0 ? 'long' : 'short', at: forming.time};
           continue;

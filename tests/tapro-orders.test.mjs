@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
-import {activeTaproOrders,mergeTaproOrders,orderKey,parseTaproCsv,parseTaproTime,replayTaproCutoff,taproDrawings,taproOrderDesignation,taproPendingTerminalTime,taproZoneRightBars} from '../src/lib/tapro-orders.ts';
+import ts from 'typescript';
+import {activeTaproOrders,loadTaproSheetOrders,mergeTaproOrders,orderKey,parseTaproCsv,parseTaproTime,replayTaproCutoff,taproDrawings,taproOrderDesignation,taproPendingTerminalTime,taproZoneRightBars} from '../src/lib/tapro-orders.ts';
 import {parseTaproAt,parseTaproWebhookEvent,taproEventKindFromOrder} from '../src/lib/tapro-webhook-schema.ts';
 
 const header='Run ID,Username,CreatedAt,Symbol,Trade Type,Model,Entry,SL,TP1,Entry Status,Exit Status,Outcome,Realized R,Entry TriggeredAt,Exit TriggeredAt,Order Type,Pending ExpiresAt,Plan State,Current Price,Planned RR,Net Planned RR';
@@ -22,6 +23,65 @@ test('TAPro CSV maps the same order log the app displays',()=>{
  assert.equal(rows[0].side,'BUY');
  assert.equal(rows[3].realizedR,2);
  assert.equal(parseTaproTime('2026-12-07 10:41:44'),Date.UTC(2026,11,7,3,41,44)/1000);
+});
+
+const tapro4Gid = '1572858063';
+const tapro3Gid = '1380388935';
+const latest = '2026-12-31 08:47:27';
+const older = '2026-12-29 09:17:29';
+const snapshotCsv = (...rows) => [
+ 'Run ID,Username,CreatedAt,UpdatedAt,Pending ExpiresAt',
+ ...rows,
+].join('\n');
+
+test('sheet snapshots load both current sources and sort newest first', async () => {
+ const requested = [];
+ const orders = await loadTaproSheetOrders(42, async url => {
+  const params = new URL(url).searchParams;
+  const gid = params.get('gid');
+  requested.push(gid);
+  assert.equal(params.get('_'), '42');
+  assert.equal(params.get('headers'), '1');
+  assert.match(params.get('tq'), /order by C desc limit 100$/);
+  return new Response(gid === tapro4Gid
+   ? snapshotCsv(`new,sheet4,${latest},,2026-12-31 10:00:00`)
+   : snapshotCsv(`old,sheet3,${older},,`));
+ });
+ assert.deepEqual(requested, [tapro4Gid, tapro3Gid]);
+ assert.deepEqual(orders.map(order => order.runId), ['new', 'old']);
+ assert.equal(orders[0].pendingExpiresAt, parseTaproTime('2026-12-31 10:00:00'));
+});
+
+test('duplicate Run IDs use the freshest UpdatedAt and prefer TAPRO_4 on ties', async () => {
+ const orders = await loadTaproSheetOrders(42, async url => new Response(
+  new URL(url).searchParams.get('gid') === tapro4Gid
+   ? snapshotCsv(`updated,model,${older},${older},`, `tie,model,${latest},${latest},`)
+   : snapshotCsv(`updated,model,${older},${latest},`, `tie,model,${older},${latest},`),
+ ));
+ const byId = new Map(orders.map(order => [order.runId, order]));
+ assert.equal(orders.length, 2);
+ assert.equal(byId.get('updated').updatedAt, parseTaproTime(latest));
+ assert.equal(byId.get('tie').createdAt, parseTaproTime(latest));
+});
+
+test('a network, HTTP or CSV failure on either sheet leaves the other visible', async () => {
+ for (const unavailable of [tapro4Gid, tapro3Gid]) {
+  for (const failure of [
+   () => { throw Error('network unavailable'); },
+   () => new Response('', {status: 503}),
+   () => new Response('<html>invalid CSV</html>'),
+  ]) {
+   const orders = await loadTaproSheetOrders(42, async url =>
+    new URL(url).searchParams.get('gid') === unavailable
+     ? failure()
+     : new Response(snapshotCsv(`available,model,${latest},,`)));
+   assert.deepEqual(orders.map(order => order.runId), ['available']);
+  }
+ }
+});
+
+test('when both sheets fail the loader reports failure instead of an empty success', async () => {
+ await assert.rejects(loadTaproSheetOrders(42, async () => new Response('', {status: 503})), /TAPro 503/);
 });
 
 test('orders and future exits are hidden at the replay cutoff',()=>{
@@ -85,6 +145,22 @@ test('webhook drawings keep entry, SL, TP and the order state on the chart',()=>
  assert.doesNotMatch(closed.text,/model-b|gpt-6\.1/i,'closed labels must not expose username or model');
  assert.equal(closed.x,parseTaproTime('2026-12-07 09:30:00')*1000);
 });
+
+for (const [state, outcome] of [['TP', 'WIN'], ['SL', 'LOSS']]) {
+ test('TAPro closed ' + state + ' label uses the exit timestamp as bar time',()=>{
+  const exitAt='2026-12-07 09:30:00';
+  const [order]=parseTaproCsv([header,
+   'RUN-CLOSED,model-b,2026-12-07 09:00:00,XAU/USD,daytrade,model,3650,3640,3670,Triggered,' +
+    (state==='TP'?'TP1':'SL') + ',' + outcome + ',,2026-12-07 09:00:00,' + exitAt,
+  ].join('\n'));
+  const label=taproDrawings([order],parseTaproTime('2026-12-07 09:35:00'),60)
+   .find(item=>item.id.endsWith('-closed'));
+  assert.ok(label);
+  assert.ok(label.text.startsWith(state));
+  assert.equal(label.x,parseTaproTime(exitAt)*1000);
+  assert.equal(label.xloc,'bar_time',state+' label xloc');
+ });
+}
 
 test('TAPro frames and price tags stop five bars past the newest candle on every timeframe',()=>{
  const at=parseTaproTime('2026-12-07 10:45:00');
@@ -330,4 +406,88 @@ test('same Run ID for different Usernames gets unique box, entry-line and closed
  assert.equal(drawings.filter(item=>item.kind==='line').length,2);
  assert.equal(drawings.filter(item=>item.kind==='label').length,8,'six price tags and two closed labels');
  assert.equal(new Set(drawings.map(item=>item.id)).size,drawings.length);
+});
+
+test('sheet aggregation keeps distinct users with the same Run ID', async () => {
+ const orders = await loadTaproSheetOrders(42, async url => new Response(
+  snapshotCsv(`shared,${new URL(url).searchParams.get('gid') === tapro4Gid ? 'demo-a' : 'demo-b'},${latest},,`)));
+ assert.deepEqual(orders.map(order => order.username), ['demo-a', 'demo-b']);
+ assert.equal(new Set(orders.map(orderKey)).size, 2);
+});
+
+test('sheet refresh retains failures, publishes the other sheet early and clears warnings on recovery', async () => {
+ const updates = [];
+ const refresh = {cache: new Map(), failed: new Set(), latestSettled: new Map(), latestSuccessful: new Map(), onUpdate: (orders, warnings) =>
+  updates.push({ids: orders.map(order => order.runId).sort(), warnings})};
+ const poll = (a, b) => loadTaproSheetOrders(42, async (url, options) => {
+  const result = new URL(url).searchParams.get('gid') === tapro4Gid ? a : b;
+  assert.ok(options.signal);
+  if (typeof result === 'function') return result(options.signal);
+  if (!result) return new Response('', {status: 503});
+  return new Response(snapshotCsv(`${result},demo,${latest},,`));
+ }, refresh);
+ await poll('old4', null);
+ assert.deepEqual(updates.at(-1), {ids:['old4'], warnings:['TAPRO_3']});
+ await poll('old4', 'old3');
+ assert.deepEqual(updates.at(-1), {ids:['old3','old4'], warnings:[]});
+ let rejectSlow;
+ const pending = poll('new4', () => new Promise((_, reject) => { rejectSlow = reject; }));
+ await new Promise(resolve => setImmediate(resolve));
+ assert.deepEqual(updates.at(-1), {ids:['new4','old3'], warnings:[]});
+ rejectSlow(new DOMException('simulated timeout', 'TimeoutError'));
+ await pending;
+ assert.deepEqual(updates.at(-1), {ids:['new4','old3'], warnings:['TAPRO_3']});
+ await poll(null, null);
+ assert.deepEqual(updates.at(-1), {ids:['new4','old3'], warnings:['TAPRO_4','TAPRO_3']});
+ await poll('fresh4', 'fresh3');
+ assert.deepEqual(updates.at(-1), {ids:['fresh3','fresh4'], warnings:[]});
+});
+
+for (const {name, completionOrder, expectedEntries} of [
+ {name: 'A accepts a more recent successful snapshot after the latest refresh fails',
+  completionOrder: [0, 2, 1], expectedEntries: [3600, 3600, 3601]},
+ {name: 'B advances from the first late success to the next while the latest refresh is failed',
+  completionOrder: [2, 0, 1], expectedEntries: [null, 3600, 3601]},
+ {name: 'C ignores an older success arriving after a newer snapshot and the latest failure',
+  completionOrder: [1, 2, 0], expectedEntries: [3601, 3601, 3601]},
+]) {
+ test(name, async () => {
+  let snapshot;
+  const refresh = {
+   cache: new Map(), failed: new Set(), latestSettled: new Map(), latestSuccessful: new Map(),
+   onUpdate: (orders, warnings) => {
+    snapshot = {entry: orders.find(order => order.runId === 'sheet3-demo')?.entry ?? null, warnings};
+   },
+  };
+  const responses = [3600, 3601, null].map(entry => entry === null
+   ? new Response('', {status: 503})
+   : new Response('Run ID,Username,CreatedAt,Entry\nsheet3-demo,demo,' + latest + ',' + entry));
+  const pending = responses.map(() => Promise.withResolvers());
+  const rounds = pending.map(gate => loadTaproSheetOrders(42, async url =>
+   new URL(url).searchParams.get('gid') === tapro4Gid
+    ? new Response(snapshotCsv(`sheet4-demo,demo,${latest},,`))
+    : gate.promise, refresh));
+  let warned = false;
+  for (const [index, round] of completionOrder.entries()) {
+   pending[round].resolve(responses[round]);
+   await rounds[round];
+   warned ||= round === 2;
+   assert.deepEqual(snapshot.warnings, warned ? ['TAPRO_3'] : []);
+   assert.equal(snapshot.entry, expectedEntries[index], 'latest successful TAPRO_3 entry');
+  }
+ });
+}
+
+
+test('gold plan price-pane filter keeps TAPro and honors explicit hiding', () => {
+ const code = fs.readFileSync(new URL('../src/components/replay-chart.tsx', import.meta.url), 'utf8');
+ const body = code.split('const {plots,fills,shapes,pineDrawings,pineTables}=useMemo(()=>{')[1].split('},[hiddenStudyIds')[0];
+ const filter = new Function('hiddenStudyIds', 'priceExpanded', 'clearPricePane', 'studyDrawings',
+  'studyPlots', 'studyFills', 'studyShapes', 'studyTables', ts.transpile(body));
+ const tapro = taproDrawings(parseTaproCsv(csv), parseTaproTime('2026-12-07 10:45:00'),60);
+ const pine = {indicatorId:'demo-pine',overlay:true};
+ const pane = {indicatorId:'demo-pane',overlay:false};
+ const run = (hidden, clear) => filter(new Set(hidden),false,clear,[...tapro,pine,pane],[],[],[],[]).pineDrawings;
+ assert.deepEqual(run([],true), run([],false).filter(item => item !== pine));
+ assert.deepEqual(run(['webhook-tapro'],true), [pane]);
 });

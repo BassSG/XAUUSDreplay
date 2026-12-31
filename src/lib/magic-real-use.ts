@@ -1,5 +1,5 @@
-// Real-money decision layer for the Gold Magic Card (H4 Dual-Plan).
-// Pure functions + local-only lot settings + verified per-leg stats + shared practice-leg helpers.
+// Decision layer for the Gold Magic Card (H4 Dual-Plan).
+// Pure functions + verified per-leg stats + shared leg helpers. Trade size is left to the user.
 // Never changes entry/SL/exit rules, Paper Trade, or the Codex AI request payload.
 import {brokerTimeToUtc} from './engine.ts';
 import {
@@ -20,13 +20,9 @@ const THAI_MONTHS = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.
 const SLOTS: readonly GoldPlanSlot[] = ['breakout', 'pullback'];
 
 export const GOLD_FOLLOW_MAX_BARS = 2;
-export const GOLD_LOT_STORAGE_KEY = 'xau-magic-real-use-lot-v1';
-export const GOLD_BROKER_SPEC_NOTE = 'เช็กในหน้า Specification ของโบรก';
-export const GOLD_PRACTICE_HEADING = 'ไม้ซ้อม ไม่ใช้เงินจริง';
-export const GOLD_CLOSE_MISSING_NOTE = 'ไม้ Buy ที่เข้าตามการ์ดแต่ไม่อยู่ในรายการนี้ ระบบปิดแล้ว ให้ปิดตาม';
 export const GOLD_NO_CHASE_HELD_NOTE = 'ถ้าถือไม้นี้อยู่ ให้ถือต่อตาม SL นี้ · ถ้ายังไม่ได้เข้า ไม่ต้องไล่ตาม';
 export const GOLD_TOO_CLOSE_HELD_NOTE = 'ราคาชิด SL (≤ 0.15 ATR) · ถ้าถือไม้นี้อยู่ ให้ถือต่อตาม SL นี้ · ถ้ายังไม่ได้เข้า ไม่ต้องเข้า';
-export const GOLD_REPLAY_PRACTICE_NOTE = 'โหมด Replay ถือเป็นการซ้อมทั้งหมด ไม่ออกตั๋ว';
+export const GOLD_REPLAY_NOTE = 'ดูย้อนหลัง ไม่ใช่ราคาตอนนี้';
 
 export const GOLD_LEG_STATS_SOURCE = 'backtestGoldDual ของเว็บเอง · แท่งปิด มิ.ย. 2005 ถึง 28 ธ.ค. 2026 · หักต้นทุนแล้ว';
 export const GOLD_LEG_STATS_PERIOD = 'มิ.ย. 2005–ธ.ค. 2026';
@@ -36,8 +32,6 @@ export const GOLD_TREND_BUY_REALITY_NOTE =
 export type GoldLegStatsRow = {
   key: 'trendBuy' | 'sell' | 'reversalBuy';
   label: string;
-  role: 'real' | 'practice';
-  roleLabel: string;
   trades: number;
   winPct: number;
   netR: number;
@@ -56,8 +50,6 @@ export const GOLD_LEG_STATS = {
   trendBuy: {
     key: 'trendBuy',
     label: 'Buy ตามเทรนด์ (D1 ปิดเหนือ EMA50)',
-    role: 'real',
-    roleLabel: 'ไม้จริง',
     trades: 615,
     winPct: 34.5,
     netR: 165,
@@ -70,8 +62,6 @@ export const GOLD_LEG_STATS = {
   sell: {
     key: 'sell',
     label: 'Sell',
-    role: 'practice',
-    roleLabel: 'ซ้อมเท่านั้น',
     trades: 595,
     winPct: 32.6,
     netR: -10.5,
@@ -82,8 +72,6 @@ export const GOLD_LEG_STATS = {
   reversalBuy: {
     key: 'reversalBuy',
     label: 'Buy กลับตัว',
-    role: 'practice',
-    roleLabel: 'ซ้อมเท่านั้น',
     trades: 157,
     winPct: 28,
     netR: -5.5,
@@ -107,7 +95,7 @@ export const GOLD_LEG_STATS_ROWS: readonly GoldLegStatsRow[] = [
   GOLD_LEG_STATS.reversalBuy,
 ];
 
-// --- Shared practice-leg classifier used across card, tabs, dock, chart, history, and AI copy ---
+// --- Shared leg helpers used across card, tabs, dock, chart, history, and AI copy ---
 
 export type GoldLegLike = {
   side?: 'long' | 'short' | string;
@@ -115,10 +103,7 @@ export type GoldLegLike = {
   id?: string;
 };
 
-/**
- * Single source of truth: returns true when a gold leg is practice-only (Sell or Reversal Buy).
- * Only Trend Buy (side === 'long' and not reversal) is eligible for real-money sizing/tickets.
- */
+/** Single source of truth for Sell and the reversal Buy: they are system legs and never make a copy ticket. */
 export function isGoldPracticeLeg(leg: GoldLegLike | null | undefined): boolean {
   if (!leg) return false;
   if (leg.side === 'short') return true;
@@ -127,117 +112,24 @@ export function isGoldPracticeLeg(leg: GoldLegLike | null | undefined): boolean 
   return false;
 }
 
-/** True when the leg is practice-only OR the chart is in Replay mode (Replay is always practice-only). */
+/** True when the leg has no ticket: Sell, the reversal Buy, or any leg while the chart is in Replay. */
 export function isGoldPractice(leg: GoldLegLike | null | undefined, mode: 'live' | 'replay' = 'live'): boolean {
   return mode === 'replay' || isGoldPracticeLeg(leg);
 }
 
-/** Short side label with "ซ้อม" attached whenever the leg or mode is practice-only. */
-export function goldLegSideTag(leg: GoldLegLike | null | undefined, mode: 'live' | 'replay' = 'live'): string {
-  const isShort = leg?.side === 'short';
+/** Short side name of a leg. */
+export function goldLegSideTag(leg: GoldLegLike | null | undefined): string {
+  if (leg?.side === 'short') return 'Sell';
   const isReversal = leg?.kind === 'reversal' || (typeof leg?.id === 'string' && /(?:^|-)reversal(?:-|$)/.test(leg.id));
-  if (isShort) return 'Sell (ซ้อม)';
-  if (isReversal) return 'Buy กลับตัว (ซ้อม)';
-  return mode === 'replay' ? 'Buy (ซ้อม)' : 'Buy';
+  return isReversal ? 'Buy กลับตัว' : 'Buy';
 }
 
-/** Status badge wording for tabs, docks, and history so practice legs never show green "เข้า … ได้". */
-export function goldPracticeStatusLabel(
-  leg: GoldLegLike | null | undefined,
-  status: 'ready' | 'wait' | 'open',
-  mode: 'live' | 'replay' = 'live',
-): string {
-  const practice = isGoldPractice(leg, mode);
-  if (practice) {
-    if (status === 'ready') return 'ซ้อมได้';
-    if (status === 'open') return 'ถือจำลอง (ซ้อม)';
-    return 'รอซ้อม';
-  }
+/** Status wording for tabs, docks, and history. */
+export function goldLegStatusLabel(leg: GoldLegLike | null | undefined, status: 'ready' | 'wait' | 'open'): string {
+  if (isGoldPracticeLeg(leg)) return status === 'ready' ? 'เข้าได้' : status === 'open' ? 'ถือจำลอง' : 'รอ';
   if (status === 'ready') return 'เข้า Buy ได้';
   if (status === 'open') return 'ถือต่อ';
   return 'รอ Buy';
-}
-
-// --- Local-only lot settings storage (never sent to AI or any server) ---
-
-export type GoldLotSettings = {
-  /** Risk money per 1R unit in USD. `null` means unset (never guessed). */
-  unitUsd: number | null;
-  /** Contract size in oz per 1.00 lot (default 100 oz). */
-  contractSize: number;
-  /** Broker minimum lot size (default 0.01). */
-  minLot: number;
-  /** Broker lot increment step (default 0.01). */
-  lotStep: number;
-};
-
-export const DEFAULT_GOLD_LOT_SETTINGS: GoldLotSettings = {
-  unitUsd: null,
-  contractSize: 100,
-  minLot: 0.01,
-  lotStep: 0.01,
-};
-
-type LocalStorageLike = {
-  getItem?: (key: string) => string | null;
-  setItem?: (key: string, value: string) => unknown;
-  removeItem?: (key: string) => unknown;
-};
-
-function defaultStorage(): LocalStorageLike | null {
-  try {
-    return typeof localStorage === 'undefined' ? null : localStorage;
-  } catch {
-    return null;
-  }
-}
-
-const finitePositive = (value: unknown): value is number =>
-  typeof value === 'number' && Number.isFinite(value) && value > 0;
-
-export function normalizeGoldLotSettings(raw?: Partial<GoldLotSettings> | null): GoldLotSettings {
-  return {
-    unitUsd: finitePositive(raw?.unitUsd) ? raw!.unitUsd : null,
-    contractSize: finitePositive(raw?.contractSize) ? raw!.contractSize : DEFAULT_GOLD_LOT_SETTINGS.contractSize,
-    minLot: finitePositive(raw?.minLot) ? raw!.minLot : DEFAULT_GOLD_LOT_SETTINGS.minLot,
-    lotStep: finitePositive(raw?.lotStep) ? raw!.lotStep : DEFAULT_GOLD_LOT_SETTINGS.lotStep,
-  };
-}
-
-export function readGoldLotSettings(storage: LocalStorageLike | null | undefined = defaultStorage()): GoldLotSettings {
-  try {
-    const raw = storage?.getItem?.(GOLD_LOT_STORAGE_KEY);
-    if (!raw) return {...DEFAULT_GOLD_LOT_SETTINGS};
-    const parsed = JSON.parse(raw) as Partial<GoldLotSettings> | null;
-    if (!parsed || typeof parsed !== 'object') return {...DEFAULT_GOLD_LOT_SETTINGS};
-    return normalizeGoldLotSettings(parsed);
-  } catch {
-    return {...DEFAULT_GOLD_LOT_SETTINGS};
-  }
-}
-
-export function writeGoldLotSettings(
-  settings: Partial<GoldLotSettings>,
-  storage: LocalStorageLike | null | undefined = defaultStorage(),
-): boolean {
-  try {
-    if (!storage?.setItem) return false;
-    const clean = normalizeGoldLotSettings(settings);
-    storage.setItem(GOLD_LOT_STORAGE_KEY, JSON.stringify(clean));
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export function clearGoldLotSettings(storage: LocalStorageLike | null | undefined = defaultStorage()): boolean {
-  try {
-    if (!storage?.removeItem) return false;
-    storage.removeItem(GOLD_LOT_STORAGE_KEY);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 // --- Formatting & broker calendar helpers ---
@@ -284,70 +176,16 @@ export function nextD1CloseAt(lastClosedAt: number, now: number): number {
   return next.h4 <= now - LATE ? from(now).d1 : next.d1;
 }
 
-// --- Lot sizing & copy ticket ---
+// --- Copy ticket ---
 
-export type GoldLotCalculation =
-  | {status: 'ok'; share: number; lot: number; lotText: string; risk: number}
-  | {status: 'skip'; share: number; needUnit: number; message: string}
-  | {status: 'unset'; share: number; message: string}
-  | {status: 'invalid'; share: number; message: string};
+const finitePositive = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value) && value > 0;
 
-function stepDecimals(step: number): number {
-  const text = String(step);
-  if (text.includes('e-')) return Math.min(8, Number(text.split('e-')[1]) || 2);
-  const dot = text.indexOf('.');
-  return dot < 0 ? 0 : Math.min(8, text.length - dot - 1);
-}
-
-/**
- * Pure lot calculation matching SPEC section 4 and check.mjs:
- * lot = floor_step(unit * share / (distance * contractSize))
- * risk = lot * contractSize * distance
- * if lot < minLot -> skip + needUnit = minLot * contractSize * distance / share
- */
-export function calculateGoldLot(
-  distance: number,
-  settingsInput?: Partial<GoldLotSettings> | null,
-  share: number = GOLD_DUAL.bullSlotRisk,
-): GoldLotCalculation {
-  const settings = normalizeGoldLotSettings(settingsInput);
-  if (settings.unitUsd === null) {
-    return {status: 'unset', share, message: 'กรอกเงินที่ยอมเสียต่อ 1 หน่วยเพื่อคำนวณ lot'};
-  }
-  if (!finitePositive(distance) || !finitePositive(share)) {
-    return {status: 'invalid', share, message: 'ระยะ SL ไม่ถูกต้อง ยังคำนวณ lot ไม่ได้'};
-  }
-  const {unitUsd, contractSize, minLot, lotStep} = settings;
-  const rawSteps = Math.floor((unitUsd * share) / (distance * contractSize) / lotStep + 1e-9);
-  const rawLot = rawSteps * lotStep;
-  if (rawLot < minLot - 1e-9) {
-    const needUnit = n2((minLot * contractSize * distance) / share);
-    return {
-      status: 'skip',
-      share,
-      needUnit,
-      message: `ข้ามไม้นี้ · ต้องใช้หน่วยอย่างน้อย $${formatUsd2(needUnit)}`,
-    };
-  }
-  const decimals = Math.max(stepDecimals(lotStep), stepDecimals(minLot));
-  const lot = Number(rawLot.toFixed(Math.max(2, decimals)));
-  const lotText = decimals > 0 ? lot.toFixed(decimals) : String(lot);
-  const risk = n2(lot * contractSize * distance);
-  return {status: 'ok', share, lot, lotText, risk};
-}
-
-/** Exact 4-line copy ticket format from SPEC section 5. */
-export function formatGoldCopyTicket(params: {
-  price: number;
-  stop: number;
-  lotText: string;
-  risk: number;
-  untilThai: string;
-}): string {
+/** The plan as three lines of text. How much to trade is the user's own decision, so no size is written. */
+export function formatGoldCopyTicket(params: {price: number; stop: number; untilThai: string}): string {
   return [
     `XAUUSD Buy ราคาตลาด ≈ ${formatUsd2(params.price)}`,
     `SL ${formatUsd2(params.stop)} · ไม่มี TP`,
-    `${params.lotText} lot · เสี่ยงจริง $${formatUsd2(params.risk)}`,
     `ใช้ได้ถึง ${params.untilThai} หลังจากนี้ไม่ไล่ตาม`,
   ].join('\n');
 }
@@ -363,16 +201,9 @@ export type MagicRealUseInput = {
   marketOpen?: boolean;
   mode?: 'live' | 'replay';
   now: number;
-  lotSettings?: Partial<GoldLotSettings> | null;
 };
 
-export type GoldEntryLotState =
-  | 'ready'
-  | 'skip'
-  | 'unset'
-  | 'quote_not_live'
-  | 'market_closed'
-  | 'replay';
+export type GoldTicketState = 'ready' | 'quote_not_live' | 'market_closed' | 'replay';
 
 export type GoldActionableEntry = {
   id: string;
@@ -395,9 +226,8 @@ export type GoldActionableEntry = {
   riskR: number;
   distance?: number;
   minStopDistance: number;
-  lotState: GoldEntryLotState;
-  lot?: GoldLotCalculation;
-  lotNotice?: string;
+  ticketState: GoldTicketState;
+  notice?: string;
   canCopyTicket: boolean;
   ticketText?: string;
   ticketBlockReason?: string;
@@ -453,54 +283,13 @@ export type GoldD1Distance = {
   summary: string;
 };
 
-export type GoldPracticeOptionItem = {
-  id: string;
-  slot: GoldPlanSlot;
-  slotLabel: string;
-  kind: MagicEdgePlanOption['kind'];
-  side: MagicEdgePlanOption['side'];
-  sideTag: string;
-  label: string;
-  status: MagicEdgePlanOption['status'];
-  statusLabel: string;
-  entry: number;
-  stop: number;
-  target?: number;
-  estimate: boolean;
-  condition: string;
-};
-
-export type GoldPracticePositionItem = {
-  id: string;
-  slot: GoldPlanSlot;
-  slotLabel: string;
-  kind: MagicEdgeSystemPosition['kind'];
-  side: MagicEdgeSystemPosition['side'];
-  sideTag: string;
-  label: string;
-  statusLabel: string;
-  openedAt: number;
-  openedAtThai: string;
-  entry: number;
-  stop: number;
-  target?: number;
-  barsSinceOpen: number;
-};
-
-export type GoldPracticeSection = {
-  heading: string;
-  options: GoldPracticeOptionItem[];
-  positions: GoldPracticePositionItem[];
-  hasAny: boolean;
-};
-
 export type GoldSlotShow =
   | 'สัญญาณสด'
   | 'ตามได้'
   | 'รอเปิดแท่ง'
   | 'ถือต่ออย่างเดียว'
   | 'ชิด SL'
-  | 'ไม้ซ้อม'
+  | 'ไม้ระบบ'
   | 'ไม่มีไม้';
 
 export type GoldSlotSummary = {
@@ -514,11 +303,10 @@ export type GoldSlotSummary = {
 
 export type GoldNewTradeDecision = {
   rule: 1 | 2 | 3 | 4 | 5 | 6;
-  /** Display badge (in Replay, rules 2/3 switch to "ซ้อม Buy ได้" so it never looks like real money). */
   badge: string;
   /** Canonical rule badge from SPEC section 1 table. */
-  canonicalBadge: 'พัก' | 'เข้า Buy ได้' | 'รอ Buy' | 'ยังไม่เปิดไม้ใหม่' | 'ยังไม่มีไม้เงินจริง';
-  tone: 'no' | 'wait' | 'go' | 'practice';
+  canonicalBadge: 'พัก' | 'เข้า Buy ได้' | 'รอ Buy' | 'ยังไม่เปิดไม้ใหม่' | 'ยังไม่เข้า Buy';
+  tone: 'no' | 'wait' | 'go';
   message: string;
   entries: GoldActionableEntry[];
   pendingOpenEntries: GoldPendingOpenEntry[];
@@ -534,8 +322,6 @@ export type MagicRealUseView = {
   newTrade: GoldNewTradeDecision;
   d1Distance?: GoldD1Distance;
   heldPositions: GoldHeldPosition[];
-  closeMissingNote?: string;
-  practice: GoldPracticeSection;
   slots: Record<GoldPlanSlot, GoldSlotSummary>;
   stats: typeof GOLD_LEG_STATS;
 };
@@ -580,9 +366,9 @@ function emptySlots(): Record<GoldPlanSlot, GoldSlotSummary> {
 }
 
 /**
- * Pure evaluator for the real-money Gold Magic Card.
+ * Pure evaluator for the Gold Magic Card.
  * Applies SPEC rules 1–6 in priority order, tracks held Trend Buy positions even when D1 flips down,
- * isolates Sell & Reversal Buy into practice-only, and enforces live-quote/market-open/unit-set gates.
+ * keeps tickets for the trend Buy only, and enforces live-quote/market-open gates.
  */
 export function evaluateMagicRealUse(input: MagicRealUseInput): MagicRealUseView {
   const mode = input.mode ?? 'live';
@@ -591,23 +377,16 @@ export function evaluateMagicRealUse(input: MagicRealUseInput): MagicRealUseView
   const isMarketOpen = input.marketOpen !== undefined ? input.marketOpen : quoteStatus !== 'closed';
   const isQuoteLive = !isReplay && quoteStatus === 'live' && isMarketOpen;
   const quoteBlockReason = isReplay
-    ? GOLD_REPLAY_PRACTICE_NOTE
+    ? GOLD_REPLAY_NOTE
     : !isMarketOpen
-      ? 'ตลาดปิดอยู่ ยังไม่คำนวณ lot และไม่ออกตั๋ว'
+      ? 'ตลาดปิดอยู่'
       : quoteStatus !== 'live'
-        ? 'ราคายังไม่สด ยังไม่คำนวณ lot และไม่ออกตั๋ว'
+        ? 'ราคายังไม่สด'
         : undefined;
 
   const slots = emptySlots();
-  const emptyPractice: GoldPracticeSection = {
-    heading: GOLD_PRACTICE_HEADING,
-    options: [],
-    positions: [],
-    hasAny: false,
-  };
-
   // Rule 1: Missing plan or incomplete data (`state === 'data'`).
-  // Must NEVER show held positions or "ระบบปิดแล้ว ให้ปิดตาม" sentence.
+  // Must NEVER show held positions.
   const plan = input.plan;
   if (!plan || plan.state === 'data') {
     return {
@@ -621,78 +400,30 @@ export function evaluateMagicRealUse(input: MagicRealUseInput): MagicRealUseView
         badge: 'พัก',
         canonicalBadge: 'พัก',
         tone: 'no',
-        message: 'ข้อมูลไม่ครบ อย่าเพิ่งเปิดหรือปิดไม้ตามการ์ด',
+        message: 'ข้อมูลไม่ครบ ยังไม่มีแผน',
         entries: [],
         pendingOpenEntries: [],
         tooCloseSlots: [],
       },
       heldPositions: [],
-      practice: emptyPractice,
       slots,
       stats: GOLD_LEG_STATS,
     };
   }
 
   const price = finitePositive(input.price) ? input.price : undefined;
-  const settings = normalizeGoldLotSettings(input.lotSettings);
   const minStopDistance = real(plan.h4Atr14) && plan.h4Atr14 > 0 ? GOLD_DUAL.minRiskAtr * plan.h4Atr14 : 0;
   const d1Distance = buildD1Distance(plan, price, input.now);
 
   const planOptions = Array.isArray(plan.options) ? plan.options : [];
   const sysPositions = Array.isArray(plan.systemPositions) ? plan.systemPositions : [];
 
-  // Partition practice items (Sell + Reversal Buy) into the folded practice section.
-  const practiceOptions: GoldPracticeOptionItem[] = planOptions
-    .filter(opt => isGoldPracticeLeg(opt))
-    .map(opt => ({
-      id: opt.id,
-      slot: opt.slot,
-      slotLabel: slotLabelOf(opt.slot),
-      kind: opt.kind,
-      side: opt.side,
-      sideTag: goldLegSideTag(opt, mode),
-      label: opt.label,
-      status: opt.status,
-      statusLabel: goldPracticeStatusLabel(opt, opt.status, mode),
-      entry: opt.entry,
-      stop: opt.stop,
-      ...(opt.exit.kind === 'tp' ? {target: opt.exit.target} : {}),
-      estimate: opt.estimate,
-      condition: opt.condition,
-    }));
-
-  const practicePositions: GoldPracticePositionItem[] = sysPositions
-    .filter(pos => isGoldPracticeLeg(pos))
-    .map(pos => ({
-      id: pos.id,
-      slot: pos.slot,
-      slotLabel: slotLabelOf(pos.slot),
-      kind: pos.kind,
-      side: pos.side,
-      sideTag: goldLegSideTag(pos, mode),
-      label: pos.label,
-      statusLabel: goldPracticeStatusLabel(pos, 'open', mode),
-      openedAt: pos.openedAt,
-      openedAtThai: formatThaiShortDateTime(pos.openedAt),
-      entry: pos.entry,
-      stop: pos.stop,
-      ...(pos.exit.kind === 'tp' ? {target: pos.exit.target} : {}),
-      barsSinceOpen: pos.barsSinceOpen,
-    }));
-
-  for (const pos of practicePositions) {
-    slots[pos.slot] = {slot: pos.slot, show: 'ไม้ซ้อม', barsSinceOpen: pos.barsSinceOpen};
+  // Sell and the reversal Buy keep their slot busy but never make a ticket.
+  for (const pos of sysPositions) {
+    if (isGoldPracticeLeg(pos)) slots[pos.slot] = {slot: pos.slot, show: 'ไม้ระบบ', barsSinceOpen: pos.barsSinceOpen};
   }
 
-  const practice: GoldPracticeSection = {
-    heading: GOLD_PRACTICE_HEADING,
-    options: practiceOptions,
-    positions: practicePositions,
-    hasAny: practiceOptions.length > 0 || practicePositions.length > 0,
-  };
-
-  // Helper to construct a Rule 2 actionable entry with all live/market/unit gates applied.
-  // Uses displayed 2-decimal SL ("SL ที่โชว์" in SPEC section 4) so lot and actual risk match the ticket.
+  // Helper to construct a Rule 2 actionable entry with all live/market gates applied.
   const makeActionableEntry = (params: {
     id: string;
     slot: GoldPlanSlot;
@@ -712,51 +443,19 @@ export function evaluateMagicRealUse(input: MagicRealUseInput): MagicRealUseView
     const stopInstruction = `ตั้ง SL ที่ ${formatUsd2(shownStop)} · ไม่มี TP`;
     const invalidationText = `ชน SL ที่ ${formatUsd2(shownStop)} · เลย ${untilThai} ไม่ไล่ราคา`;
 
-    let lotState: GoldEntryLotState;
-    let lot: GoldLotCalculation | undefined;
-    let lotNotice: string | undefined;
-    let canCopyTicket = false;
+    let ticketState: GoldTicketState = 'ready';
+    let notice: string | undefined;
     let ticketText: string | undefined;
-    let ticketBlockReason: string | undefined;
-
     if (isReplay) {
-      lotState = 'replay';
-      lotNotice = GOLD_REPLAY_PRACTICE_NOTE;
-      ticketBlockReason = GOLD_REPLAY_PRACTICE_NOTE;
+      ticketState = 'replay';
+      notice = GOLD_REPLAY_NOTE;
     } else if (!isMarketOpen) {
-      lotState = 'market_closed';
-      lotNotice = 'ตลาดปิดอยู่ ยังไม่คำนวณ lot และไม่ออกตั๋ว';
-      ticketBlockReason = lotNotice;
+      ticketState = 'market_closed';
+      notice = 'ตลาดปิดอยู่';
     } else if (quoteStatus !== 'live' || price === undefined) {
-      lotState = 'quote_not_live';
-      lotNotice = 'ราคายังไม่สด ยังไม่คำนวณ lot และไม่ออกตั๋ว';
-      ticketBlockReason = lotNotice;
-    } else if (settings.unitUsd === null) {
-      lotState = 'unset';
-      lotNotice = 'กรอกเงินที่ยอมเสียต่อ 1 หน่วยเพื่อคำนวณ lot และคัดลอกแผน';
-      ticketBlockReason = lotNotice;
-    } else {
-      lot = calculateGoldLot(distance!, settings, params.riskR);
-      if (lot.status === 'ok') {
-        lotState = 'ready';
-        canCopyTicket = true;
-        ticketText = formatGoldCopyTicket({
-          price,
-          stop: shownStop,
-          lotText: lot.lotText,
-          risk: lot.risk,
-          untilThai,
-        });
-      } else if (lot.status === 'skip') {
-        lotState = 'skip';
-        lotNotice = lot.message;
-        ticketBlockReason = lot.message;
-      } else {
-        lotState = 'unset';
-        lotNotice = lot.message;
-        ticketBlockReason = lot.message;
-      }
-    }
+      ticketState = 'quote_not_live';
+      notice = 'ราคายังไม่สด';
+    } else ticketText = formatGoldCopyTicket({price, stop: shownStop, untilThai});
 
     return {
       id: params.id,
@@ -779,12 +478,10 @@ export function evaluateMagicRealUse(input: MagicRealUseInput): MagicRealUseView
       riskR: params.riskR,
       ...(distance !== undefined ? {distance} : {}),
       minStopDistance: n2(minStopDistance),
-      lotState,
-      ...(lot ? {lot} : {}),
-      ...(lotNotice ? {lotNotice} : {}),
-      canCopyTicket,
+      ticketState,
+      ...(notice ? {notice, ticketBlockReason: notice} : {}),
+      canCopyTicket: Boolean(ticketText),
       ...(ticketText ? {ticketText} : {}),
-      ...(ticketBlockReason ? {ticketBlockReason} : {}),
     };
   };
 
@@ -900,8 +597,8 @@ export function evaluateMagicRealUse(input: MagicRealUseInput): MagicRealUseView
       quoteBlockReason,
       newTrade: {
         rule: 6,
-        badge: 'ยังไม่มีไม้เงินจริง',
-        canonicalBadge: 'ยังไม่มีไม้เงินจริง',
+        badge: 'ยังไม่เข้า Buy',
+        canonicalBadge: 'ยังไม่เข้า Buy',
         tone: 'no',
         message: d1Distance?.summary ?? 'D1 ยังไม่ปิดเหนือ EMA50',
         entries: [],
@@ -910,8 +607,6 @@ export function evaluateMagicRealUse(input: MagicRealUseInput): MagicRealUseView
       },
       d1Distance,
       heldPositions,
-      closeMissingNote: GOLD_CLOSE_MISSING_NOTE,
-      practice,
       slots,
       stats: GOLD_LEG_STATS,
     };
@@ -931,7 +626,7 @@ export function evaluateMagicRealUse(input: MagicRealUseInput): MagicRealUseView
         stop: opt.stop,
         stopInstruction: `SL ประมาณ ${formatUsd2(opt.stop)} · ไม่มี TP`,
         riskR: GOLD_DUAL.bullSlotRisk,
-        message: 'เข้าเมื่อแท่ง 4 ชม. ถัดไปเปิด · ยังไม่ออกตั๋ว',
+        message: 'เข้าเมื่อแท่ง 4 ชม. ถัดไปเปิด',
       });
       slots[opt.slot] = {slot: opt.slot, show: 'รอเปิดแท่ง', stop: n2(opt.stop)};
       continue;
@@ -1009,13 +704,11 @@ export function evaluateMagicRealUse(input: MagicRealUseInput): MagicRealUseView
     const first = actionableEntries[0];
     const parts: string[] = [];
     if (actionableEntries.length === 2) {
-      parts.push('เข้าได้ 2 ช่อง (แยกใบละ ½ หน่วย)');
+      parts.push('เข้าได้ 2 ช่อง');
     } else {
       parts.push(`ถึง ${first.untilThai}`);
       parts.push(`SL ${formatUsd2(first.stop)}`);
-      if (first.lot?.status === 'ok') parts.push(`${first.lot.lotText} lot`);
-      else if (first.lot?.status === 'skip') parts.push('ข้ามไม้นี้');
-      else if (first.lotNotice) parts.push(first.lotNotice);
+      if (first.notice) parts.push(first.notice);
     }
     return {
       mode,
@@ -1025,9 +718,9 @@ export function evaluateMagicRealUse(input: MagicRealUseInput): MagicRealUseView
       quoteBlockReason,
       newTrade: {
         rule: 2,
-        badge: isReplay ? 'ซ้อม Buy ได้' : 'เข้า Buy ได้',
+        badge: 'เข้า Buy ได้',
         canonicalBadge: 'เข้า Buy ได้',
-        tone: isReplay ? 'practice' : 'go',
+        tone: 'go',
         message: parts.join(' · '),
         entries: actionableEntries,
         pendingOpenEntries,
@@ -1035,8 +728,6 @@ export function evaluateMagicRealUse(input: MagicRealUseInput): MagicRealUseView
       },
       d1Distance,
       heldPositions,
-      closeMissingNote: GOLD_CLOSE_MISSING_NOTE,
-      practice,
       slots,
       stats: GOLD_LEG_STATS,
     };
@@ -1052,18 +743,16 @@ export function evaluateMagicRealUse(input: MagicRealUseInput): MagicRealUseView
       quoteBlockReason,
       newTrade: {
         rule: 3,
-        badge: isReplay ? 'ซ้อม Buy ได้' : 'เข้า Buy ได้',
+        badge: 'เข้า Buy ได้',
         canonicalBadge: 'เข้า Buy ได้',
-        tone: isReplay ? 'practice' : 'go',
-        message: 'เข้าเมื่อแท่ง 4 ชม. ถัดไปเปิด · ยังไม่ออกตั๋ว',
+        tone: 'go',
+        message: 'เข้าเมื่อแท่ง 4 ชม. ถัดไปเปิด',
         entries: [],
         pendingOpenEntries,
         tooCloseSlots,
       },
       d1Distance,
       heldPositions,
-      closeMissingNote: GOLD_CLOSE_MISSING_NOTE,
-      practice,
       slots,
       stats: GOLD_LEG_STATS,
     };
@@ -1096,8 +785,6 @@ export function evaluateMagicRealUse(input: MagicRealUseInput): MagicRealUseView
       },
       d1Distance,
       heldPositions,
-      closeMissingNote: GOLD_CLOSE_MISSING_NOTE,
-      practice,
       slots,
       stats: GOLD_LEG_STATS,
     };
@@ -1105,8 +792,8 @@ export function evaluateMagicRealUse(input: MagicRealUseInput): MagicRealUseView
 
   // Rule 5: D1 up, both slots occupied and past follow window (or blocked by too-close SL).
   const rule5Message = tooCloseSlots.length > 0
-    ? `ดูแลไม้ที่ถืออยู่ · ${tooCloseSlots[0].reason}`
-    : 'ดูแลไม้ที่ถืออยู่';
+    ? `รออย่างน้อย 1 ช่องปิดก่อน · ${tooCloseSlots[0].reason}`
+    : 'รออย่างน้อย 1 ช่องปิดก่อน';
   return {
     mode,
     isReplay,
@@ -1125,8 +812,6 @@ export function evaluateMagicRealUse(input: MagicRealUseInput): MagicRealUseView
     },
     d1Distance,
     heldPositions,
-    closeMissingNote: GOLD_CLOSE_MISSING_NOTE,
-    practice,
     slots,
     stats: GOLD_LEG_STATS,
   };

@@ -87,8 +87,8 @@ test('a mixed group names every status it stands for and sits on its newest pres
   assert.deepEqual(values(markup, 'data-history-ordinal'), ['3']);
   assert.deepEqual(values(markup, 'data-history-tally'), ['PASS 1 · WAIT 1 · REJECT 1']);
   assert.deepEqual(labels(markup), ['3 ครั้ง ●1 ●1 ●1']);
-  assert.match(markup, /<tspan fill="#86efac">●1<\/tspan>/);
-  assert.match(markup, /<tspan fill="#ffa8af">●1<\/tspan>/);
+  assert.equal((markup.match(/<tspan fill="#94a3b8">●1<\/tspan>/g) ?? []).length, 3);
+  assert.doesNotMatch(markup, /#86efac|#ffa8af|#f3d082/);
   assert.match(markup, /aria-label="[^"]*3 ครั้ง · PASS 1 · WAIT 1 · REJECT 1 · ล่าสุด #3 REJECT/);
   assert.match(markup, /<rect [^>]*stroke="#94a3b8"/, 'no single status colours a mixed badge');
 });
@@ -258,4 +258,11 @@ test('the input pins are left untouched', () => {
   group(at(pins), screens[0], {selectedId: 'p2'});
   render(pins, {selectedId: 'p2'});
   assert.deepEqual(pins, copy);
+});
+
+test('a saved PASS pin keeps its historical status but has a gray outline', () => {
+  const markup = render([pin(1, 300, 'PASS')]);
+  assert.deepEqual(values(markup, 'data-history-status'), ['PASS']);
+  assert.match(markup, /<rect [^>]*stroke="#94a3b8"/);
+  assert.doesNotMatch(markup, /#86efac/);
 });

@@ -5,12 +5,13 @@ import {createServer} from 'vite';
 import {enterCodexPairState} from '../src/lib/use-codex-opinion.ts';
 
 // Renders the real cards: a phone keeps them collapsed in a slim bar, which is where a dropped connection leaves the trader.
-let vite, EdgeCard, ZoneCard, render;
+let vite, EdgeCard, ZoneCard, GoldTickets, render;
 before(async () => {
   vite = await createServer({configFile: false, root: fileURLToPath(new URL('..', import.meta.url)), logLevel: 'error', appType: 'custom',
     optimizeDeps: {noDiscovery: true, include: []}, server: {middlewareMode: true, watch: null, ws: false, hmr: false}});
   EdgeCard = (await vite.ssrLoadModule('/src/components/magic-edge-layer.tsx')).MagicEdgeCard;
   ZoneCard = (await vite.ssrLoadModule('/src/components/magic-layer.tsx')).MagicCard;
+  GoldTickets = (await vite.ssrLoadModule('/src/components/magic-gold-card.tsx')).GoldTickets;
   render = (await import('react-dom/server')).renderToStaticMarkup;
 });
 after(() => vite?.close());
@@ -27,16 +28,20 @@ function buttons(node, found = []) {
   }
   return found;
 }
+function problem(node) {
+  if (Array.isArray(node)) return node.map(problem).find(Boolean);
+  return node?.type?.name === 'CodexProblem' ? node : node?.props && problem(node.props.children);
+}
 const shared = {pinned: false, narrow: true, style: {}};
 
-function gold(phase, collapsed = true) {
+function gold(phase, collapsed = true, plan) {
   const card = {asks: 0, notes: []};
   const answer = {value: {headline: 'คำตอบ', summary: 'สรุป', watch: [], caution: ''}, model: 'Sol', seconds: 3, requestId: 'XAU-AABB1122'};
   let state = {viewId: 1, key: 'k', seq: 1, phase, error: phase === 'failed' ? offline : undefined, showRules: false, answer: phase === 'done' ? answer : undefined};
   card.element = narrow => {
     const codex = {state, stale: false, busy: false, ask: () => { card.asks++; }, showRules() {},
       openPair: note => { card.notes.push(note); state = enterCodexPairState(state, note); }};
-    const edge = {view: {id: 1, phase: 'ready', collapsed, hidden: false}, plan: {state: 'off', votes: 1, trigger: 2000, trendUp: false}, codex, close() {}, toggleCollapsed() {}, toggleHidden() {}};
+    const edge = {view: {id: 1, phase: 'ready', collapsed, hidden: false}, plan: plan ?? {state: 'off', votes: 1, trigger: 2000, trendUp: false}, codex, close() {}, toggleCollapsed() {collapsed = !collapsed;}, toggleHidden() {}};
     return EdgeCard({...shared, narrow: narrow ?? true, time: String, magic: {plan: {edge}, onPin() {}, onRun() {}}});
   };
   return card;
@@ -56,11 +61,20 @@ for (const [name, make] of [['gold', gold], ['zone', zone]]) {
   test(name + ' phone bar: pairing stays reachable after the connection drops, and pressing it opens the form', () => {
     const card = make('failed'), html = render(card.element());
     assert.match(html, /magic-dock/);
-    assert.match(html, new RegExp(offline));
-    const found = buttons(card.element()), pair = found.find(isPairButton);
+    if (name === 'gold') {
+      assert.doesNotMatch(html, new RegExp(offline));
+      buttons(card.element()).find(props => props['aria-label'] === 'ดูรายละเอียดแผน').onClick();
+      assert.match(render(card.element()), new RegExp(offline));
+    } else {
+      assert.match(html, new RegExp(offline));
+    }
+    const found = buttons(card.element());
+    const failure = problem(card.element());
+    const pair = name === 'gold' ? {onClick: () => failure.props.onPairMode()} : found.find(isPairButton);
     assert.ok(pair, 'the bar must offer pairing');
     // The connection coming back changes nothing here, so the older way on must work too.
-    found.find(props => props.children === 'ลองใหม่').onClick();
+    if (name === 'gold') failure.props.onAsk();
+    else found.find(props => props.children === 'ลองใหม่').onClick();
     assert.equal(card.asks, 1);
 
     pair.onClick({type: 'click', target: {}});
@@ -110,4 +124,31 @@ test('gold phone bar: a paired device that is waiting or answered is not asked t
     assert.match(render(card.element()), /magic-dock/);
     assert.equal(buttons(card.element()).some(isPairButton), false, phase);
   }
+});
+
+test('opened Sell and reversal Buy are folded inside gold details with the supplied levels and bar counts', () => {
+  const openedAt = Date.parse('2026-12-03T14:00:00Z') / 1000;
+  const position = {slot: 'breakout', entry: 3800.55, stop: 3840.21, openedAt, barsSinceOpen: 3};
+  const systemPositions = [
+    {...position, id: 'sell-unique', kind: 'breakout', side: 'short', exit: {kind: 'tp', target: 3700.09}},
+    {...position, id: 'reversal-unique', kind: 'reversal', side: 'long', stop: 3780, barsSinceOpen: 0, exit: {kind: 'trail'}},
+  ];
+  const plan = {state: 'open', options: [], systemPositions};
+  const card = gold('done', true, plan);
+  assert.doesNotMatch(render(card.element()), /data-gold-system-positions|sell-unique|reversal-unique/);
+  buttons(card.element()).find(props => props['aria-label'] === 'ดูรายละเอียดแผน').onClick();
+  const html = render(card.element());
+  assert.match(html, /<details class="magic-gold-held magic-system-positions" data-gold-system-positions="true">/);
+  assert.match(html, /sell-unique.*3,800\.55.*SL 3,840\.21.*TP 3,700\.09.*แท่ง H4 ที่ปิดหลังเปิดแผน 3/);
+  assert.match(html, /reversal-unique.*Buy กลับตัว.*SL 3,780\.00.*ไม่มี TP.*แท่ง H4 ที่ปิดหลังเปิดแผน 0/);
+  assert.doesNotMatch(html, /ซ้อม|เงินจริง|ไม้ที่ถือ|lot/);
+});
+
+test('a stale Buy ticket labels its retained stop as reference only', () => {
+  const entry = {id: 'stale', slotLabel: 'ช่องย่อ', show: 'สัญญาณสด', stop: 4201.5,
+    until: 200, untilThai: '20:00', ticketState: 'quote_not_live', notice: 'ราคายังไม่สด'};
+  const html = render(GoldTickets({answer: {entries: [entry]}, real: {newTrade: {pendingOpenEntries: [], tooCloseSlots: []}},
+    now: 100, mode: 'live'}));
+  assert.match(html, /ระดับอ้างอิง.*SL อ้างอิง.*4,201\.50.*ราคายังไม่สด/);
+  assert.doesNotMatch(html, /สัญญาณสด|ตั้ง SL|คัดลอกแผน/);
 });

@@ -5,24 +5,11 @@ import type {DeskChartLine} from '../lib/desk-watch-brief';
 const clock = new Intl.DateTimeFormat('th-TH', {
   timeZone: 'Asia/Bangkok', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
 });
-const statusColor: Record<string, string> = {
-  PASS: '#86efac', WAIT: '#f3d082', REJECT: '#ffa8af', 'NO-TRADE': '#cbd5e1', PRACTICE: '#a8b3c2',
+const historyInk = '#94a3b8';
+const lineDash: Record<DeskChartLine['kind'], string> = {
+  watch: '6 4', barrier: '2 4', frame: '3 4', target: '5 4',
+  stop: '5 4', 'entry-zone': '4 3', reference: '1 4',
 };
-/** Outline of a badge that stands for presses with different statuses, so no single status colours it. */
-const mixedColor = '#94a3b8';
-const lineStyle: Record<DeskChartLine['kind'], {stroke: string; dash?: string}> = {
-  watch: {stroke: '#e5c688', dash: '6 4'},
-  barrier: {stroke: '#7fd4c8', dash: '2 4'},
-  frame: {stroke: '#d6b36a', dash: '3 4'},
-  target: {stroke: '#7fd4c8', dash: '5 4'},
-  stop: {stroke: '#ff9aa2', dash: '5 4'},
-  'entry-zone': {stroke: '#86b9ff', dash: '4 3'},
-  reference: {stroke: '#94a3b8', dash: '1 4'},
-};
-function lineColor(line: DeskChartLine) {
-  if (line.kind === 'watch') return line.tone === 'long' ? '#86d8c4' : line.tone === 'short' ? '#ffa8af' : '#e5c688';
-  return lineStyle[line.kind].stroke;
-}
 
 /**
  * Numbered pins bound to saved bar times, in one row: presses on one bar or close
@@ -58,7 +45,7 @@ export function ChartHistoryPins({pins, selectedId, width, height, rightInset, k
   const groups = groupHistoryPins(points, {compact, left, right: width - rightInset - 4, selectedId});
   return <g className="chart-history-pins" data-history-pins>
     {groups.map(({latest, anchor, anchorX, ids, count, tally, label, selected, badgeX, badgeW}) => {
-      const color = tally.length > 1 ? mixedColor : statusColor[latest.status] ?? '#f3d082';
+      const color = historyInk;
       const fullLabel = '#' + latest.ordinal + ' ' + deskHistoryStatusText(latest.status) + ' ' + clock.format(latest.anchorTime * 1000);
       const statuses = tally.map(item => deskHistoryStatusText(item.status) + ' ' + item.count).join(' · ');
       const groupLabel = count + ' ครั้ง · ' + statuses + ' · ล่าสุด ' + fullLabel;
@@ -92,7 +79,7 @@ export function ChartHistoryPins({pins, selectedId, width, height, rightInset, k
           strokeWidth={selected ? 2 : 1.2} strokeOpacity={selected ? 1 : 0.82}/>
         <text x={centerX} y={badgeY + badgeH / 2 + 0.5} textAnchor="middle" dominantBaseline="central"
           fill="#e2e8f0" fontSize={compact ? 9.5 : 10.5} fontWeight={700} style={{pointerEvents: 'none'}}>
-          {label.map((part, index) => <tspan key={index} fill={part.status && statusColor[part.status]}>{part.text}</tspan>)}</text>
+          {label.map((part, index) => <tspan key={index} fill={part.status ? historyInk : undefined}>{part.text}</tspan>)}</text>
       </g>;
     })}
   </g>;
@@ -126,23 +113,23 @@ export function ChartHistoryOverlayMarks({overlay, width, height, rightInset, yA
     pointerEvents="none" aria-label="เส้นและระดับจากประวัติ ปุ่มวิเศษ ณ ตอนกด">
     <title>{'ประวัติ ณ ตอนกด · ' + overlay.title}</title>
     {placed.map(({line, top, bottom, zone}, index) => {
-      const color = lineColor(line);
-      const style = lineStyle[line.kind];
+      const color = historyInk;
+      const dash = lineDash[line.kind];
       if (zone) {
         const y = Math.max(0, top), end = Math.min(height, bottom);
         return <rect key={'history-zone-' + index} data-history-overlay-line={line.kind}
           data-low={line.low} data-high={line.high}
           x={8} y={y} width={Math.max(8, right - 8)} height={Math.max(1, end - y)}
           fill={color} fillOpacity={0.08} stroke={color} strokeOpacity={0.55}
-          strokeDasharray={style.dash} strokeWidth={1.1}/>;
+          strokeDasharray={dash} strokeWidth={1.1}/>;
       }
       return <line key={'history-line-' + index} data-history-overlay-line={line.kind}
         data-low={line.low} data-high={line.high}
         x1={8} x2={right} y1={top} y2={top} stroke={color} strokeOpacity={0.68}
-        strokeDasharray={style.dash} strokeWidth={1.15}/>;
+        strokeDasharray={dash} strokeWidth={1.15}/>;
     })}
     {labels.map(({line, labelY}, index) => <text key={'history-label-' + index}
-      data-history-overlay-label={line.kind} x={10} y={labelY} fill={lineColor(line)} fontSize={9.5} fontWeight={600}
+      data-history-overlay-label={line.kind} x={10} y={labelY} fill={historyInk} fontSize={9.5} fontWeight={600}
       paintOrder="stroke" stroke="#10151d" strokeWidth={3}>{'ประวัติ · ' + line.label}</text>)}
     <text x={right} y={Math.max(14, height - 6)} textAnchor="end" fill="#cbd5e1" fontSize={9.5} fontWeight={600}
       paintOrder="stroke" stroke="#10151d" strokeWidth={3}>
