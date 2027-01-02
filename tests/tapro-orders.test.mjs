@@ -96,7 +96,7 @@ test('webhook drawings keep entry, SL, TP and the order state on the chart',()=>
  const rows=parseTaproCsv(csv);
  const at1045=parseTaproTime('2026-12-07 10:45:00');
  const drawings=taproDrawings(rows.map(order=>order.runId==='RUN-WAIT'?{...order,orderType:'limit'}:order),at1045,60);
- assert.equal(drawings.length,13,'two active tickets (risk, reward, entry, three tags) and one closed-history label');
+ assert.equal(drawings.length,12,'two active tickets (risk, reward, entry and three tags); the closed ticket adds nothing');
  const waitKey=encodeURIComponent(orderKey(rows[0]));
  const risk=drawings.find(item=>item.id===`webhook-${waitKey}-sl-box`);
  const reward=drawings.find(item=>item.id===`webhook-${waitKey}-tp-box`);
@@ -137,28 +137,24 @@ test('webhook drawings keep entry, SL, TP and the order state on the chart',()=>
  assert.equal(drawings.filter(item=>item.kind==='line').length,2);
  assert.equal(drawings.find(item=>item.id===`webhook-${waitKey}-entry`)?.width,2.5,'WAIT entry is a thicker dashed line');
  assert.equal(drawings.find(item=>item.id===`webhook-${liveKey}-entry`)?.width,3,'LIVE entry is a thicker solid line');
- const closedKey=encodeURIComponent(orderKey(rows[3]));
- const closed=drawings.find(item=>item.id===`webhook-${closedKey}-closed`);
- assert.ok(closed);
- assert.equal(closed.kind,'label');
- assert.match(closed.text,/TP/);
- assert.doesNotMatch(closed.text,/model-b|gpt-6\.1/i,'closed labels must not expose username or model');
- assert.equal(closed.x,parseTaproTime('2026-12-07 09:30:00')*1000);
+ assert.equal(drawings.some(item=>item.id.endsWith('-closed')),false,'closed orders do not add historical chart labels');
+ assert.equal(drawings.filter(item=>item.kind==='label'&&item.style==='style_label_left').length,6,
+  'WAIT/LIVE order price tags remain on the chart');
 });
 
-for (const [state, outcome] of [['TP', 'WIN'], ['SL', 'LOSS']]) {
- test('TAPro closed ' + state + ' label uses the exit timestamp as bar time',()=>{
+for (const [state, outcome, side] of [['TP', 'WIN','SELL'], ['SL', 'LOSS','SELL'], ['TP','WIN','BUY'], ['SL','LOSS','BUY']]) {
+ test('TAPro closed ' + state + ' ' + side + ' order draws no historical chart label',()=>{
   const exitAt='2026-12-07 09:30:00';
   const [order]=parseTaproCsv([header,
-   'RUN-CLOSED,model-b,2026-12-07 09:00:00,XAU/USD,daytrade,model,3650,3640,3670,Triggered,' +
-    (state==='TP'?'TP1':'SL') + ',' + outcome + ',,2026-12-07 09:00:00,' + exitAt,
+   'RUN-CLOSED-'+side+'-'+state+',model-b,2026-12-07 09:00:00,XAU/USD,daytrade,model,3650,'+(side==='BUY'?'3640':'3670')+','+(side==='BUY'?'3670':'3630')+',Triggered,' +
+    (state==='TP'?'TP1':'SL') + ',' + outcome + ',,2026-12-07 09:00:00,' + exitAt + ',' + side + ' LIMIT',
   ].join('\n'));
-  const label=taproDrawings([order],parseTaproTime('2026-12-07 09:35:00'),60)
-   .find(item=>item.id.endsWith('-closed'));
-  assert.ok(label);
-  assert.ok(label.text.startsWith(state));
-  assert.equal(label.x,parseTaproTime(exitAt)*1000);
-  assert.equal(label.xloc,'bar_time',state+' label xloc');
+  assert.equal(order.side,side);
+  assert.equal(order.exitTriggeredAt,parseTaproTime(exitAt));
+  const drawings=taproDrawings([order],parseTaproTime('2026-12-07 09:35:00'),60);
+  assert.equal(drawings.some(item=>item.id.endsWith('-closed')),false);
+  assert.equal(drawings.some(item=>item.kind==='label'&&/^(?:SL|TP) · (?:BUY|SELL)$/.test(item.text)),false);
+  assert.equal(drawings.length,0,'closed BUY/SELL orders produce no chart drawing');
  });
 }
 
@@ -385,13 +381,13 @@ test('Replay TAPro uses the revealed base-bar close and ignores future WAIT/LIVE
 
  const afterClose=mergeTaproOrders(snapshot,future,nextBaseCutoff);
  const drawingsAfterClose=taproDrawings(afterClose,nextBaseCutoff,300);
- assert.ok(drawingsAfterClose.some(item=>item.id.endsWith('-closed')&&/^TP.*BUY/.test(item.text)));
- assert.ok(drawingsAfterClose.some(item=>item.id.endsWith('-closed')&&/^SL.*BUY/.test(item.text)));
+ assert.equal(drawingsAfterClose.some(item=>item.id.endsWith('-closed')),false,
+  'closing an order in Replay never adds a historical label');
  assert.equal(drawingsAfterClose.some(item=>item.kind==='label'&&/^(WAIT|LIVE)/.test(item.text??'')),false,
   'active zones stay silent; the strip above the chart carries the WAIT label');
 });
 
-test('same Run ID for different Usernames gets unique box, entry-line and closed-label IDs',()=>{
+test('same Run ID for different Usernames gets unique active drawing IDs while closed rows add none',()=>{
  const a=replayOrder('RUN-SAME','model-a','2026-12-07T10:00:00+07:00');
  const b=replayOrder('RUN-SAME','model-b','2026-12-07T10:00:00+07:00',{entry:101,sl:96,tp:111});
  const c=replayOrder('RUN-SAME','model-c','2026-12-07T09:00:00+07:00',{
@@ -404,7 +400,7 @@ test('same Run ID for different Usernames gets unique box, entry-line and closed
  const drawings=taproDrawings([a,b,c,d],eventTime('2026-12-07T10:20:00+07:00'),60);
  assert.equal(drawings.filter(item=>item.kind==='box').length,4,'each active order has a risk and a reward zone');
  assert.equal(drawings.filter(item=>item.kind==='line').length,2);
- assert.equal(drawings.filter(item=>item.kind==='label').length,8,'six price tags and two closed labels');
+ assert.equal(drawings.filter(item=>item.kind==='label').length,6,'six active price tags and no closed labels');
  assert.equal(new Set(drawings.map(item=>item.id)).size,drawings.length);
 });
 
