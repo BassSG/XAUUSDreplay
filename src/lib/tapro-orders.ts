@@ -348,17 +348,5 @@ export function taproDrawings(orders: TaproOrder[], asOf: number, seconds: numbe
     addLevel('sl-label', order.sl, taproSlColor, 'SL ' + price(order.sl));
     addLevel('entry-label', order.entry, taproEntryColor, 'ENTRY ' + price(order.entry));
   }
-  for (const order of closedTaproOrders(orders, asOf)) {
-    const tp = order.state === 'TP';
-    const y = tp ? order.tp : order.sl;
-    if (y === null || !Number.isFinite(y)) continue;
-    const drawingKey = encodeURIComponent(orderKey(order));
-    drawings.push({
-      id: 'webhook-' + drawingKey + '-closed', kind: 'label', indicatorId: 'webhook-tapro', indicatorName: 'TAPro Signal', builtinId: 'webhook',
-      overlay: true, x: order.exitAt * 1000, xloc: 'bar_time', y, style: tp ? 'style_label_up' : 'style_label_down',
-      color: tp ? taproTpColor : taproSlColor, textcolor: '#ffffff', size: 'small',
-      text: `${order.state} · ${order.side || 'SIGNAL'}`,
-    });
-  }
   return drawings;
 }
